@@ -18,23 +18,43 @@ const {
 
 test("TikTok active rooms match an explicitly linked DataPlus session", () => {
   const sessions = [
-    { id: "session-1", sessionNumber: "LS-101", status: "ready", channel: "tiktok_live", channelAccountId: "shop-1", tiktokCreatorId: "creator-1", tiktokStudio: { liveId: "room-101" } },
+    { id: "session-1", sessionNumber: "LS-101", status: "ready", channel: "tiktok_live", channelAccountId: "shop-1", tiktokCreatorId: "creator-1", channelEventId: "room-101", tiktokStudio: { liveId: "room-101", assignmentMode: "manual" } },
     { id: "session-2", sessionNumber: "LS-102", status: "ready", channel: "tiktok_live", channelAccountId: "shop-1", tiktokCreatorId: "creator-1" },
   ];
   const match = liveRoomSessionMatch(sessions, { accountId: "shop-1", creatorId: "creator-1" }, { liveId: "room-101", status: "LIVE" });
   assert.equal(match.session.id, "session-1");
-  assert.equal(match.matchMode, "tracked_room");
+  assert.equal(match.matchMode, "explicit_room");
 });
 
-test("TikTok active-room detection refuses to guess between multiple sessions", () => {
+test("TikTok active-room detection leaves broadcasts unassigned without an exact room link", () => {
   const sessions = [
     { id: "session-1", sessionNumber: "LS-101", status: "ready", channel: "tiktok_live", channelAccountId: "shop-1", tiktokCreatorId: "creator-1" },
     { id: "session-2", sessionNumber: "LS-102", status: "ready", channel: "tiktok_live", channelAccountId: "shop-1", tiktokCreatorId: "creator-1" },
   ];
   const match = liveRoomSessionMatch(sessions, { accountId: "shop-1", creatorId: "creator-1" }, { liveId: "room-202", status: "LIVE" });
   assert.equal(match.session, null);
-  assert.equal(match.matchMode, "ambiguous");
+  assert.equal(match.matchMode, "unassigned");
   assert.deepEqual(match.candidateSessionNumbers, ["LS-101", "LS-102"]);
+});
+
+test("TikTok active-room detection never guesses from title, schedule, or a sole candidate", () => {
+  const match = liveRoomSessionMatch([{
+    id: "session-1",
+    sessionNumber: "LS-103",
+    title: "Friday tools",
+    status: "ready",
+    channel: "tiktok_live",
+    channelAccountId: "shop-1",
+    tiktokCreatorId: "creator-1",
+    scheduledStartAt: "2026-11-28T12:00:00.000Z"
+  }], { accountId: "shop-1", creatorId: "creator-1" }, {
+    liveId: "room-external",
+    title: "Friday tools",
+    status: "LIVE",
+    startTime: "2026-11-28T12:00:00.000Z"
+  });
+  assert.equal(match.session, null);
+  assert.equal(match.matchMode, "unassigned");
 });
 
 test("active sessions cannot reserve the same physical source units twice", () => {
@@ -322,7 +342,8 @@ test("TikTok room ID selects the correct session and persists the order allocati
     status: "live",
     channel: "tiktok_live",
     channelAccountId: "shop-1",
-    tiktokStudio: { liveId: "room-other" },
+    channelEventId: "room-other",
+    tiktokStudio: { liveId: "room-other", assignmentMode: "manual" },
     createdAt: "2026-11-20T12:00:00.000Z",
     items: [{ id: "other-item", upc: "0045242167234", reservedQty: 2 }],
   }, {
@@ -331,7 +352,8 @@ test("TikTok room ID selects the correct session and persists the order allocati
     status: "live",
     channel: "tiktok_live",
     channelAccountId: "shop-1",
-    tiktokStudio: { liveId: "17421894150" },
+    channelEventId: "17421894150",
+    tiktokStudio: { liveId: "17421894150", assignmentMode: "manual" },
     createdAt: "2026-11-20T12:00:00.000Z",
     items: [{ id: "room-item", upc: "0045242167234", reservedQty: 2 }],
   }];
@@ -349,6 +371,30 @@ test("TikTok room ID selects the correct session and persists the order allocati
   assert.equal(result[1].soldUnits, 1);
   assert.equal(order.liveSessionId, "tiktok-room");
   assert.equal(order.items[0].liveSessionItemId, "room-item");
+});
+
+test("TikTok orders with a room ID remain unassigned until that exact room is linked", () => {
+  const order = {
+    id: "tiktok-order-unassigned",
+    isTikTokLive: true,
+    channelAccountId: "shop-1",
+    createdAt: "2026-11-28T12:05:00.000Z",
+    tiktokLive: { isLive: true, contentIds: ["external-room"] },
+    items: [{ upc: "0045242167234", quantity: 1, tiktokLiveContentId: "external-room" }]
+  };
+  const result = reconcileLiveSessions([{
+    id: "test-session",
+    sessionNumber: "LS-103",
+    status: "live",
+    channel: "tiktok_live",
+    channelAccountId: "shop-1",
+    createdAt: "2026-11-28T12:00:00.000Z",
+    items: [{ id: "test-item", upc: "0045242167234", reservedQty: 2 }]
+  }], [order]);
+
+  assert.equal(result[0].soldUnits, 0);
+  assert.deepEqual(order.liveSessionIds, []);
+  assert.deepEqual(order.items[0].liveSessionAllocations, []);
 });
 
 test("scheduled sessions do not claim earlier orders without an exact event ID", () => {

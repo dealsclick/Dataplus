@@ -230,7 +230,7 @@ function ItemIdentity({ item }: { item: LiveSessionItem }) {
   </div>
 }
 
-function ActiveBroadcastCard({ broadcast }: { broadcast: ActiveBroadcast }) {
+function ActiveBroadcastCard({ broadcast, onAssign, onCreate }: { broadcast: ActiveBroadcast; onAssign: (broadcast: ActiveBroadcast) => void; onCreate: (broadcast: ActiveBroadcast) => void }) {
   const sessionUrl = broadcast.sessionNumber || broadcast.sessionId ? `/live-sessions/${encodeURIComponent(String(broadcast.sessionNumber || broadcast.sessionId))}` : ""
   return <Card className="border-emerald-500/50 bg-emerald-500/5">
     <CardContent className="flex flex-wrap items-center justify-between gap-4 p-4">
@@ -239,12 +239,13 @@ function ActiveBroadcastCard({ broadcast }: { broadcast: ActiveBroadcast }) {
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2"><Badge variant="success">LIVE now</Badge><p className="truncate font-semibold">{broadcast.title || "TikTok LIVE"}</p></div>
           <p className="mt-1 text-sm text-muted-foreground">{broadcast.accountName || "TikTok Shop"} · @{broadcast.creatorName || "official account"}{broadcast.startTime ? ` · Started ${dateLabel(broadcast.startTime)}` : ""}</p>
-          {!broadcast.matched && <p className="mt-1 text-sm text-amber-700 dark:text-amber-300">TikTok is broadcasting, but DataPlus cannot safely choose between {broadcast.candidateSessionNumbers?.join(", ") || "the open sessions"}. Open the correct session to link it.</p>}
+          {!broadcast.matched && <p className="mt-1 text-sm font-medium text-amber-700 dark:text-amber-300">No DataPlus session is assigned. Orders and inventory will remain unassigned until you choose or create the correct session.</p>}
         </div>
       </div>
       <div className="flex flex-wrap gap-2">
         {sessionUrl && <Button asChild size="sm"><a href={sessionUrl}>Open {broadcast.sessionNumber || "session"}</a></Button>}
-        {!broadcast.matched && broadcast.candidateSessionNumbers?.slice(0, 4).map((sessionNumber) => <Button key={sessionNumber} asChild size="sm" variant="outline"><a href={`/live-sessions/${encodeURIComponent(sessionNumber)}`}>Check {sessionNumber}</a></Button>)}
+        {!broadcast.matched && <Button size="sm" onClick={() => onAssign(broadcast)}><Link2 className="size-4" /> Assign session</Button>}
+        {!broadcast.matched && <Button size="sm" variant="outline" onClick={() => onCreate(broadcast)}><PackagePlus className="size-4" /> Create session</Button>}
         {broadcast.openUrl && <Button asChild size="sm" variant="outline"><a href={broadcast.openUrl} target="_blank" rel="noreferrer">Open TikTok<ExternalLink className="size-3.5" /></a></Button>}
       </div>
     </CardContent>
@@ -742,6 +743,9 @@ export function LiveSessionsRoute({ warehouses = [], operatorName = "Warehouse u
   const [error, setError] = useState("")
   const [checkingLive, setCheckingLive] = useState(false)
   const [liveDetection, setLiveDetection] = useState<LiveDetection>({ activeBroadcasts: [], warnings: [] })
+  const [assignBroadcast, setAssignBroadcast] = useState<ActiveBroadcast | null>(null)
+  const [assignSessionId, setAssignSessionId] = useState("")
+  const [assigningBroadcast, setAssigningBroadcast] = useState(false)
   const [createOpen, setCreateOpen] = useState(Boolean(urlDefaults.sourceId))
   const [creating, setCreating] = useState(false)
   const [loadingSource, setLoadingSource] = useState(false)
@@ -799,6 +803,53 @@ export function LiveSessionsRoute({ warehouses = [], operatorName = "Warehouse u
       if (!quiet) setCheckingLive(false)
     }
   }, [detailKey])
+
+  const openBroadcastAssignment = (broadcast: ActiveBroadcast) => {
+    setAssignBroadcast(broadcast)
+    setAssignSessionId("")
+  }
+
+  const createFromBroadcast = (broadcast: ActiveBroadcast) => {
+    setAssignBroadcast(null)
+    setDraftItems([])
+    setSourceSummary(null)
+    setDraft((current) => ({
+      ...current,
+      title: broadcast.title || "TikTok LIVE",
+      sourceType: "extra_items",
+      sourceId: "",
+      channel: "tiktok_live",
+      channelAccountId: String(broadcast.accountId || ""),
+      tiktokCreatorId: String(broadcast.creatorId || ""),
+      scheduledStartAt: localDateTimeValue(String(broadcast.startTime || "")),
+      scheduledEndAt: "",
+      channelEventId: String(broadcast.liveId || ""),
+      notes: `Created for TikTok LIVE room ${broadcast.liveId || "detected outside DataPlus"}.`
+    }))
+    setCreateOpen(true)
+  }
+
+  const assignExistingSession = async () => {
+    if (!assignBroadcast?.liveId || !assignSessionId || assigningBroadcast) return
+    setAssigningBroadcast(true)
+    try {
+      const result = await api<{ message?: string }>("/api/live-sessions/assign-broadcast", {
+        method: "POST",
+        body: JSON.stringify({
+          sessionId: assignSessionId,
+          liveId: assignBroadcast.liveId,
+          accountId: assignBroadcast.accountId,
+          creatorId: assignBroadcast.creatorId
+        })
+      })
+      toast.success(result.message || "TikTok LIVE broadcast assigned.")
+      setAssignBroadcast(null)
+      setAssignSessionId("")
+      await checkActiveBroadcasts(true, true)
+    } catch (assignError) {
+      toast.error(assignError instanceof Error ? assignError.message : "Unable to assign the TikTok LIVE broadcast.")
+    } finally { setAssigningBroadcast(false) }
+  }
 
   useEffect(() => { void load() }, [detailKey])
   useEffect(() => {
@@ -899,6 +950,14 @@ export function LiveSessionsRoute({ warehouses = [], operatorName = "Warehouse u
   if (detailKey) return <SessionDetail session={selectedSession} loading={loading} error={error} references={references} initialOrders={selectedOrders} initialOrderTotal={selectedOrderTotal} onReload={load} />
   const openSessions = sessions.filter((session) => !["completed", "canceled"].includes(String(session.status))).length
   const activeBroadcasts = liveDetection.activeBroadcasts || []
+  const assignableSessions = sessions.filter((session) => {
+    if (["completed", "canceled"].includes(String(session.status || "").toLowerCase())) return false
+    if (Number(session.reservedUnits || session.scannedUnits || 0) <= 0) return false
+    if (session.channel && session.channel !== "tiktok_live") return false
+    if (assignBroadcast?.accountId && session.channelAccountId && session.channelAccountId !== assignBroadcast.accountId) return false
+    if (assignBroadcast?.creatorId && session.tiktokCreatorId && session.tiktokCreatorId !== assignBroadcast.creatorId) return false
+    return true
+  })
   const liveSessionIds = new Set(activeBroadcasts.filter((broadcast) => broadcast.matched).map((broadcast) => String(broadcast.sessionId || "")))
   const reserved = sessions.reduce((sum, session) => sum + Number(session.reservedUnits || session.scannedUnits || 0), 0)
   const sold = sessions.reduce((sum, session) => sum + Number(session.soldUnits || 0), 0)
@@ -907,7 +966,7 @@ export function LiveSessionsRoute({ warehouses = [], operatorName = "Warehouse u
   return <div className="grid gap-5">
     <PageHeader eyebrow="Warehouse / Live sessions" title="Live Sessions" description="Reserve inventory once, split a PO across multiple launches, and reconcile sold and shipped quantities without deducting physical stock twice." action={<div className="flex flex-wrap gap-2"><Button variant="outline" disabled={checkingLive} onClick={() => void checkActiveBroadcasts(true)}>{checkingLive ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />} Check live</Button><Button onClick={() => setCreateOpen(true)}><PackagePlus className="size-4" /> Create session</Button></div>} />
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5"><MetricCard label="Open sessions" value={openSessions} icon={RadioTower} /><MetricCard label="Live now" value={activeBroadcasts.length} icon={RadioTower} /><MetricCard label="Reserved units" value={reserved} icon={Boxes} /><MetricCard label="Sold units" value={sold} icon={ShoppingBag} /><MetricCard label="Shortage units" value={shortages} icon={AlertTriangle} /></div>
-    {activeBroadcasts.map((broadcast) => <ActiveBroadcastCard key={`${broadcast.accountId}-${broadcast.creatorId}-${broadcast.liveId}`} broadcast={broadcast} />)}
+    {activeBroadcasts.map((broadcast) => <ActiveBroadcastCard key={`${broadcast.accountId}-${broadcast.creatorId}-${broadcast.liveId}`} broadcast={broadcast} onAssign={openBroadcastAssignment} onCreate={createFromBroadcast} />)}
     {liveDetection.warnings.length > 0 && <Alert className="border-amber-500/40 bg-amber-500/5"><AlertTriangle className="size-4" /><AlertTitle>TikTok LIVE detection needs attention</AlertTitle><AlertDescription>{liveDetection.warnings.join(" ")}</AlertDescription></Alert>}
     {error && <Alert variant="destructive"><AlertCircle className="size-4" /><AlertTitle>Live sessions could not load</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>}
     <Card>
@@ -932,6 +991,7 @@ export function LiveSessionsRoute({ warehouses = [], operatorName = "Warehouse u
         </Table></MobileTables> : <div className="flex min-h-52 flex-col items-center justify-center gap-3 px-5 py-10 text-center"><RadioTower className="size-8 text-muted-foreground" /><div><p className="font-medium">No live sessions yet</p><p className="mt-1 max-w-md text-sm text-muted-foreground">Create one from a live-purpose PO, inventory audit, previous unsold inventory, manual SKUs, or a new scan.</p></div><Button onClick={() => setCreateOpen(true)}><PackagePlus className="size-4" /> Create session</Button></div>}
       </CardContent>
     </Card>
+    <Dialog open={Boolean(assignBroadcast)} onOpenChange={(open) => { if (!open && !assigningBroadcast) { setAssignBroadcast(null); setAssignSessionId("") } }}><DialogContent className="sm:max-w-lg"><DialogHeader><DialogTitle>Assign TikTok LIVE session</DialogTitle><DialogDescription>Choose the DataPlus session whose reserved inventory belongs to this broadcast. DataPlus will link orders by the exact TikTok room ID.</DialogDescription></DialogHeader><div className="grid gap-4 py-2"><Alert className="border-emerald-500/40 bg-emerald-500/5"><RadioTower className="size-4" /><AlertTitle>{assignBroadcast?.title || "TikTok LIVE"}</AlertTitle><AlertDescription>{assignBroadcast?.accountName || "TikTok Shop"} · @{assignBroadcast?.creatorName || "official account"}<br />Room {assignBroadcast?.liveId || "-"}</AlertDescription></Alert><Field label="DataPlus session"><Select value={assignSessionId} onValueChange={setAssignSessionId}><SelectTrigger><SelectValue placeholder="Choose session" /></SelectTrigger><SelectContent>{assignableSessions.length ? assignableSessions.map((session) => <SelectItem key={session.id} value={session.id}>{session.sessionNumber || session.id} · {session.title || session.sourceLabel || "Live inventory"} · {numberLabel(session.remainingUnits)} remaining</SelectItem>) : <SelectItem value="none" disabled>No reserved TikTok sessions are available</SelectItem>}</SelectContent></Select></Field><p className="text-xs text-muted-foreground">A room created outside DataPlus is never assigned automatically. Existing orders for this exact room are reconciled after you confirm.</p></div><DialogFooter><Button variant="outline" onClick={() => { setAssignBroadcast(null); setAssignSessionId("") }} disabled={assigningBroadcast}>Cancel</Button><Button variant="outline" onClick={() => assignBroadcast && createFromBroadcast(assignBroadcast)} disabled={assigningBroadcast}><PackagePlus className="size-4" /> Create new</Button><Button onClick={() => void assignExistingSession()} disabled={!assignSessionId || assigningBroadcast}>{assigningBroadcast ? <Loader2 className="size-4 animate-spin" /> : <Link2 className="size-4" />} Assign session</Button></DialogFooter></DialogContent></Dialog>
     <CreateDialog open={createOpen} onOpenChange={setCreateOpen} draft={draft} setDraft={setDraft} sourceReferences={sourceReferences} selectSource={selectSource} physicalWarehouses={physicalWarehouses} selectedAccounts={selectedAccounts} loadingReferences={referencesLoading || !referencesLoaded} loadingSource={loadingSource} sourceSummary={sourceSummary} draftItems={draftItems} setDraftItems={setDraftItems} manualQuery={manualQuery} setManualQuery={setManualQuery} manualResults={manualResults} manualSearching={manualSearching} addManualProduct={addManualProduct} references={references} creating={creating} create={create} />
   </div>
 }
@@ -950,6 +1010,7 @@ function CreateDialog(props: {
     : ""
   return <Dialog open={props.open} onOpenChange={props.onOpenChange}><DialogContent className="flex h-[min(92vh,900px)] max-w-[calc(100vw-1rem)] flex-col overflow-hidden p-0 sm:max-w-6xl"><DialogHeader className="border-b px-6 py-5"><DialogTitle>Create live session</DialogTitle><DialogDescription>{props.references.scope?.companyName || "Selected company"} · Choose the physical source first, then reserve only the units planned for this launch.</DialogDescription></DialogHeader><div className="min-h-0 flex-1 overflow-y-auto px-6 py-5"><div className="grid gap-5">
     {props.loadingReferences ? <div className="flex min-h-32 items-center justify-center gap-2 rounded-md border bg-muted/20 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Loading setup options...</div> : <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4"><Field label="Inventory source"><Select value={draft.sourceType} onValueChange={(sourceType) => { setDraft((current) => ({ ...current, sourceType, sourceId: "" })); props.setDraftItems([]) }}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{sources.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}</SelectContent></Select></Field>{["purchase_order", "warehouse_audit", "previous_session"].includes(draft.sourceType) && <Field label={draft.sourceType === "purchase_order" ? "Purchase order (past 7 days)" : sources.find((option) => option.value === draft.sourceType)?.label || "Source"}><div className="flex min-w-0 gap-2"><Select value={draft.sourceId} onValueChange={(sourceId) => void props.selectSource(sourceId)}><SelectTrigger className="min-w-0 flex-1"><SelectValue placeholder="Choose source" /></SelectTrigger><SelectContent>{props.sourceReferences.length ? props.sourceReferences.map((source) => <SelectItem key={source.id} value={source.id}>{source.label}{source.remainingUnits ? ` · ${numberLabel(source.remainingUnits)} left` : ""}</SelectItem>) : <SelectItem value="no-sources" disabled>{draft.sourceType === "purchase_order" ? "No POs found in the past 7 days" : "No sources found"}</SelectItem>}</SelectContent></Select>{selectedAuditUrl && <Button asChild type="button" size="icon" variant="outline" title="Open warehouse audit"><a href={selectedAuditUrl} target="_blank" rel="noreferrer" aria-label="Open selected warehouse audit"><ExternalLink className="size-4" /></a></Button>}</div></Field>}{["extra_items", "manual_skus"].includes(draft.sourceType) && <Field label="Warehouse"><Select value={draft.warehouseId} onValueChange={(warehouseId) => setDraft((current) => ({ ...current, warehouseId }))}><SelectTrigger><SelectValue placeholder="Select warehouse" /></SelectTrigger><SelectContent>{props.physicalWarehouses.map((warehouse) => <SelectItem key={String(warehouse.id || warehouse.name)} value={String(warehouse.id || "")}>{String(warehouse.name || "Warehouse")}{warehouse.code ? ` (${warehouse.code})` : ""}</SelectItem>)}</SelectContent></Select></Field>}<Field label="Session name"><Input value={draft.title} onChange={(event) => setDraft((current) => ({ ...current, title: event.target.value }))} placeholder="Friday tool launch" /></Field><Field label="Live channel"><Select value={draft.channel} onValueChange={(channel) => setDraft((current) => ({ ...current, channel, channelAccountId: "", tiktokCreatorId: channel === "tiktok_live" && (props.references.tiktokCreators || []).length === 1 ? String(props.references.tiktokCreators?.[0]?.id || "") : "" }))}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{destinations.map((destination) => <SelectItem key={destination.value} value={destination.value}>{destination.label}</SelectItem>)}</SelectContent></Select></Field><Field label="Seller account / shop"><Select value={draft.channelAccountId || "unassigned"} onValueChange={(channelAccountId) => setDraft((current) => ({ ...current, channelAccountId: channelAccountId === "unassigned" ? "" : channelAccountId }))}><SelectTrigger><SelectValue placeholder="Choose shop" /></SelectTrigger><SelectContent><SelectItem value="unassigned">Select later</SelectItem>{props.selectedAccounts.map((account) => <SelectItem key={account.id} value={account.id}>{account.name}</SelectItem>)}</SelectContent></Select></Field>{draft.channel === "tiktok_live" && <Field label="Streamer showcase"><Select value={draft.tiktokCreatorId || "unassigned"} onValueChange={(tiktokCreatorId) => setDraft((current) => ({ ...current, tiktokCreatorId: tiktokCreatorId === "unassigned" ? "" : tiktokCreatorId }))}><SelectTrigger><SelectValue placeholder="Choose official account" /></SelectTrigger><SelectContent><SelectItem value="unassigned">Select later</SelectItem>{(props.references.tiktokCreators || []).map((creator) => <SelectItem key={creator.id} value={creator.id}>{creator.username ? `@${creator.username}` : creator.label || creator.id}</SelectItem>)}</SelectContent></Select></Field>}<Field label="Scheduled start"><Input type="datetime-local" value={draft.scheduledStartAt} onChange={(event) => setDraft((current) => ({ ...current, scheduledStartAt: event.target.value }))} /></Field><Field label="Scheduled end"><Input type="datetime-local" value={draft.scheduledEndAt} onChange={(event) => setDraft((current) => ({ ...current, scheduledEndAt: event.target.value }))} /></Field><Field label="Time zone"><Input value={draft.scheduleTimeZone} onChange={(event) => setDraft((current) => ({ ...current, scheduleTimeZone: event.target.value }))} placeholder="America/New_York" /></Field>{draft.channel === "ebay_live" && <Field label="eBay Live event ID"><Input value={draft.channelEventId} onChange={(event) => setDraft((current) => ({ ...current, channelEventId: event.target.value }))} placeholder="Paste event ID" /></Field>}</div>}
+    {draft.channel === "tiktok_live" && draft.channelEventId && <Alert className="border-emerald-500/40 bg-emerald-500/5"><Link2 className="size-4" /><AlertTitle>Active TikTok LIVE will be linked</AlertTitle><AlertDescription>Room {draft.channelEventId} will be the exact session identity. DataPlus will not use the title, schedule, or shop alone to assign this broadcast.</AlertDescription></Alert>}
     {draft.sourceType === "extra_items" && <Alert className="border-blue-500/30 bg-blue-500/5"><ScanBarcode className="size-4" /><AlertTitle>A linked audit will open</AlertTitle><AlertDescription>Creating the session does not add physical inventory; posting the audit remains the stock event.</AlertDescription></Alert>}
     {props.sourceSummary && ["purchase_order", "warehouse_audit", "previous_session"].includes(draft.sourceType) && <Alert className={Number(props.sourceSummary.availableUnits || 0) > 0 ? "border-blue-500/30 bg-blue-500/5" : "border-amber-500/40 bg-amber-500/5"}><Boxes className="size-4" /><AlertTitle>{numberLabel(props.sourceSummary.availableUnits)} unreserved unit(s) available</AlertTitle><AlertDescription>{numberLabel(props.sourceSummary.sourceUnits)} source unit(s) were found; {numberLabel(props.sourceSummary.committedUnits)} are already reserved or sold through other sessions.{Number(props.sourceSummary.exhaustedItems || 0) > 0 ? ` ${numberLabel(props.sourceSummary.exhaustedItems)} fully assigned SKU(s) are omitted below.` : ""}</AlertDescription></Alert>}
     {draft.sourceType === "manual_skus" && <div className="grid gap-2"><Label htmlFor="live-manual-search">Add catalog SKUs</Label><div className="relative"><Search className="absolute left-3 top-2.5 size-4 text-muted-foreground" /><Input id="live-manual-search" className="pl-9" value={props.manualQuery} onChange={(event) => props.setManualQuery(event.target.value)} placeholder="Search SKU, UPC, MPN, or title" />{props.manualSearching && <Loader2 className="absolute right-3 top-2.5 size-4 animate-spin text-muted-foreground" />}</div>{props.manualResults.length > 0 && <div className="divide-y rounded-md border">{props.manualResults.map((product) => <button type="button" key={product.id || product.sku} className="flex w-full items-center gap-3 px-3 py-2 text-left hover:bg-muted" onClick={() => props.addManualProduct(product)}>{product.image ? <img src={product.image} alt="" className="size-9 rounded border object-contain" /> : <span className="grid size-9 place-items-center rounded border bg-muted"><Boxes className="size-4" /></span>}<span className="min-w-0 flex-1"><span className="block font-mono text-xs text-primary">{product.sku}</span><span className="block truncate text-sm font-medium">{product.title || product.sku}</span></span><Badge variant="outline">{numberLabel(product.qty)} available</Badge></button>)}</div>}</div>}

@@ -250,6 +250,10 @@ async function main() {
   assert.equal(serverSource.includes('url.pathname === "/api/live-sessions/detect-active"'), true, 'The Live Sessions workspace must detect active TikTok broadcasts without opening each session.');
   assert.equal(liveSessionsSource.includes('Check live'), true, 'The Live Sessions workspace must expose an explicit TikTok broadcast refresh.');
   assert.equal(liveSessionsSource.includes('Live now'), true, 'Active TikTok broadcasts must be visible in the Live Sessions workspace.');
+  assert.equal(liveSessionsSource.includes('No DataPlus session is assigned'), true, 'Externally created TikTok broadcasts must remain visibly unassigned.');
+  assert.equal(liveSessionsSource.includes('Assign session'), true, 'An unassigned TikTok broadcast must allow explicit session assignment.');
+  assert.equal(liveSessionsSource.includes('Create session'), true, 'An unassigned TikTok broadcast must allow a new linked session.');
+  assert.equal(serverSource.includes('/api/live-sessions/assign-broadcast'), true, 'The server must expose explicit TikTok broadcast assignment.');
   assert.equal(tiktokMarketplaceSource.includes("'/product/202309/images/upload'"), true, 'TikTok live-session photo overrides must upload to the TikTok product image API.');
   assert.equal(tiktokMarketplaceSource.includes('title: launchTitle'), true, 'TikTok live-session launches must use the reviewed session title.');
   assert.equal(tiktokMarketplaceSource.includes('seller_sku: merchantSku'), true, 'TikTok live-session launches must use the reviewed manufacturer SKU as seller SKU.');
