@@ -63491,8 +63491,13 @@ async function handleApi(req, res) {
     const remoteStatus = String(studio.room?.status || "").toUpperCase();
     const remoteLive = ["LIVE", "ONGOING", "STARTED"].includes(remoteStatus);
     const exactSavedRoom = Boolean(studio.room?.liveId) && Boolean(target.tiktokStudio?.liveId) && String(target.tiktokStudio.liveId) === String(studio.room.liveId);
-    const trackedRoom = exactSavedRoom && (Boolean(target.tiktokStudio?.trackingStartedAt) || String(target.status || "") === "live");
-    const staleUntrustedRoom = exactSavedRoom && !trackedRoom && !remoteLive;
+    const explicitRoom = Boolean(studio.room?.liveId) && liveSessionLedger.sessionHasExplicitLiveRoom(target, studio.room);
+    const trackedRoom = exactSavedRoom && explicitRoom && (Boolean(target.tiktokStudio?.trackingStartedAt) || String(target.status || "") === "live");
+    const staleUntrustedRoom = exactSavedRoom && !explicitRoom;
+    const autoStartedFromGuess = staleUntrustedRoom && (
+      String(target.tiktokStudio?.detectedFrom || "") === "live_sessions_workspace"
+      || ["title", "schedule", "only_candidate"].includes(String(target.tiktokStudio?.matchMode || ""))
+    );
     const staleClosureTotals = liveSessionLedger.sessionTotals(target);
     const shouldRepairStaleClosure = liveSessionLedger.sessionIsTerminal(target)
       && String(target.closedBy || "") === "DataPlus Studio"
@@ -63517,7 +63522,7 @@ async function handleApi(req, res) {
         orderSync = { error: error.message || "TikTok order synchronization could not be queued." };
       }
     }
-    const shouldTrackRoom = Boolean(studio.room) && (remoteLive || trackedRoom);
+    const shouldTrackRoom = Boolean(studio.room) && explicitRoom && (remoteLive || trackedRoom);
     const nextStudio = shouldTrackRoom ? {
       liveId: String(studio.room.liveId || ""),
       title: String(studio.room.title || ""),
@@ -63533,7 +63538,8 @@ async function handleApi(req, res) {
       finalizationStatus: liveSessionLedger.sessionIsTerminal(target) ? (target.tiktokStudio?.finalizationStatus || "completed") : shouldFinalize ? "finalizing" : remoteEnded ? "syncing_orders" : "",
       orderSyncJobId: target.tiktokStudio?.orderSyncJobId || orderSync?.job?.id || "",
       orderSyncJobNumber: target.tiktokStudio?.orderSyncJobNumber || orderSync?.job?.jobNumber || "",
-      orderSyncError: orderSync?.error || target.tiktokStudio?.orderSyncError || ""
+      orderSyncError: orderSync?.error || target.tiktokStudio?.orderSyncError || "",
+      assignmentMode: target.tiktokStudio?.assignmentMode || "channel_event"
     } : staleUntrustedRoom ? null : target.tiktokStudio || null;
     const meaningfulChange = staleUntrustedRoom || shouldRepairStaleClosure || (Boolean(nextStudio) && (
       String(target.tiktokStudio?.liveId || "") !== String(nextStudio.liveId || "")
@@ -63568,8 +63574,8 @@ async function handleApi(req, res) {
         }) : nextTarget.items;
         session = liveSessionLedger.sessionTotals({
           ...nextTarget,
-          status: shouldRepairStaleClosure ? "ready" : shouldFinalize ? "completed" : remoteLive && !liveSessionLedger.sessionIsTerminal(nextTarget) ? "live" : nextTarget.status,
-          startedAt: remoteLive ? (nextTarget.startedAt || studio.room?.startTime || now) : nextTarget.startedAt,
+          status: shouldRepairStaleClosure || (autoStartedFromGuess && String(nextTarget.status || "") === "live") ? "ready" : shouldFinalize ? "completed" : remoteLive && explicitRoom && !liveSessionLedger.sessionIsTerminal(nextTarget) ? "live" : nextTarget.status,
+          startedAt: autoStartedFromGuess ? "" : remoteLive && explicitRoom ? (nextTarget.startedAt || studio.room?.startTime || now) : nextTarget.startedAt,
           completedAt: shouldRepairStaleClosure ? "" : shouldFinalize ? now : nextTarget.completedAt,
           closedBy: shouldRepairStaleClosure ? "" : shouldFinalize ? "DataPlus Studio" : nextTarget.closedBy,
           closeReason: shouldRepairStaleClosure ? "" : shouldFinalize ? "TikTok ended the tracked LIVE room; DataPlus allowed the order-import grace period, reconciled sales, and released unused inventory." : nextTarget.closeReason,
@@ -63578,6 +63584,10 @@ async function handleApi(req, res) {
             return { ...measured, releasedQty: Number(measured.releasedQty || 0) + Number(measured.remainingQty || 0) };
           }) : repairedItems,
           tiktokStudio: shouldFinalize ? { ...nextStudio, finalizationStatus: "completed", finalizedAt: now } : nextStudio,
+          tiktokStudioHistory: staleUntrustedRoom ? [
+            ...(Array.isArray(nextTarget.tiktokStudioHistory) ? nextTarget.tiktokStudioHistory : []),
+            { ...(nextTarget.tiktokStudio || {}), unassignedAt: now, unassignedReason: "Automatic TikTok room guesses are no longer accepted." }
+          ].slice(-20) : nextTarget.tiktokStudioHistory,
           updatedAt: now
         });
         const persisted = liveSessionWithoutEmbeddedAudit(session);
@@ -63587,7 +63597,9 @@ async function handleApi(req, res) {
       finalReconciled = shouldFinalize;
     }
     const related = await liveSessionOrderFeed(session, { limit: 100 });
-    const responseTrackedRoom = Boolean(studio.room?.liveId) && String(session.tiktokStudio?.liveId || "") === String(studio.room.liveId);
+    const responseTrackedRoom = Boolean(studio.room?.liveId)
+      && String(session.tiktokStudio?.liveId || "") === String(studio.room.liveId)
+      && liveSessionLedger.sessionHasExplicitLiveRoom(session, studio.room);
     return sendJson(res, 200, {
       studio: {
         ...studio,
@@ -63614,6 +63626,10 @@ async function handleApi(req, res) {
     ));
     const groups = new Map();
     const warnings = [];
+    const db = await readDbFast({ skipInventory: true });
+    const tiktokEnvironment = findChannelByName(db, "TikTok Shop")?.settings?.tiktokEnvironment === "development" ? "development" : "production";
+    const connectedAccounts = liveSessionChannelAccounts(db).filter((account) => account.channel === "tiktok_live" && account.connected !== false);
+    const connectedCreators = getTikTokCredentials().creators(tiktokEnvironment).filter((creator) => String(creator.id || "").trim());
     for (const session of candidateSessions) {
       const accountId = String(session.channelAccountId || "").trim();
       const creatorId = String(session.tiktokCreatorId || "").trim();
@@ -63622,9 +63638,24 @@ async function handleApi(req, res) {
         continue;
       }
       const key = `${accountId}:${creatorId}`;
-      const group = groups.get(key) || { accountId, creatorId, sessions: [] };
+      const group = groups.get(key) || { accountId, creatorId, accountName: session.channelAccountName || "", creatorName: session.tiktokCreatorName || "", sessions: [] };
       group.sessions.push(session);
       groups.set(key, group);
+    }
+    for (const account of connectedAccounts) {
+      for (const creator of connectedCreators) {
+        const accountId = String(account.id || "").trim();
+        const creatorId = String(creator.id || "").trim();
+        if (!accountId || !creatorId) continue;
+        const key = `${accountId}:${creatorId}`;
+        if (!groups.has(key)) groups.set(key, {
+          accountId,
+          creatorId,
+          accountName: account.name || "TikTok Shop",
+          creatorName: creator.username || creator.label || "Official LIVE account",
+          sessions: []
+        });
+      }
     }
 
     const refresh = url.searchParams.get("refresh") === "1";
@@ -63639,10 +63670,11 @@ async function handleApi(req, res) {
 
     const checkedAt = new Date().toISOString();
     const liveUpdates = new Map();
+    const staleAutomaticLinks = new Set();
     const activeBroadcasts = [];
     for (const check of checks) {
       if (check.error) {
-        warnings.push(`${check.sessions[0]?.channelAccountName || "TikTok"}: ${check.error}`);
+        warnings.push(`${check.accountName || check.sessions[0]?.channelAccountName || "TikTok"}: ${check.error}`);
         continue;
       }
       const room = check.studio?.room || null;
@@ -63650,11 +63682,15 @@ async function handleApi(req, res) {
       const match = liveSessionLedger.liveRoomSessionMatch(check.sessions, { accountId: check.accountId, creatorId: check.creatorId }, room);
       const matchedSession = match.session || null;
       if (matchedSession) liveUpdates.set(String(matchedSession.id), { room, studio: check.studio, matchMode: match.matchMode });
+      for (const session of check.sessions) {
+        if (String(session.tiktokStudio?.liveId || "") !== String(room.liveId || "")) continue;
+        if (!liveSessionLedger.sessionHasExplicitLiveRoom(session, room)) staleAutomaticLinks.add(String(session.id));
+      }
       activeBroadcasts.push({
         accountId: check.accountId,
-        accountName: matchedSession?.channelAccountName || check.sessions[0]?.channelAccountName || "TikTok Shop",
+        accountName: matchedSession?.channelAccountName || check.accountName || check.sessions[0]?.channelAccountName || "TikTok Shop",
         creatorId: check.creatorId,
-        creatorName: check.studio?.creator?.username || matchedSession?.tiktokCreatorName || check.sessions[0]?.tiktokCreatorName || "Official LIVE account",
+        creatorName: check.studio?.creator?.username || matchedSession?.tiktokCreatorName || check.creatorName || check.sessions[0]?.tiktokCreatorName || "Official LIVE account",
         liveId: String(room.liveId || ""),
         title: String(room.title || "TikTok LIVE"),
         status: String(room.status || "LIVE").toUpperCase(),
@@ -63669,10 +63705,36 @@ async function handleApi(req, res) {
       });
     }
 
+    let staleLiveOrders = [];
+    if (staleAutomaticLinks.size) {
+      const staleSessions = scopedSessions.filter((session) => staleAutomaticLinks.has(String(session.id || "")));
+      const starts = staleSessions.map((session) => new Date(session.startedAt || session.scheduledStartAt || session.createdAt || 0).getTime()).filter((value) => Number.isFinite(value) && value > 0);
+      const earliest = starts.length ? Math.min(...starts) : Date.now() - 2 * 86_400_000;
+      const dateFrom = new Date(earliest - 86_400_000).toISOString().slice(0, 10);
+      staleLiveOrders = await postgres.listOrders({ channel: "tiktok_live", dateFrom, includeOpenWork: true, limit: 5000 });
+      await enrichLiveOrderCatalogIdentities(staleLiveOrders, "tiktok_live");
+    }
+
     let finalScopedSessions = scopedSessions;
-    if (liveUpdates.size) {
+    if (liveUpdates.size || staleAutomaticLinks.size) {
       const mutation = await postgres.mutateLiveSessionsAtomically((sessions) => {
-        const nextSessions = sessions.map((session) => {
+        let nextSessions = sessions.map((session) => {
+          if (staleAutomaticLinks.has(String(session.id))) {
+            const previousStudio = session.tiktokStudio || {};
+            const autoStarted = String(previousStudio.detectedFrom || "") === "live_sessions_workspace"
+              || ["title", "schedule", "only_candidate"].includes(String(previousStudio.matchMode || ""));
+            return liveSessionWithoutEmbeddedAudit(liveSessionLedger.sessionTotals({
+              ...session,
+              status: autoStarted && String(session.status || "") === "live" ? "ready" : session.status,
+              startedAt: autoStarted ? "" : session.startedAt,
+              tiktokStudio: null,
+              tiktokStudioHistory: [
+                ...(Array.isArray(session.tiktokStudioHistory) ? session.tiktokStudioHistory : []),
+                { ...previousStudio, unassignedAt: checkedAt, unassignedReason: "Automatic TikTok room guesses are no longer accepted." }
+              ].slice(-20),
+              updatedAt: checkedAt
+            }));
+          }
           const update = liveUpdates.get(String(session.id));
           if (!update || liveSessionLedger.sessionIsTerminal(session)) return session;
           const previousStudio = session.tiktokStudio || {};
@@ -63704,7 +63766,12 @@ async function handleApi(req, res) {
             updatedAt: checkedAt
           }));
         });
-        return { sessions: nextSessions, result: { sessions: liveSessionRowsForScope(nextSessions, scope) } };
+        if (staleLiveOrders.length) {
+          const reconciled = liveSessionLedger.reconcileLiveSessions(liveSessionRowsForScope(nextSessions, scope), staleLiveOrders);
+          const byId = new Map(reconciled.map((session) => [String(session.id || ""), session]));
+          nextSessions = nextSessions.map((session) => byId.get(String(session.id || "")) || session);
+        }
+        return { sessions: nextSessions, orders: staleLiveOrders, result: { sessions: liveSessionRowsForScope(nextSessions, scope) } };
       });
       finalScopedSessions = mutation?.result?.sessions || scopedSessions;
     }
@@ -63721,6 +63788,109 @@ async function handleApi(req, res) {
       message: activeBroadcasts.length
         ? `${activeBroadcasts.length} active TikTok LIVE broadcast${activeBroadcasts.length === 1 ? " was" : "s were"} detected.`
         : "No active TikTok LIVE broadcast was detected for the configured sessions."
+    });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/live-sessions/assign-broadcast" && postgres.isPostgresEnabled()) {
+    const body = await parseBody(req);
+    const scope = liveSessionScope(req);
+    if (!scope.legacy) return sendJson(res, 409, { error: "Live inventory operations remain available only for LINQ while company isolation is completed." });
+    const sessionKey = String(body.sessionId || body.sessionNumber || "").trim();
+    const liveId = String(body.liveId || "").trim();
+    const accountId = String(body.accountId || "").trim();
+    const creatorId = String(body.creatorId || "").trim();
+    if (!sessionKey || !liveId || !accountId || !creatorId) return sendJson(res, 400, { error: "Choose a session and active TikTok LIVE broadcast." });
+
+    const db = await readDbFast({ skipInventory: true });
+    const account = liveSessionChannelAccounts(db).find((entry) => entry.channel === "tiktok_live" && String(entry.id || "") === accountId && entry.connected !== false);
+    if (!account) return sendJson(res, 400, { error: "The selected TikTok shop is not connected." });
+    const tiktokEnvironment = findChannelByName(db, "TikTok Shop")?.settings?.tiktokEnvironment === "development" ? "development" : "production";
+    const creator = getTikTokCredentials().creators(tiktokEnvironment).find((entry) => String(entry.id || "") === creatorId);
+    if (!creator) return sendJson(res, 400, { error: "The selected official TikTok LIVE account is not authorized." });
+
+    let studio;
+    try {
+      studio = await getTikTokMarketplace().studioStatus({ accountId, creatorId, refresh: true });
+    } catch (error) {
+      return sendJson(res, error.statusCode || 502, { error: error.message || "TikTok LIVE status could not be verified." });
+    }
+    const room = studio.room || null;
+    if (!room || !liveSessionLedger.remoteLiveRoomIsActive(room) || String(room.liveId || "") !== liveId) {
+      return sendJson(res, 409, { error: "That TikTok LIVE broadcast is no longer active. Refresh LIVE status and try again." });
+    }
+
+    const rows = await postgres.readEntityDocumentCollectionFast("liveSessions");
+    const target = liveSessionRecordForKey(rows, scope, sessionKey);
+    if (!target) return notFound(res);
+    if (liveSessionLedger.sessionIsTerminal(target)) return sendJson(res, 409, { error: "A completed or canceled session cannot be assigned to a broadcast." });
+    if (Number(liveSessionLedger.sessionTotals(target).reservedUnits || 0) <= 0) return sendJson(res, 409, { error: "Reserve at least one unit in the session before assigning it to a LIVE broadcast." });
+    const conflicting = liveSessionRowsForScope(rows, scope).find((session) => String(session.id || "") !== String(target.id || "")
+      && liveSessionLedger.sessionHasExplicitLiveRoom(session, room));
+    if (conflicting) return sendJson(res, 409, { error: `${conflicting.sessionNumber || "Another session"} is already explicitly assigned to this TikTok LIVE broadcast.` });
+
+    const now = new Date().toISOString();
+    const startedAt = room.startTime || now;
+    const startedTimestamp = new Date(startedAt).getTime();
+    const dateFrom = new Date((Number.isFinite(startedTimestamp) ? startedTimestamp : Date.now()) - 86_400_000).toISOString().slice(0, 10);
+    const liveOrders = await postgres.listOrders({ channel: "tiktok_live", dateFrom, includeOpenWork: true, limit: 5000 });
+    await enrichLiveOrderCatalogIdentities(liveOrders, "tiktok_live");
+    const assignedBy = String(authUser?.name || authUser?.username || "DataPlus user");
+    const mutation = await postgres.mutateLiveSessionsAtomically((sessions) => {
+      const current = liveSessionRecordForKey(sessions, scope, sessionKey);
+      if (!current) throw Object.assign(new Error("Live session not found."), { statusCode: 404 });
+      if (liveSessionLedger.sessionIsTerminal(current)) throw Object.assign(new Error("A completed or canceled session cannot be assigned to a broadcast."), { statusCode: 409 });
+      const updated = liveSessionLedger.sessionTotals({
+        ...current,
+        channel: "tiktok_live",
+        channelLabel: LIVE_INVENTORY_CHANNEL_LABELS.tiktok_live,
+        channelAccountId: accountId,
+        channelAccountName: account.name || "TikTok Shop",
+        channelShopId: account.shopId || "",
+        tiktokCreatorId: creatorId,
+        tiktokCreatorName: creator.username || creator.label || "",
+        channelEventId: liveId,
+        status: "live",
+        startedAt: current.startedAt || startedAt,
+        tiktokStudio: {
+          liveId,
+          title: String(room.title || ""),
+          status: String(room.status || "LIVE").toUpperCase(),
+          startTime: room.startTime || "",
+          endTime: room.endTime || "",
+          creatorId,
+          creatorName: studio.creator?.username || creator.username || creator.label || "",
+          trackingStartedAt: now,
+          lastSeenAt: studio.fetchedAt || now,
+          detectedFrom: "manual_assignment",
+          matchMode: "manual",
+          assignmentMode: "manual",
+          assignedAt: now,
+          assignedBy
+        },
+        updatedAt: now
+      });
+      const withAssignment = sessions.map((session) => String(session.id || "") === String(current.id || "") ? updated : session);
+      const scoped = liveSessionRowsForScope(withAssignment, scope);
+      const reconciled = liveSessionLedger.reconcileLiveSessions(scoped, liveOrders);
+      const byId = new Map(reconciled.map((session) => [String(session.id || ""), session]));
+      return {
+        sessions: withAssignment.map((session) => byId.get(String(session.id || "")) || session),
+        orders: liveOrders,
+        result: { session: byId.get(String(updated.id || "")) || updated, ordersChecked: liveOrders.length }
+      };
+    });
+    void recordUserActivity(req, authUser, {
+      eventType: "live_session",
+      action: "Assigned TikTok LIVE broadcast to session",
+      entityType: "live_session",
+      entityId: mutation?.result?.session?.id || target.id,
+      path: `/live-sessions/${mutation?.result?.session?.sessionNumber || target.sessionNumber || target.id}`,
+      metadata: { liveId, accountId, creatorId, ordersChecked: mutation?.result?.ordersChecked || 0 }
+    });
+    return sendJson(res, 200, {
+      session: mutation?.result?.session,
+      ordersChecked: mutation?.result?.ordersChecked || 0,
+      message: `${mutation?.result?.session?.sessionNumber || "Live session"} is now assigned to the active TikTok LIVE broadcast.`
     });
   }
 
