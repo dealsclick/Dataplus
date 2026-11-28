@@ -63494,10 +63494,6 @@ async function handleApi(req, res) {
     const explicitRoom = Boolean(studio.room?.liveId) && liveSessionLedger.sessionHasExplicitLiveRoom(target, studio.room);
     const trackedRoom = exactSavedRoom && explicitRoom && (Boolean(target.tiktokStudio?.trackingStartedAt) || String(target.status || "") === "live");
     const staleUntrustedRoom = exactSavedRoom && !explicitRoom;
-    const autoStartedFromGuess = staleUntrustedRoom && (
-      String(target.tiktokStudio?.detectedFrom || "") === "live_sessions_workspace"
-      || ["title", "schedule", "only_candidate"].includes(String(target.tiktokStudio?.matchMode || ""))
-    );
     const staleClosureTotals = liveSessionLedger.sessionTotals(target);
     const shouldRepairStaleClosure = liveSessionLedger.sessionIsTerminal(target)
       && String(target.closedBy || "") === "DataPlus Studio"
@@ -63574,8 +63570,8 @@ async function handleApi(req, res) {
         }) : nextTarget.items;
         session = liveSessionLedger.sessionTotals({
           ...nextTarget,
-          status: shouldRepairStaleClosure || (autoStartedFromGuess && String(nextTarget.status || "") === "live") ? "ready" : shouldFinalize ? "completed" : remoteLive && explicitRoom && !liveSessionLedger.sessionIsTerminal(nextTarget) ? "live" : nextTarget.status,
-          startedAt: autoStartedFromGuess ? "" : remoteLive && explicitRoom ? (nextTarget.startedAt || studio.room?.startTime || now) : nextTarget.startedAt,
+          status: shouldRepairStaleClosure || (staleUntrustedRoom && String(nextTarget.status || "") === "live") ? "ready" : shouldFinalize ? "completed" : remoteLive && explicitRoom && !liveSessionLedger.sessionIsTerminal(nextTarget) ? "live" : nextTarget.status,
+          startedAt: staleUntrustedRoom ? "" : remoteLive && explicitRoom ? (nextTarget.startedAt || studio.room?.startTime || now) : nextTarget.startedAt,
           completedAt: shouldRepairStaleClosure ? "" : shouldFinalize ? now : nextTarget.completedAt,
           closedBy: shouldRepairStaleClosure ? "" : shouldFinalize ? "DataPlus Studio" : nextTarget.closedBy,
           closeReason: shouldRepairStaleClosure ? "" : shouldFinalize ? "TikTok ended the tracked LIVE room; DataPlus allowed the order-import grace period, reconciled sales, and released unused inventory." : nextTarget.closeReason,
@@ -63670,7 +63666,10 @@ async function handleApi(req, res) {
 
     const checkedAt = new Date().toISOString();
     const liveUpdates = new Map();
-    const staleAutomaticLinks = new Set();
+    const staleAutomaticLinks = new Set(candidateSessions.filter((session) => {
+      const liveId = String(session.tiktokStudio?.liveId || "").trim();
+      return liveId && !liveSessionLedger.sessionHasExplicitLiveRoom(session, { liveId });
+    }).map((session) => String(session.id)));
     const activeBroadcasts = [];
     for (const check of checks) {
       if (check.error) {
@@ -63721,12 +63720,10 @@ async function handleApi(req, res) {
         let nextSessions = sessions.map((session) => {
           if (staleAutomaticLinks.has(String(session.id))) {
             const previousStudio = session.tiktokStudio || {};
-            const autoStarted = String(previousStudio.detectedFrom || "") === "live_sessions_workspace"
-              || ["title", "schedule", "only_candidate"].includes(String(previousStudio.matchMode || ""));
             return liveSessionWithoutEmbeddedAudit(liveSessionLedger.sessionTotals({
               ...session,
-              status: autoStarted && String(session.status || "") === "live" ? "ready" : session.status,
-              startedAt: autoStarted ? "" : session.startedAt,
+              status: String(session.status || "") === "live" ? "ready" : session.status,
+              startedAt: "",
               tiktokStudio: null,
               tiktokStudioHistory: [
                 ...(Array.isArray(session.tiktokStudioHistory) ? session.tiktokStudioHistory : []),
