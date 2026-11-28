@@ -34,7 +34,8 @@ test("a legacy TikTok channel event ID is not an explicit room assignment", () =
     channel: "tiktok_live",
     channelAccountId: "shop-1",
     tiktokCreatorId: "creator-1",
-    channelEventId: "room-legacy"
+    channelEventId: "room-legacy",
+    tiktokStudio: { liveId: "room-legacy", assignmentMode: "channel_event" }
   }], { accountId: "shop-1", creatorId: "creator-1" }, { liveId: "room-legacy", status: "LIVE" });
   assert.equal(match.session, null);
   assert.equal(match.matchMode, "unassigned");
