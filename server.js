@@ -63535,7 +63535,7 @@ async function handleApi(req, res) {
       orderSyncJobId: target.tiktokStudio?.orderSyncJobId || orderSync?.job?.id || "",
       orderSyncJobNumber: target.tiktokStudio?.orderSyncJobNumber || orderSync?.job?.jobNumber || "",
       orderSyncError: orderSync?.error || target.tiktokStudio?.orderSyncError || "",
-      assignmentMode: target.tiktokStudio?.assignmentMode || "channel_event"
+      assignmentMode: target.tiktokStudio?.assignmentMode || ""
     } : staleUntrustedRoom ? null : target.tiktokStudio || null;
     const meaningfulChange = staleUntrustedRoom || shouldRepairStaleClosure || (Boolean(nextStudio) && (
       String(target.tiktokStudio?.liveId || "") !== String(nextStudio.liveId || "")
