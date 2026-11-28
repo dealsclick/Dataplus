@@ -63426,10 +63426,19 @@ async function handleApi(req, res) {
 
     const refresh = url.searchParams.get("refresh") === "1";
     const checks = await Promise.all([...groups.values()].slice(0, 12).map(async (group) => {
+      let timeoutId;
       try {
-        return { ...group, studio: await getTikTokMarketplace().studioStatus({ accountId: group.accountId, creatorId: group.creatorId, refresh }) };
+        const studio = await Promise.race([
+          getTikTokMarketplace().studioStatus({ accountId: group.accountId, creatorId: group.creatorId, refresh }),
+          new Promise((_, reject) => {
+            timeoutId = setTimeout(() => reject(Object.assign(new Error("TikTok LIVE status check timed out after 20 seconds."), { statusCode: 504 })), 20_000);
+          })
+        ]);
+        return { ...group, studio };
       } catch (error) {
         return { ...group, error: error.message || "TikTok LIVE status could not be checked." };
+      } finally {
+        if (timeoutId) clearTimeout(timeoutId);
       }
     }));
     if (groups.size > 12) warnings.push(`${groups.size - 12} additional TikTok account pairing(s) were not checked in this refresh.`);
