@@ -255,6 +255,8 @@ async function main() {
   assert.equal(liveSessionsSource.includes('Create session'), true, 'An unassigned TikTok broadcast must allow a new linked session.');
   assert.equal(serverSource.includes('/api/live-sessions/assign-broadcast'), true, 'The server must expose explicit TikTok broadcast assignment.');
   assert.equal(serverSource.includes('new Set(candidateSessions.filter((session) => {'), true, 'Detection must clean up stale automatic room links even after the remote LIVE has ended.');
+  assert.equal(serverSource.includes('String(session.status || "").toLowerCase() === "live" && !liveSessionLedger.explicitLiveRoomId(session)'), true, 'Detection must reset orphaned Live sessions that no longer retain a room link.');
+  assert.equal(serverSource.includes('const staleSessionsWithRoom = staleSessions.filter'), true, 'Status-only cleanup must not trigger unnecessary historical order reconciliation.');
   assert.equal(serverSource.includes('status: String(session.status || "") === "live" ? "ready" : session.status'), true, 'Cleaning an automatic room link must restore a test session from Live to Ready.');
   assert.equal(tiktokMarketplaceSource.includes("'/product/202309/images/upload'"), true, 'TikTok live-session photo overrides must upload to the TikTok product image API.');
   assert.equal(tiktokMarketplaceSource.includes('title: launchTitle'), true, 'TikTok live-session launches must use the reviewed session title.');

@@ -63438,7 +63438,8 @@ async function handleApi(req, res) {
     const liveUpdates = new Map();
     const staleAutomaticLinks = new Set(candidateSessions.filter((session) => {
       const liveId = String(session.tiktokStudio?.liveId || "").trim();
-      return liveId && !liveSessionLedger.sessionHasExplicitLiveRoom(session, { liveId });
+      if (liveId && !liveSessionLedger.sessionHasExplicitLiveRoom(session, { liveId })) return true;
+      return String(session.status || "").toLowerCase() === "live" && !liveSessionLedger.explicitLiveRoomId(session);
     }).map((session) => String(session.id)));
     const activeBroadcasts = [];
     for (const check of checks) {
@@ -63477,11 +63478,14 @@ async function handleApi(req, res) {
     let staleLiveOrders = [];
     if (staleAutomaticLinks.size) {
       const staleSessions = scopedSessions.filter((session) => staleAutomaticLinks.has(String(session.id || "")));
-      const starts = staleSessions.map((session) => new Date(session.startedAt || session.scheduledStartAt || session.createdAt || 0).getTime()).filter((value) => Number.isFinite(value) && value > 0);
-      const earliest = starts.length ? Math.min(...starts) : Date.now() - 2 * 86_400_000;
-      const dateFrom = new Date(earliest - 86_400_000).toISOString().slice(0, 10);
-      staleLiveOrders = await postgres.listOrders({ channel: "tiktok_live", dateFrom, includeOpenWork: true, limit: 5000 });
-      await enrichLiveOrderCatalogIdentities(staleLiveOrders, "tiktok_live");
+      const staleSessionsWithRoom = staleSessions.filter((session) => String(session.tiktokStudio?.liveId || "").trim());
+      if (staleSessionsWithRoom.length) {
+        const starts = staleSessionsWithRoom.map((session) => new Date(session.startedAt || session.scheduledStartAt || session.createdAt || 0).getTime()).filter((value) => Number.isFinite(value) && value > 0);
+        const earliest = starts.length ? Math.min(...starts) : Date.now() - 2 * 86_400_000;
+        const dateFrom = new Date(earliest - 86_400_000).toISOString().slice(0, 10);
+        staleLiveOrders = await postgres.listOrders({ channel: "tiktok_live", dateFrom, includeOpenWork: true, limit: 5000 });
+        await enrichLiveOrderCatalogIdentities(staleLiveOrders, "tiktok_live");
+      }
     }
 
     let finalScopedSessions = scopedSessions;
