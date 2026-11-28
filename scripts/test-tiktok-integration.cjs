@@ -259,6 +259,7 @@ async function main() {
   assert.equal(serverSource.includes('const staleSessionsWithRoom = staleSessions.filter'), true, 'Status-only cleanup must not trigger unnecessary historical order reconciliation.');
   assert.equal(serverSource.includes('status: String(session.status || "") === "live" ? "ready" : session.status'), true, 'Cleaning an automatic room link must restore a test session from Live to Ready.');
   assert.equal(serverSource.includes('TikTok LIVE status check timed out after 20 seconds.'), true, 'LIVE detection must return a warning before the reverse proxy times out.');
+  assert.equal(serverSource.includes('detectedFrom: "session_creation"'), true, 'Creating a session from an active broadcast must persist explicit TikTok room provenance.');
   assert.equal(tiktokMarketplaceSource.includes("'/product/202309/images/upload'"), true, 'TikTok live-session photo overrides must upload to the TikTok product image API.');
   assert.equal(tiktokMarketplaceSource.includes('title: launchTitle'), true, 'TikTok live-session launches must use the reviewed session title.');
   assert.equal(tiktokMarketplaceSource.includes('seller_sku: merchantSku'), true, 'TikTok live-session launches must use the reviewed manufacturer SKU as seller SKU.');
