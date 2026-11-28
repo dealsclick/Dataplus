@@ -257,6 +257,7 @@ async function main() {
   assert.equal(serverSource.includes('new Set(candidateSessions.filter((session) => {'), true, 'Detection must clean up stale automatic room links even after the remote LIVE has ended.');
   assert.equal(serverSource.includes('String(session.status || "").toLowerCase() === "live" && !liveSessionLedger.explicitLiveRoomId(session)'), true, 'Detection must reset orphaned Live sessions that no longer retain a room link.');
   assert.equal(serverSource.includes('const staleSessionsWithRoom = staleSessions.filter'), true, 'Status-only cleanup must not trigger unnecessary historical order reconciliation.');
+  assert.equal(serverSource.includes('Number(totals.soldUnits || 0) > 0 || Number(totals.shippedUnits || 0) > 0'), true, 'Legacy order reconciliation must run only when the stale session has sales or shipping evidence.');
   assert.equal(serverSource.includes('status: String(session.status || "") === "live" ? "ready" : session.status'), true, 'Cleaning an automatic room link must restore a test session from Live to Ready.');
   assert.equal(serverSource.includes('TikTok LIVE status check timed out after 20 seconds.'), true, 'LIVE detection must return a warning before the reverse proxy times out.');
   assert.equal(serverSource.includes('detectedFrom: "session_creation"'), true, 'Creating a session from an active broadcast must persist explicit TikTok room provenance.');

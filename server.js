@@ -63488,7 +63488,11 @@ async function handleApi(req, res) {
     let staleLiveOrders = [];
     if (staleAutomaticLinks.size) {
       const staleSessions = scopedSessions.filter((session) => staleAutomaticLinks.has(String(session.id || "")));
-      const staleSessionsWithRoom = staleSessions.filter((session) => String(session.tiktokStudio?.liveId || "").trim());
+      const staleSessionsWithRoom = staleSessions.filter((session) => {
+        if (!String(session.tiktokStudio?.liveId || "").trim()) return false;
+        const totals = liveSessionLedger.sessionTotals(session);
+        return Number(totals.soldUnits || 0) > 0 || Number(totals.shippedUnits || 0) > 0;
+      });
       if (staleSessionsWithRoom.length) {
         const starts = staleSessionsWithRoom.map((session) => new Date(session.startedAt || session.scheduledStartAt || session.createdAt || 0).getTime()).filter((value) => Number.isFinite(value) && value > 0);
         const earliest = starts.length ? Math.min(...starts) : Date.now() - 2 * 86_400_000;
