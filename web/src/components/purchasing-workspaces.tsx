@@ -2116,6 +2116,19 @@ function compactPurchaseItemTitle(value: unknown, maxLength = 50) {
   return title.length > maxLength ? `${title.slice(0, maxLength - 3)}...` : title
 }
 
+function PurchaseOrderSkuLink({ line, className = "font-mono text-xs font-semibold text-primary hover:underline" }: { line: Record<string, unknown>; className?: string }) {
+  const sku = String(line.sku || "").trim()
+  if (!sku) return <span className="font-mono text-xs text-muted-foreground">Unmatched SKU</span>
+  const replacement = line.skuReplacement && typeof line.skuReplacement === "object" ? line.skuReplacement as Record<string, unknown> : {}
+  const consolidatedFromSku = String(replacement.fromSku || line.consolidatedFromSku || "").trim()
+  const replacementSku = String(replacement.toSku || sku).trim() || sku
+  const replacementMessage = consolidatedFromSku ? `${consolidatedFromSku} was replaced by ${replacementSku} during SKU consolidation.` : ""
+  return <span className="inline-flex min-w-0 items-center gap-1.5">
+    <a className={className} href={`/products/${encodeURIComponent(sku)}`}>{sku}</a>
+    {replacementMessage ? <Tooltip><TooltipTrigger asChild><button type="button" className="grid size-5 shrink-0 place-items-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground" aria-label={replacementMessage}><Info className="size-3.5" /></button></TooltipTrigger><TooltipContent className="max-w-72">{replacementMessage}</TooltipContent></Tooltip> : null}
+  </span>
+}
+
 function quickProductPurchaseMultiple(product: QuickProductResult) {
   const values = [product.minQuantity, product.quantityIncrements]
     .map((value) => Math.floor(Number(value || 0)))
@@ -3100,7 +3113,7 @@ export function PurchaseOrderDetailPage({ mobileId = "", operatorName = "Buyer" 
         const lineReceivers = purchaseOrderLineReceiverNames(line, receipts)
         const pendingScanned = activeReceivingProgressForLine(line, index)
         return <Card key={purchaseOrderLineKey(line, index)}><CardContent className="grid gap-3 p-4">
-          <strong>{String(line.sku)}</strong>
+          <PurchaseOrderSkuLink line={line} className="font-mono text-sm font-semibold text-primary hover:underline" />
           <p className="text-sm" title={String(line.title || "")}>{compactPurchaseItemTitle(line.title)}</p>
           <div className="grid grid-cols-3 divide-x rounded-md border bg-muted/20">
             <div className="grid gap-1 p-2 text-center"><span className="text-[11px] font-medium text-muted-foreground">Ordered</span><strong className="tabular-nums">{numberLabel(Number(line.qty || 0))}</strong></div>
@@ -3317,7 +3330,7 @@ export function PurchaseOrderDetailPage({ mobileId = "", operatorName = "Buyer" 
                       <div className="flex min-w-0 items-start gap-3">
                         <CatalogImage src={String(line.defaultImage || line.imageUrl || line.image || "")} alt={title} className="size-12 shrink-0" imageClassName="p-1" />
                         <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">{unresolved ? <><span className="font-mono text-xs">{String(line.sourceItemNumber || line.vendorSku || "Unmatched")}</span><Badge variant="warning">Needs SKU</Badge></> : <><a className="font-mono text-xs font-semibold text-primary hover:underline" href={`/products/${encodeURIComponent(sku)}`}>{sku}</a>{createdNeedsReview ? <Badge variant="warning">Draft SKU, review needed</Badge> : null}</>}{line.isFreeItem === true ? <Badge variant="success">Supplier free item</Badge> : null}</div>
+                          <div className="flex flex-wrap items-center gap-2">{unresolved ? <><span className="font-mono text-xs">{String(line.sourceItemNumber || line.vendorSku || "Unmatched")}</span><Badge variant="warning">Needs SKU</Badge></> : <><PurchaseOrderSkuLink line={line} />{createdNeedsReview ? <Badge variant="warning">Draft SKU, review needed</Badge> : null}</>}{line.isFreeItem === true ? <Badge variant="success">Supplier free item</Badge> : null}</div>
                           <p className="mt-1 line-clamp-2 break-words text-sm font-medium" title={title}>{compactPurchaseItemTitle(title)}</p>
                           {identifiers.length ? <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">{identifiers.map(([label, value]) => <span key={String(label)}><span className="font-medium">{String(label)}:</span> <span className="font-mono">{String(value)}</span></span>)}</div> : null}
                           {Number(line.canceledQty || 0) > 0 ? <div className="mt-1"><Badge variant="destructive">{numberLabel(Number(line.canceledQty || 0))} canceled</Badge><p className="mt-1 break-words text-xs text-destructive">{String(line.cancelReasonLabel || "Reason not recorded")}{line.cancelReasonNote ? `: ${String(line.cancelReasonNote)}` : ""}</p></div> : null}
