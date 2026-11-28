@@ -6863,6 +6863,7 @@ function authRequirementForRequest(req, url, parts = []) {
   const pathname = url.pathname || "";
   const method = req.method || "GET";
   if (method === "POST" && /^\/api\/inventory\/[^/]+\/clone$/.test(pathname)) return { area: "catalog.products", action: "create" };
+  if (/^\/api\/inventory\/[^/]+\/consolidation$/.test(pathname)) return { area: "catalog.products", action: method === "GET" || method === "HEAD" ? "view" : "edit" };
   if (pathname === "/api/system/releases" || pathname.startsWith("/api/system/extensions")) return { area: "overview", action: "view" };
   if (pathname === "/api/fulfillment/diagnostics/client") return { area: "fulfillment", action: "view" };
   if (pathname === "/api/performance/client") return { area: "overview", action: "view" };
@@ -60384,6 +60385,58 @@ async function handleApi(req, res) {
       item: persisted || item,
       message: `${newSku} was created as an inactive draft copied from ${source.sku || source.id}.`
     });
+  }
+
+  if (["GET", "PATCH"].includes(req.method) && parts[0] === "api" && parts[1] === "inventory" && parts[2] && parts[3] === "consolidation" && parts.length === 4 && postgres.isPostgresEnabled()) {
+    if (!userCan(authUser, "catalog.products", "edit")) return sendJson(res, 403, { error: "Catalog product edit permission is required to consolidate SKUs." });
+    const sourceKey = decodeURIComponent(parts[2]);
+    const body = req.method === "PATCH" ? await parseBody(req) : {};
+    const targetSku = String(req.method === "PATCH" ? body.targetSku : url.searchParams.get("targetSku") || "").trim();
+    if (!targetSku) return sendJson(res, 400, { error: "Choose the target catalog SKU." });
+    const warehouses = await postgres.readStateField("warehouses") || [];
+    const physicalWarehouses = warehouses.filter((warehouse) => warehouse?.id && isPhysicalWarehouse(warehouse));
+    const physicalLocationKeys = physicalWarehouses.map((warehouse) => String(warehouse.id));
+    const warehouseNames = new Map(physicalWarehouses.map((warehouse) => [String(warehouse.id), String(warehouse.name || warehouse.code || warehouse.id)]));
+    try {
+      if (req.method === "GET") {
+        const preview = await postgres.previewProductConsolidation(sourceKey, targetSku, { physicalLocationKeys, strictPhysicalLocations: true });
+        if (!preview) return notFound(res);
+        preview.locations = preview.locations.map((row) => ({ ...row, locationName: warehouseNames.get(row.locationKey) || row.locationKey }));
+        return sendJson(res, 200, { preview });
+      }
+      const preview = await postgres.previewProductConsolidation(sourceKey, targetSku, { physicalLocationKeys, strictPhysicalLocations: true });
+      if (!preview) return notFound(res);
+      if (String(body.confirmationSku || "").trim().toLowerCase() !== String(preview.source.sku || "").trim().toLowerCase()) {
+        return sendJson(res, 400, { error: `Enter ${preview.source.sku} to confirm this consolidation.` });
+      }
+      if (preview.identity.reviewRequired && body.confirmIdentityReview !== true) {
+        return sendJson(res, 409, { error: "Confirm that you reviewed the product identity differences." });
+      }
+      const actor = authUser?.name || authUser?.username || authUser?.id || "DataPlus operator";
+      const result = await postgres.consolidateProductInto(sourceKey, targetSku, {
+        physicalLocationKeys,
+        strictPhysicalLocations: true,
+        transferPhysical: body.transferPhysical === true,
+        confirmIdentityReview: body.confirmIdentityReview === true,
+        actor
+      });
+      publicStateJsonCache = null;
+      await redisCache.deleteByPrefix("dataplus:products:");
+      await redisCache.deleteByPrefix("dataplus:product-detail:");
+      void recordUserActivity(req, authUser, {
+        action: "consolidated catalog SKU",
+        path: url.pathname,
+        entityType: "product",
+        entityId: result?.item?.id || result?.targetSku || targetSku,
+        metadata: { sourceSku: result?.sourceSku || sourceKey, targetSku: result?.targetSku || targetSku, transferredPhysicalQty: Number(result?.transferredPhysicalQty || 0), consolidationId: result?.consolidationId || "" }
+      });
+      return sendJson(res, 200, {
+        ...result,
+        message: `${result.sourceSku} was consolidated into ${result.targetSku}. ${Number(result.transferredPhysicalQty || 0)} physical unit(s) transferred.`
+      });
+    } catch (error) {
+      return sendJson(res, 409, { error: error.message || "Unable to consolidate these SKUs." });
+    }
   }
 
   if (req.method === "PATCH" && parts[0] === "api" && parts[1] === "inventory" && parts[2] && parts.length === 3 && postgres.isPostgresEnabled()) {

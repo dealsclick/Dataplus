@@ -16373,6 +16373,323 @@ async function updateProductChannelSellingStatus(productIds = [], channelPatch =
   return { enabled: true, updated: result.rowCount || 0, productIds: result.rows.map((row) => row.product_id) };
 }
 
+function exactProductConsolidationRow(client, key, options = {}) {
+  const value = nullableString(key);
+  if (!value) return Promise.resolve(null);
+  return client.query(`
+    select *
+    from products
+    where product_id = $1 or lower(sku) = lower($1)
+    order by case when product_id = $1 then 0 else 1 end
+    limit 1
+    ${options.lock ? "for update" : ""}
+  `, [value]).then((result) => result.rows[0] || null);
+}
+
+function normalizedConsolidationIdentity(value = "") {
+  return String(value || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+function productConsolidationIdentityReview(source = {}, target = {}) {
+  const fields = [
+    { key: "barcode", label: "UPC / GTIN", source: source.barcode || source.upc || source.gtin, target: target.barcode || target.upc || target.gtin },
+    { key: "mfrPartNumber", label: "Manufacturer part number", source: source.mfrPartNumber, target: target.mfrPartNumber },
+    { key: "uom", label: "Unit of measure", source: source.uom || "Each", target: target.uom || "Each", normalize: (value) => String(value || "Each").trim().toLowerCase() },
+    { key: "uomQty", label: "UOM quantity", source: Number(source.uomQty || 1), target: Number(target.uomQty || 1), normalize: (value) => String(Math.max(1, Number(value || 1))) }
+  ].map((field) => {
+    const normalize = field.normalize || normalizedConsolidationIdentity;
+    const sourceValue = field.source ?? "";
+    const targetValue = field.target ?? "";
+    const sourceNormalized = normalize(sourceValue);
+    const targetNormalized = normalize(targetValue);
+    const populated = Boolean(sourceNormalized && targetNormalized);
+    return {
+      key: field.key,
+      label: field.label,
+      sourceValue: String(sourceValue || ""),
+      targetValue: String(targetValue || ""),
+      status: populated ? (sourceNormalized === targetNormalized ? "match" : "conflict") : "missing"
+    };
+  });
+  const strongMatch = fields.some((field) => ["barcode", "mfrPartNumber"].includes(field.key) && field.status === "match");
+  const conflicts = fields.filter((field) => field.status === "conflict");
+  return {
+    fields,
+    strongMatch,
+    reviewRequired: !strongMatch || conflicts.length > 0,
+    conflicts: conflicts.map((field) => field.label)
+  };
+}
+
+function productHasChannelIdentity(item = {}) {
+  const raw = item && typeof item === "object" ? item : {};
+  return Boolean(
+    raw.shopifyId || raw.shopifyProductId || raw.shopifyVariantId
+    || raw.ebayId || raw.ebayListing?.listingId || raw.ebayListing?.offerId
+    || raw.temuId || raw.temuProductId || raw.temuListingId || raw.temuOfferId
+    || raw.walmartId || raw.walmartProductId || raw.walmartSku
+  );
+}
+
+function productConsolidationPreviewPayload(sourceRow, targetRow, levels = [], options = {}, dependencies = {}) {
+  if (!sourceRow || !targetRow) return null;
+  const source = productRowToState(sourceRow);
+  const target = productRowToState(targetRow);
+  const physicalKeys = new Set((options.physicalLocationKeys || []).map((value) => String(value || "")));
+  const sourceLevels = levels.filter((row) => row.product_id === sourceRow.product_id);
+  const targetLevels = new Map(levels.filter((row) => row.product_id === targetRow.product_id).map((row) => [String(row.location_key || ""), row]));
+  const locations = sourceLevels.map((row) => {
+    const locationKey = String(row.location_key || "");
+    const targetRowLevel = targetLevels.get(locationKey);
+    const physical = options.strictPhysicalLocations === true
+      ? physicalKeys.has(locationKey)
+      : physicalKeys.size
+      ? physicalKeys.has(locationKey)
+      : !isDataWarehouseLocation({ warehouseId: locationKey, warehouseName: locationKey });
+    return {
+      locationKey,
+      physical,
+      sourceOnHand: Number(row.on_hand || 0),
+      sourceAvailable: Number(row.available || 0),
+      sourceReserved: Number(row.reserved || 0),
+      sourceCommitted: Number(row.committed || 0),
+      sourceIncoming: Number(row.incoming || 0),
+      targetOnHand: Number(targetRowLevel?.on_hand || 0),
+      targetReserved: Number(targetRowLevel?.reserved || 0),
+      targetCommitted: Number(targetRowLevel?.committed || 0)
+    };
+  });
+  const physical = locations.filter((row) => row.physical);
+  const nonPhysical = locations.filter((row) => !row.physical);
+  const totals = {
+    physicalOnHand: physical.reduce((sum, row) => sum + row.sourceOnHand, 0),
+    physicalAvailable: physical.reduce((sum, row) => sum + row.sourceAvailable, 0),
+    physicalReserved: physical.reduce((sum, row) => sum + row.sourceReserved, 0),
+    physicalCommitted: physical.reduce((sum, row) => sum + row.sourceCommitted, 0),
+    physicalIncoming: physical.reduce((sum, row) => sum + row.sourceIncoming, 0),
+    nonPhysicalOnHand: nonPhysical.reduce((sum, row) => sum + row.sourceOnHand, 0)
+  };
+  const blockers = [];
+  if (target.active === false || /inactive|merged|retired/i.test(String(target.status || ""))) blockers.push("The target SKU is inactive or retired.");
+  if (totals.physicalReserved > 0) blockers.push(`${totals.physicalReserved} physical unit(s) are reserved. Release or reassign them before consolidating.`);
+  if (totals.physicalCommitted > 0) blockers.push(`${totals.physicalCommitted} physical unit(s) are committed. Complete or reverse those commitments first.`);
+  if (totals.physicalIncoming > 0) blockers.push(`${totals.physicalIncoming} unit(s) are still incoming at a physical warehouse. Resolve the open receiving quantity first.`);
+  if (physical.some((row) => row.sourceOnHand < 0 || row.sourceAvailable < 0)) blockers.push("The source SKU has a negative physical warehouse balance. Reconcile that location before consolidating.");
+  if (Number(dependencies.shadowCount || 0) > 0) blockers.push("The source SKU has marketplace shadow records. Retire or move them before consolidating.");
+  if (dependencies.channelLinked === true) blockers.push("The source SKU has a marketplace listing identity. Retire that listing through its channel workflow first.");
+  if (Number(dependencies.serialCount || 0) > 0) blockers.push("The source SKU has serial-tracked units that require a separate reviewed transfer.");
+  if (source.mergedIntoSku || source.consolidationStatus === "merged") blockers.push(`This SKU was already consolidated into ${source.mergedIntoSku || "another product"}.`);
+  const identity = productConsolidationIdentityReview(source, target);
+  const warnings = [];
+  if (!identity.strongMatch) warnings.push("UPC or manufacturer-part identity does not provide a confirmed exact match. Review both products before applying.");
+  if (identity.conflicts.length) warnings.push(`Different values need review: ${identity.conflicts.join(", ")}.`);
+  if (totals.nonPhysicalOnHand > 0) warnings.push(`${totals.nonPhysicalOnHand} supplier-feed or virtual unit(s) will not transfer.`);
+  if (totals.physicalOnHand <= 0) warnings.push("No physical on-hand inventory was found to transfer.");
+  return {
+    source: {
+      id: source.id || sourceRow.product_id,
+      sku: source.sku || sourceRow.sku,
+      title: source.title || source.marketplaceTitle || sourceRow.title || sourceRow.sku,
+      supplier: source.supplier || source.vendor || "",
+      image: source.defaultImage || "",
+      barcode: source.barcode || source.upc || source.gtin || "",
+      mfrPartNumber: source.mfrPartNumber || "",
+      uom: source.uom || "Each",
+      uomQty: Number(source.uomQty || 1)
+    },
+    target: {
+      id: target.id || targetRow.product_id,
+      sku: target.sku || targetRow.sku,
+      title: target.title || target.marketplaceTitle || targetRow.title || targetRow.sku,
+      supplier: target.supplier || target.vendor || "",
+      image: target.defaultImage || "",
+      barcode: target.barcode || target.upc || target.gtin || "",
+      mfrPartNumber: target.mfrPartNumber || "",
+      uom: target.uom || "Each",
+      uomQty: Number(target.uomQty || 1)
+    },
+    identity,
+    locations,
+    totals,
+    blockers,
+    warnings,
+    canApply: blockers.length === 0
+  };
+}
+
+async function previewProductConsolidation(sourceKey, targetKey, options = {}) {
+  const client = getPool();
+  if (!client) return null;
+  await initRelationalSchema();
+  const sourceRow = await exactProductConsolidationRow(client, sourceKey);
+  const targetRow = await exactProductConsolidationRow(client, targetKey);
+  if (!sourceRow || !targetRow) return null;
+  if (sourceRow.product_id === targetRow.product_id) throw new Error("Choose a different target SKU.");
+  const [levelsResult, shadowResult, shopifyResult] = await Promise.all([
+    client.query("select * from inventory_levels where product_id = any($1::text[]) order by product_id, location_key", [[sourceRow.product_id, targetRow.product_id]]),
+    client.query("select count(*)::int as count from product_shadow_skus where product_id = $1 and active = true", [sourceRow.product_id]),
+    client.query(`select count(*)::int as count from shopify_product_statuses
+      where lower(sku) = lower($1)
+        and (coalesce(shopify_id, '') <> '' or coalesce(shopify_variant_id, '') <> '' or shopify_published = true)`, [sourceRow.sku])
+  ]);
+  const source = productRowToState(sourceRow);
+  return productConsolidationPreviewPayload(sourceRow, targetRow, levelsResult.rows, options, {
+    shadowCount: Number(shadowResult.rows[0]?.count || 0),
+    channelLinked: productHasChannelIdentity(source) || Number(shopifyResult.rows[0]?.count || 0) > 0,
+    serialCount: Array.isArray(source.serialUnits) ? source.serialUnits.filter((row) => !["sold", "removed"].includes(String(row?.status || "").toLowerCase())).length : 0
+  });
+}
+
+async function consolidateProductInto(sourceKey, targetKey, options = {}) {
+  const pool = getPool();
+  if (!pool) return null;
+  await initRelationalSchema();
+  const client = await pool.connect();
+  const consolidationId = crypto.randomUUID();
+  try {
+    await client.query("begin");
+    const sourceRow = await exactProductConsolidationRow(client, sourceKey, { lock: true });
+    const targetRow = await exactProductConsolidationRow(client, targetKey, { lock: true });
+    if (!sourceRow || !targetRow) throw new Error("The source or target SKU no longer exists.");
+    if (sourceRow.product_id === targetRow.product_id) throw new Error("Choose a different target SKU.");
+    const levelsResult = await client.query("select * from inventory_levels where product_id = any($1::text[]) order by product_id, location_key for update", [[sourceRow.product_id, targetRow.product_id]]);
+    const shadowResult = await client.query("select count(*)::int as count from product_shadow_skus where product_id = $1 and active = true", [sourceRow.product_id]);
+    const shopifyResult = await client.query(`select count(*)::int as count from shopify_product_statuses
+      where lower(sku) = lower($1)
+        and (coalesce(shopify_id, '') <> '' or coalesce(shopify_variant_id, '') <> '' or shopify_published = true)`, [sourceRow.sku]);
+    const source = productRowToState(sourceRow);
+    const target = productRowToState(targetRow);
+    const preview = productConsolidationPreviewPayload(sourceRow, targetRow, levelsResult.rows, options, {
+      shadowCount: Number(shadowResult.rows[0]?.count || 0),
+      channelLinked: productHasChannelIdentity(source) || Number(shopifyResult.rows[0]?.count || 0) > 0,
+      serialCount: Array.isArray(source.serialUnits) ? source.serialUnits.filter((row) => !["sold", "removed"].includes(String(row?.status || "").toLowerCase())).length : 0
+    });
+    if (preview.blockers.length) throw new Error(preview.blockers[0]);
+    if (preview.identity.reviewRequired && options.confirmIdentityReview !== true) throw new Error("Confirm that you reviewed the product identity differences.");
+    if (preview.totals.physicalOnHand > 0 && options.transferPhysical !== true) throw new Error("Transfer the physical on-hand inventory before retiring the source SKU.");
+
+    const existingAlias = await client.query("select * from product_aliases where lower(alias_sku) = lower($1) and active = true for update", [sourceRow.sku]);
+    if (existingAlias.rows[0] && existingAlias.rows[0].product_id !== targetRow.product_id) throw new Error(`${sourceRow.sku} is already an alias of another product.`);
+    const physicalKeys = new Set((options.physicalLocationKeys || []).map((value) => String(value || "")));
+    const targetLevels = new Map(levelsResult.rows.filter((row) => row.product_id === targetRow.product_id).map((row) => [String(row.location_key || ""), row]));
+    const transferRows = preview.locations.filter((row) => row.physical && row.sourceOnHand > 0);
+    const ledgerEvents = [];
+    const actor = nullableString(options.actor) || "DataPlus operator";
+    const referenceNumber = `${sourceRow.sku} -> ${targetRow.sku}`;
+    for (const row of transferRows) {
+      const physical = options.strictPhysicalLocations === true
+        ? physicalKeys.has(row.locationKey)
+        : physicalKeys.size
+        ? physicalKeys.has(row.locationKey)
+        : !isDataWarehouseLocation({ warehouseId: row.locationKey, warehouseName: row.locationKey });
+      if (!physical) continue;
+      const targetBefore = Number(targetLevels.get(row.locationKey)?.on_hand || 0);
+      await client.query(`
+        insert into inventory_levels (product_id, location_key, on_hand, available, reserved, committed, incoming, updated_at)
+        values ($1,$2,$3,$3,0,0,0,now())
+        on conflict (product_id, location_key) do update set
+          on_hand = inventory_levels.on_hand + excluded.on_hand,
+          available = greatest(0, inventory_levels.on_hand + excluded.on_hand - inventory_levels.reserved - inventory_levels.committed),
+          updated_at = now()
+      `, [targetRow.product_id, row.locationKey, row.sourceOnHand]);
+      await client.query(`
+        update inventory_levels
+        set on_hand = 0, available = 0, updated_at = now()
+        where product_id = $1 and location_key = $2
+      `, [sourceRow.product_id, row.locationKey]);
+      ledgerEvents.push({
+        id: crypto.randomUUID(), productId: sourceRow.product_id, sku: sourceRow.sku, title: source.title || sourceRow.title || "",
+        type: "sku_consolidation_out", source: "catalog_consolidation", referenceId: consolidationId, referenceNumber,
+        warehouseId: row.locationKey, warehouseName: row.locationKey, quantityChange: -row.sourceOnHand,
+        reservedChange: 0, qtyBefore: row.sourceOnHand, qtyAfter: 0, reservedBefore: 0, reservedAfter: 0,
+        reason: `Physical inventory consolidated into ${targetRow.sku}.`, user: actor, createdAt: new Date().toISOString()
+      }, {
+        id: crypto.randomUUID(), productId: targetRow.product_id, sku: targetRow.sku, title: target.title || targetRow.title || "",
+        type: "sku_consolidation_in", source: "catalog_consolidation", referenceId: consolidationId, referenceNumber,
+        warehouseId: row.locationKey, warehouseName: row.locationKey, quantityChange: row.sourceOnHand,
+        reservedChange: 0, qtyBefore: targetBefore, qtyAfter: targetBefore + row.sourceOnHand,
+        reservedBefore: Number(targetLevels.get(row.locationKey)?.reserved || 0), reservedAfter: Number(targetLevels.get(row.locationKey)?.reserved || 0),
+        reason: `Physical inventory consolidated from ${sourceRow.sku}.`, user: actor, createdAt: new Date().toISOString()
+      });
+    }
+
+    const archiveSuffix = `__MERGED__${consolidationId.slice(0, 8)}`;
+    const archivedSku = `${String(sourceRow.sku || "SKU").slice(0, Math.max(1, 100 - archiveSuffix.length))}${archiveSuffix}`;
+    const now = new Date().toISOString();
+    const sourceRaw = {
+      ...(sourceRow.raw || {}),
+      status: "Merged",
+      active: false,
+      originalSku: sourceRow.sku,
+      consolidationStatus: "merged",
+      mergedIntoSku: targetRow.sku,
+      mergedIntoProductId: targetRow.product_id,
+      consolidationId,
+      consolidatedAt: now,
+      consolidatedBy: actor
+    };
+    const consolidatedSkus = [...new Set([...(Array.isArray(targetRow.raw?.consolidatedSkus) ? targetRow.raw.consolidatedSkus : []), sourceRow.sku])];
+    const targetRaw = {
+      ...(targetRow.raw || {}),
+      consolidatedSkus,
+      lastConsolidation: { id: consolidationId, sourceSku: sourceRow.sku, sourceProductId: sourceRow.product_id, transferredPhysicalQty: preview.totals.physicalOnHand, at: now, by: actor }
+    };
+    await client.query("update products set sku=$2, active=false, qty=0, raw=$3::jsonb, updated_at=now() where product_id=$1", [sourceRow.product_id, archivedSku, JSON.stringify(sourceRaw)]);
+    await client.query(`
+      update products
+      set qty = coalesce((select sum(on_hand) from inventory_levels where product_id = $1), qty), raw = $2::jsonb, updated_at = now()
+      where product_id = $1
+    `, [targetRow.product_id, JSON.stringify(targetRaw)]);
+    await client.query(`
+      update product_aliases
+      set product_id=$2, parent_sku=$3, raw=coalesce(raw,'{}'::jsonb) || $4::jsonb, updated_at=now()
+      where product_id=$1
+    `, [sourceRow.product_id, targetRow.product_id, targetRow.sku, JSON.stringify({ consolidatedFromProductId: sourceRow.product_id, consolidationId })]);
+    if (existingAlias.rows[0]) {
+      await client.query("update product_aliases set product_id=$2, parent_sku=$3, source='Catalog consolidation', alias_type='consolidated', active=true, raw=coalesce(raw,'{}'::jsonb) || $4::jsonb, updated_at=now() where alias_id=$1", [existingAlias.rows[0].alias_id, targetRow.product_id, targetRow.sku, JSON.stringify({ consolidationId, consolidatedFromProductId: sourceRow.product_id })]);
+    } else {
+      await client.query(`
+        insert into product_aliases (alias_id, product_id, parent_sku, alias_sku, source, alias_type, active, raw, created_at, updated_at)
+        values ($1,$2,$3,$4,'Catalog consolidation','consolidated',true,$5::jsonb,now(),now())
+      `, [crypto.randomUUID(), targetRow.product_id, targetRow.sku, sourceRow.sku, JSON.stringify({ consolidationId, consolidatedFromProductId: sourceRow.product_id, consolidatedAt: now, consolidatedBy: actor })]);
+    }
+    await client.query(`
+      insert into product_identifiers (product_id, identifier_type, identifier_value, source)
+      select $2, identifier_type, identifier_value, 'SKU consolidation'
+      from product_identifiers where product_id=$1
+      on conflict do nothing
+    `, [sourceRow.product_id, targetRow.product_id]);
+    await client.query(`
+      insert into product_change_events (product_id, sku, field_name, old_value, new_value, source, raw)
+      values ($1,$2,'consolidation',$2,$3,'catalog-consolidation',$4::jsonb),
+             ($5,$3,'consolidation',$2,$3,'catalog-consolidation',$4::jsonb)
+    `, [sourceRow.product_id, sourceRow.sku, targetRow.sku, JSON.stringify({ consolidationId, archivedSku, transferredPhysicalQty: preview.totals.physicalOnHand, actor }), targetRow.product_id]);
+    if (ledgerEvents.length) {
+      await client.query(`
+        insert into state_documents (doc_key, data, updated_at)
+        values ('inventoryLedger', $1::jsonb, now())
+        on conflict (doc_key) do update set
+          data = excluded.data || case when jsonb_typeof(state_documents.data)='array' then state_documents.data else '[]'::jsonb end,
+          updated_at = now()
+      `, [JSON.stringify(ledgerEvents)]);
+    }
+    await client.query("commit");
+    return {
+      consolidationId,
+      sourceSku: sourceRow.sku,
+      archivedSku,
+      targetSku: targetRow.sku,
+      transferredPhysicalQty: preview.totals.physicalOnHand,
+      item: await readProductByKey(targetRow.sku)
+    };
+  } catch (error) {
+    await client.query("rollback");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 async function deleteProductsByIds(ids = []) {
   const client = getPool();
   if (!client) return { enabled: false, deleted: 0 };
@@ -23236,6 +23553,8 @@ module.exports = {
   upsertProductsFromState,
   updateProductPurchasingUomOverrides,
   updateProductChannelSellingStatus,
+  previewProductConsolidation,
+  consolidateProductInto,
   upsertShopifyStatusMap,
   replaceProductQualityRows,
   saveOrder,
