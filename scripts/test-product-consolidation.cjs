@@ -6,6 +6,8 @@ const root = path.resolve(__dirname, "..");
 const server = fs.readFileSync(path.join(root, "server.js"), "utf8");
 const database = fs.readFileSync(path.join(root, "db.js"), "utf8");
 const productUi = fs.readFileSync(path.join(root, "web", "src", "components", "product-workspaces.tsx"), "utf8");
+const purchasingUi = fs.readFileSync(path.join(root, "web", "src", "components", "purchasing-workspaces.tsx"), "utf8");
+const { replacePurchaseOrderLineSku } = require(path.join(root, "db.js"));
 
 assert.match(server, /parts\[3\] === "consolidation"/, "the inventory API exposes the consolidation route");
 assert.match(server, /inventory\\\/\[\^\/\]\+\\\/consolidation\$\/\.test\(pathname\)\) return \{ area: "catalog\.products", action: method === "GET" \|\| method === "HEAD" \? "view" : "edit" \}/, "the global API guard treats consolidation as a catalog action");
@@ -24,11 +26,40 @@ assert.match(database, /sku_consolidation_out/, "the source receives a physical 
 assert.match(database, /sku_consolidation_in/, "the target receives a physical inventory ledger event");
 assert.match(database, /alias_type='consolidated'|Catalog consolidation','consolidated'/, "the old SKU becomes a target alias");
 assert.match(database, /consolidationStatus: "merged"/, "the source is retained as an inactive merged record");
+assert.match(database, /replacePurchaseOrderSkuReferences/, "consolidation updates purchase-order SKU references in the same transaction");
+assert.match(database, /purchase_order_line_items set sku=\$2, raw=\$3::jsonb/, "the normalized PO line and its raw snapshot use the target SKU");
+assert.match(database, /PO SKU replaced/, "PO history records the SKU replacement");
+assert.match(database, /Quantities, cost, receipts, and supplier identifiers were preserved/, "the PO replacement preserves operational line evidence");
+const replacementHelper = database.slice(database.indexOf("async function replacePurchaseOrderSkuReferences"), database.indexOf("async function previewProductConsolidation"));
+assert.match(replacementHelper, /from purchase_order_records po[\s\S]*const poIds[\s\S]*select line_id, po_id, line_index, raw/, "PO consolidation locks the parent record before its lines to match the normal PO save order");
 
 assert.match(productUi, /> Consolidate SKU</, "the product Actions menu exposes consolidation");
 assert.match(productUi, /Search SKU, UPC, MPN, or product title/, "the dialog searches for the correct target SKU");
 assert.match(productUi, /Transfer physical inventory/, "the user explicitly controls physical inventory transfer");
 assert.match(productUi, /Supplier-feed, incoming, and marketplace quantities are never transferred/, "the dialog explains the physical-only boundary");
 assert.match(productUi, /confirmIdentityReview/, "identifier differences require explicit review");
+assert.match(purchasingUi, /function PurchaseOrderSkuLink/, "PO line views share the replacement indicator");
+assert.match(purchasingUi, /was replaced by .* during SKU consolidation/, "the replacement indicator explains the old and new SKU");
+
+const originalPoLine = {
+  sku: "DPS10267",
+  mappedSku: "DPS10267",
+  vendorSku: "48-22-2940",
+  qty: 20,
+  receivedQty: 12,
+  estimatedUnitCost: 16,
+  receivingContributors: [{ user: "Receiver" }]
+};
+const replacement = { id: "consolidation-1", fromSku: "DPS10267", toSku: "BUS48222940", replacedAt: "2026-11-28T12:00:00.000Z", replacedBy: "Buyer" };
+const replacedPoLine = replacePurchaseOrderLineSku(originalPoLine, "DPS10267", "BUS48222940", replacement);
+assert.equal(replacedPoLine.sku, "BUS48222940", "the PO line uses the target SKU");
+assert.equal(replacedPoLine.mappedSku, "BUS48222940", "catalog mappings use the target SKU");
+assert.equal(replacedPoLine.consolidatedFromSku, "DPS10267", "the source SKU remains visible as replacement provenance");
+assert.equal(replacedPoLine.vendorSku, originalPoLine.vendorSku, "the supplier SKU is preserved");
+assert.equal(replacedPoLine.qty, originalPoLine.qty, "ordered quantity is preserved");
+assert.equal(replacedPoLine.receivedQty, originalPoLine.receivedQty, "received quantity is preserved");
+assert.equal(replacedPoLine.estimatedUnitCost, originalPoLine.estimatedUnitCost, "cost is preserved");
+assert.deepEqual(replacedPoLine.receivingContributors, originalPoLine.receivingContributors, "receiving evidence is preserved");
+assert.deepEqual(replacedPoLine.skuReplacementHistory, [replacement], "the replacement is retained in line history");
 
 console.log("Product consolidation action, safeguards, and physical-only transfer contract passed.");

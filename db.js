@@ -16485,6 +16485,9 @@ function productConsolidationPreviewPayload(sourceRow, targetRow, levels = [], o
   if (identity.conflicts.length) warnings.push(`Different values need review: ${identity.conflicts.join(", ")}.`);
   if (totals.nonPhysicalOnHand > 0) warnings.push(`${totals.nonPhysicalOnHand} supplier-feed or virtual unit(s) will not transfer.`);
   if (totals.physicalOnHand <= 0) warnings.push("No physical on-hand inventory was found to transfer.");
+  if (Number(dependencies.purchaseOrderLineCount || 0) > 0) {
+    warnings.push(`${Number(dependencies.purchaseOrderLineCount)} purchase-order line(s) across ${Number(dependencies.purchaseOrderCount || 0)} PO(s) will use the target SKU and retain the replaced-SKU history.`);
+  }
   return {
     source: {
       id: source.id || sourceRow.product_id,
@@ -16517,6 +16520,100 @@ function productConsolidationPreviewPayload(sourceRow, targetRow, levels = [], o
   };
 }
 
+function purchaseOrderSkuReplacement(sourceSku, targetSku, consolidationId, replacedAt, replacedBy) {
+  return {
+    id: consolidationId,
+    type: "catalog_consolidation",
+    fromSku: sourceSku,
+    toSku: targetSku,
+    replacedAt,
+    replacedBy
+  };
+}
+
+function replacePurchaseOrderLineSku(raw = {}, sourceSku, targetSku, replacement) {
+  const line = raw && typeof raw === "object" && !Array.isArray(raw) ? { ...raw } : {};
+  const sourceKey = String(sourceSku || "").trim().toLowerCase();
+  for (const field of ["mappedSku", "parentSku", "catalogSku", "catalogMatchedSku", "resolvedSku", "workingSku"]) {
+    if (String(line[field] || "").trim().toLowerCase() === sourceKey) line[field] = targetSku;
+  }
+  const history = Array.isArray(line.skuReplacementHistory) ? line.skuReplacementHistory.filter(Boolean) : [];
+  if (!history.some((entry) => String(entry?.id || "") === String(replacement.id || ""))) history.push(replacement);
+  return {
+    ...line,
+    sku: targetSku,
+    consolidatedFromSku: sourceSku,
+    skuReplacement: replacement,
+    skuReplacementHistory: history
+  };
+}
+
+async function replacePurchaseOrderSkuReferences(client, sourceSku, targetSku, options = {}) {
+  const replacement = purchaseOrderSkuReplacement(
+    sourceSku,
+    targetSku,
+    options.consolidationId,
+    options.replacedAt || new Date().toISOString(),
+    options.replacedBy || "DataPlus operator"
+  );
+  const poResult = await client.query(`
+    select po_id, po_number, raw
+    from purchase_order_records po
+    where exists (
+      select 1
+      from purchase_order_line_items line
+      where line.po_id = po.po_id
+        and lower(coalesce(line.sku, line.raw->>'sku', '')) = lower($1)
+    )
+    order by po_id
+    for update
+  `, [sourceSku]);
+  if (!poResult.rows.length) return { purchaseOrdersUpdated: 0, purchaseOrderLinesUpdated: 0 };
+
+  const poIds = poResult.rows.map((row) => row.po_id);
+  const lineResult = await client.query(`
+    select line_id, po_id, line_index, raw
+    from purchase_order_line_items
+    where po_id = any($2::text[])
+      and lower(coalesce(sku, raw->>'sku', '')) = lower($1)
+    order by po_id, line_index, line_id
+    for update
+  `, [sourceSku, poIds]);
+
+  const lineIndexesByPo = new Map();
+  for (const row of lineResult.rows) {
+    const nextRaw = replacePurchaseOrderLineSku(row.raw, sourceSku, targetSku, replacement);
+    await client.query("update purchase_order_line_items set sku=$2, raw=$3::jsonb where line_id=$1", [row.line_id, targetSku, JSON.stringify(nextRaw)]);
+    const indexes = lineIndexesByPo.get(row.po_id) || new Set();
+    indexes.add(Number(row.line_index));
+    lineIndexesByPo.set(row.po_id, indexes);
+  }
+  for (const row of poResult.rows) {
+    const raw = row.raw && typeof row.raw === "object" && !Array.isArray(row.raw) ? { ...row.raw } : {};
+    const affectedIndexes = lineIndexesByPo.get(row.po_id) || new Set();
+    const items = Array.isArray(raw.items) ? raw.items.map((item, index) => {
+      const matchesIndex = affectedIndexes.has(index);
+      const matchesSku = String(item?.sku || "").trim().toLowerCase() === String(sourceSku || "").trim().toLowerCase();
+      return matchesIndex || matchesSku ? replacePurchaseOrderLineSku(item, sourceSku, targetSku, replacement) : item;
+    }) : null;
+    const timeline = Array.isArray(raw.timeline) ? [...raw.timeline] : [];
+    timeline.push({
+      id: crypto.randomUUID(),
+      type: "sku_consolidation",
+      title: "PO SKU replaced",
+      message: `${sourceSku} was replaced by ${targetSku} through catalog consolidation. Quantities, cost, receipts, and supplier identifiers were preserved.`,
+      user: replacement.replacedBy,
+      createdAt: replacement.replacedAt,
+      consolidationId: replacement.id,
+      sourceSku,
+      targetSku
+    });
+    const nextRaw = { ...raw, ...(items ? { items } : {}), timeline, updatedAt: replacement.replacedAt };
+    await client.query("update purchase_order_records set raw=$2::jsonb, updated_at=now() where po_id=$1", [row.po_id, JSON.stringify(nextRaw)]);
+  }
+  return { purchaseOrdersUpdated: poResult.rowCount || 0, purchaseOrderLinesUpdated: lineResult.rowCount || 0 };
+}
+
 async function previewProductConsolidation(sourceKey, targetKey, options = {}) {
   const client = getPool();
   if (!client) return null;
@@ -16525,18 +16622,23 @@ async function previewProductConsolidation(sourceKey, targetKey, options = {}) {
   const targetRow = await exactProductConsolidationRow(client, targetKey);
   if (!sourceRow || !targetRow) return null;
   if (sourceRow.product_id === targetRow.product_id) throw new Error("Choose a different target SKU.");
-  const [levelsResult, shadowResult, shopifyResult] = await Promise.all([
+  const [levelsResult, shadowResult, shopifyResult, purchaseOrderResult] = await Promise.all([
     client.query("select * from inventory_levels where product_id = any($1::text[]) order by product_id, location_key", [[sourceRow.product_id, targetRow.product_id]]),
     client.query("select count(*)::int as count from product_shadow_skus where product_id = $1 and active = true", [sourceRow.product_id]),
     client.query(`select count(*)::int as count from shopify_product_statuses
       where lower(sku) = lower($1)
-        and (coalesce(shopify_id, '') <> '' or coalesce(shopify_variant_id, '') <> '' or shopify_published = true)`, [sourceRow.sku])
+        and (coalesce(shopify_id, '') <> '' or coalesce(shopify_variant_id, '') <> '' or shopify_published = true)`, [sourceRow.sku]),
+    client.query(`select count(*)::int as line_count, count(distinct po_id)::int as po_count
+      from purchase_order_line_items
+      where lower(coalesce(sku, raw->>'sku', '')) = lower($1)`, [sourceRow.sku])
   ]);
   const source = productRowToState(sourceRow);
   return productConsolidationPreviewPayload(sourceRow, targetRow, levelsResult.rows, options, {
     shadowCount: Number(shadowResult.rows[0]?.count || 0),
     channelLinked: productHasChannelIdentity(source) || Number(shopifyResult.rows[0]?.count || 0) > 0,
-    serialCount: Array.isArray(source.serialUnits) ? source.serialUnits.filter((row) => !["sold", "removed"].includes(String(row?.status || "").toLowerCase())).length : 0
+    serialCount: Array.isArray(source.serialUnits) ? source.serialUnits.filter((row) => !["sold", "removed"].includes(String(row?.status || "").toLowerCase())).length : 0,
+    purchaseOrderLineCount: Number(purchaseOrderResult.rows[0]?.line_count || 0),
+    purchaseOrderCount: Number(purchaseOrderResult.rows[0]?.po_count || 0)
   });
 }
 
@@ -16634,6 +16736,11 @@ async function consolidateProductInto(sourceKey, targetKey, options = {}) {
       consolidatedSkus,
       lastConsolidation: { id: consolidationId, sourceSku: sourceRow.sku, sourceProductId: sourceRow.product_id, transferredPhysicalQty: preview.totals.physicalOnHand, at: now, by: actor }
     };
+    const purchaseOrderReplacement = await replacePurchaseOrderSkuReferences(client, sourceRow.sku, targetRow.sku, {
+      consolidationId,
+      replacedAt: now,
+      replacedBy: actor
+    });
     await client.query("update products set sku=$2, active=false, qty=0, raw=$3::jsonb, updated_at=now() where product_id=$1", [sourceRow.product_id, archivedSku, JSON.stringify(sourceRaw)]);
     await client.query(`
       update products
@@ -16680,6 +16787,7 @@ async function consolidateProductInto(sourceKey, targetKey, options = {}) {
       archivedSku,
       targetSku: targetRow.sku,
       transferredPhysicalQty: preview.totals.physicalOnHand,
+      ...purchaseOrderReplacement,
       item: await readProductByKey(targetRow.sku)
     };
   } catch (error) {
@@ -23555,6 +23663,7 @@ module.exports = {
   updateProductChannelSellingStatus,
   previewProductConsolidation,
   consolidateProductInto,
+  replacePurchaseOrderLineSku,
   upsertShopifyStatusMap,
   replaceProductQualityRows,
   saveOrder,

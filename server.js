@@ -60428,11 +60428,11 @@ async function handleApi(req, res) {
         path: url.pathname,
         entityType: "product",
         entityId: result?.item?.id || result?.targetSku || targetSku,
-        metadata: { sourceSku: result?.sourceSku || sourceKey, targetSku: result?.targetSku || targetSku, transferredPhysicalQty: Number(result?.transferredPhysicalQty || 0), consolidationId: result?.consolidationId || "" }
+        metadata: { sourceSku: result?.sourceSku || sourceKey, targetSku: result?.targetSku || targetSku, transferredPhysicalQty: Number(result?.transferredPhysicalQty || 0), purchaseOrdersUpdated: Number(result?.purchaseOrdersUpdated || 0), purchaseOrderLinesUpdated: Number(result?.purchaseOrderLinesUpdated || 0), consolidationId: result?.consolidationId || "" }
       });
       return sendJson(res, 200, {
         ...result,
-        message: `${result.sourceSku} was consolidated into ${result.targetSku}. ${Number(result.transferredPhysicalQty || 0)} physical unit(s) transferred.`
+        message: `${result.sourceSku} was consolidated into ${result.targetSku}. ${Number(result.transferredPhysicalQty || 0)} physical unit(s) transferred. ${Number(result.purchaseOrderLinesUpdated || 0)} PO line(s) now use the replacement SKU.`
       });
     } catch (error) {
       return sendJson(res, 409, { error: error.message || "Unable to consolidate these SKUs." });
