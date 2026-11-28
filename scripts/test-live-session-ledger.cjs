@@ -26,6 +26,20 @@ test("TikTok active rooms match an explicitly linked DataPlus session", () => {
   assert.equal(match.matchMode, "explicit_room");
 });
 
+test("a legacy TikTok channel event ID is not an explicit room assignment", () => {
+  const match = liveRoomSessionMatch([{
+    id: "session-legacy",
+    sessionNumber: "LS-103",
+    status: "live",
+    channel: "tiktok_live",
+    channelAccountId: "shop-1",
+    tiktokCreatorId: "creator-1",
+    channelEventId: "room-legacy"
+  }], { accountId: "shop-1", creatorId: "creator-1" }, { liveId: "room-legacy", status: "LIVE" });
+  assert.equal(match.session, null);
+  assert.equal(match.matchMode, "unassigned");
+});
+
 test("TikTok active-room detection leaves broadcasts unassigned without an exact room link", () => {
   const sessions = [
     { id: "session-1", sessionNumber: "LS-101", status: "ready", channel: "tiktok_live", channelAccountId: "shop-1", tiktokCreatorId: "creator-1" },

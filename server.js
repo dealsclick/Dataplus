@@ -63572,6 +63572,7 @@ async function handleApi(req, res) {
           ...nextTarget,
           status: shouldRepairStaleClosure || (staleUntrustedRoom && String(nextTarget.status || "") === "live") ? "ready" : shouldFinalize ? "completed" : remoteLive && explicitRoom && !liveSessionLedger.sessionIsTerminal(nextTarget) ? "live" : nextTarget.status,
           startedAt: staleUntrustedRoom ? "" : remoteLive && explicitRoom ? (nextTarget.startedAt || studio.room?.startTime || now) : nextTarget.startedAt,
+          channelEventId: staleUntrustedRoom ? "" : nextTarget.channelEventId,
           completedAt: shouldRepairStaleClosure ? "" : shouldFinalize ? now : nextTarget.completedAt,
           closedBy: shouldRepairStaleClosure ? "" : shouldFinalize ? "DataPlus Studio" : nextTarget.closedBy,
           closeReason: shouldRepairStaleClosure ? "" : shouldFinalize ? "TikTok ended the tracked LIVE room; DataPlus allowed the order-import grace period, reconciled sales, and released unused inventory." : nextTarget.closeReason,
@@ -63737,6 +63738,7 @@ async function handleApi(req, res) {
               ...session,
               status: String(session.status || "") === "live" ? "ready" : session.status,
               startedAt: "",
+              channelEventId: "",
               tiktokStudio: null,
               tiktokStudioHistory: [
                 ...(Array.isArray(session.tiktokStudioHistory) ? session.tiktokStudioHistory : []),
@@ -63981,6 +63983,14 @@ async function handleApi(req, res) {
         channelAccountId: requestedAccountId, channelAccountName: selectedAccount?.name || "", channelShopId: selectedAccount?.shopId || "",
         tiktokCreatorId: requestedCreatorId, tiktokCreatorName: selectedCreator?.username || selectedCreator?.label || "",
         ...schedule,
+        tiktokStudio: channel === "tiktok_live" && schedule.channelEventId ? {
+          liveId: schedule.channelEventId,
+          assignmentMode: "manual",
+          matchMode: "manual",
+          detectedFrom: "session_creation",
+          assignedAt: now,
+          assignedBy: actor
+        } : null,
         tenantId: scope.tenantId, companyId: scope.companyId, companyName: scope.companyName,
         warehouseId: String(warehouse.id || ""), warehouseName: String(warehouse.name || "Warehouse"),
         linkedAuditId: auditId, linkedAuditNumber: auditNumber, items: [],
@@ -64123,6 +64133,14 @@ async function handleApi(req, res) {
         channelAccountId: requestedAccountId, channelAccountName: selectedAccount?.name || "", channelShopId: selectedAccount?.shopId || "",
         tiktokCreatorId: requestedCreatorId, tiktokCreatorName: selectedCreator?.username || selectedCreator?.label || "",
         ...schedule,
+        tiktokStudio: channel === "tiktok_live" && schedule.channelEventId ? {
+          liveId: schedule.channelEventId,
+          assignmentMode: "manual",
+          matchMode: "manual",
+          detectedFrom: "session_creation",
+          assignedAt: now,
+          assignedBy: actor
+        } : null,
         tenantId: scope.tenantId, companyId: scope.companyId, companyName: scope.companyName,
         warehouseId: String(warehouse?.id || parentSession?.warehouseId || ""), warehouseName: String(warehouse?.name || parentSession?.warehouseName || "Warehouse"),
         items: allocatedItems, notes: String(body.notes || "").trim().slice(0, 2000), createdAt: now, createdBy: actor, updatedAt: now
