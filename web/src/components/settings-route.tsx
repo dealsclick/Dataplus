@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { AlertCircle, CheckCircle2, Copy, Database, Eye, FileDown, FileUp, Loader2, LockKeyhole, Mail, PackagePlus, PackageSearch, Pencil, Play, Power, RefreshCw, RotateCcw, Save, Search, ShieldCheck, Trash2, Users, Warehouse } from "lucide-react"
+import { AlertCircle, CheckCircle2, Copy, Database, Eye, FileDown, FileUp, Loader2, LockKeyhole, Mail, PackagePlus, PackageSearch, Pencil, Play, Power, RefreshCw, RotateCcw, Save, ScanBarcode, Search, ShieldCheck, Trash2, Users, Warehouse } from "lucide-react"
 import { toast } from "sonner"
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -114,6 +114,9 @@ function SettingsPage({
   const [templateDraft, setTemplateDraft] = useState<{ id?: string; name: string; description: string; permissions: AuthPermissionMatrix; builtIn?: boolean }>({ name: "", description: "", permissions: {} })
   const [userSaving, setUserSaving] = useState(false)
   const [temporaryPassword, setTemporaryPassword] = useState("")
+  const [warehouseCredentialUser, setWarehouseCredentialUser] = useState<AuthUser | null>(null)
+  const [warehousePin, setWarehousePin] = useState("")
+  const [warehouseCredentialSaving, setWarehouseCredentialSaving] = useState(false)
   const [ownPasswordDraft, setOwnPasswordDraft] = useState({ currentPassword: "", password: "", confirm: "" })
   const [ownPasswordSaving, setOwnPasswordSaving] = useState(false)
   const [settingsSearch, setSettingsSearch] = useState("")
@@ -146,6 +149,7 @@ function SettingsPage({
     { tab: "shipping", label: "Carrier access by company", description: "Enable or disable shared carrier rates for each company", keywords: "share company buysupply linq carrier access permissions" },
     { tab: "fulfillment", label: "Inventory supply priority", description: "Physical stock and supplier routing priority", keywords: "supplier sourcing priority physical stock routing" },
     { tab: "fulfillment", label: "Fulfillment gates", description: "Warehouses, package requirements, and pick-list controls", keywords: "fulfillment gates package pick list warehouse" },
+    { tab: "operations", label: "Outbound operating calendar", description: "Session rollover time and closed warehouse weekdays", keywords: "warehouse outbound audit handoff operating calendar rollover weekend closed days" },
     { tab: "inventory", label: "Inventory allocation", description: "Reservations, safety stock, and warehouse strategy", keywords: "inventory allocation reservations safety stock" },
     { tab: "email", label: "Email provider", description: "Resend and SMTP credentials", keywords: "email resend smtp" },
     { tab: "templates", label: "Document templates", description: "Operational email and document templates", keywords: "templates documents quote email" },
@@ -467,6 +471,34 @@ function SettingsPage({
       toast.error(error instanceof Error ? error.message : "Unable to reset password.")
     } finally {
       setUserSaving(false)
+    }
+  }
+
+  function openWarehouseCredentials(user: AuthUser) {
+    setWarehouseCredentialUser(user)
+    setWarehousePin("")
+  }
+
+  async function saveWarehousePin() {
+    if (!warehouseCredentialUser) return
+    if (!/^\d{4,8}$/.test(warehousePin)) return toast.error("Enter a 4 to 8 digit warehouse PIN.")
+    setWarehouseCredentialSaving(true)
+    try {
+      const result = await api<{ user?: AuthUser; users?: AuthUser[] }>(`/api/users/${encodeURIComponent(warehouseCredentialUser.id)}/warehouse-credentials`, {
+        method: "POST",
+        body: JSON.stringify({ pin: warehousePin }),
+      })
+      if (result.users) {
+        setUsers(result.users)
+        setSavedUsers(result.users)
+      }
+      setWarehousePin("")
+      setWarehouseCredentialUser(null)
+      toast.success("Warehouse PIN saved.")
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Unable to save the warehouse PIN.")
+    } finally {
+      setWarehouseCredentialSaving(false)
     }
   }
 
@@ -1406,6 +1438,40 @@ function SettingsPage({
         <TabsContent value="operations" className="grid gap-4">
           <Card>
             <CardHeader>
+              <CardTitle className="text-base">Outbound operating calendar</CardTitle>
+              <CardDescription>Controls when mixed-carrier outbound handoffs roll into a new session. Days marked closed carry forward into the next open operating day.</CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-5">
+              <div className="grid gap-4 md:grid-cols-2">
+                <Field label="Session timezone"><Select disabled={!editing} value={String(value("outboundSessionTimezone") || value("organizationTimezone") || "America/New_York")} onValueChange={(next) => update("outboundSessionTimezone", next)}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="America/New_York">Eastern</SelectItem><SelectItem value="America/Chicago">Central</SelectItem><SelectItem value="America/Denver">Mountain</SelectItem><SelectItem value="America/Los_Angeles">Pacific</SelectItem><SelectItem value="UTC">UTC</SelectItem></SelectContent></Select></Field>
+                <Field label="Session rollover time"><Input disabled={!editing} type="time" value={String(value("outboundSessionRolloverTime") || "00:00")} onChange={(event) => update("outboundSessionRolloverTime", event.target.value)} /><p className="mt-1 text-xs text-muted-foreground">The next operating session begins at this time. Midnight keeps the entire open day together.</p></Field>
+              </div>
+              <div className="grid gap-2">
+                <p className="text-sm font-medium">Closed warehouse days</p>
+                <p className="text-xs text-muted-foreground">Scans on closed days join the next open day. With Saturday and Sunday selected, Saturday through Monday night is one Monday operating session.</p>
+                <div className="grid gap-2 sm:grid-cols-4 lg:grid-cols-7">
+                  {[{ day: 0, label: "Sunday" }, { day: 1, label: "Monday" }, { day: 2, label: "Tuesday" }, { day: 3, label: "Wednesday" }, { day: 4, label: "Thursday" }, { day: 5, label: "Friday" }, { day: 6, label: "Saturday" }].map(({ day, label }) => {
+                    const selected = (Array.isArray(value("outboundSessionClosedWeekdays")) ? value("outboundSessionClosedWeekdays") as unknown[] : [0, 6]).map(Number).includes(day)
+                    return <label key={day} className={cn("flex min-h-11 items-center gap-2 rounded-md border px-3 py-2 text-sm", selected && "border-amber-500/50 bg-amber-500/10")}><Checkbox disabled={!editing} checked={selected} onCheckedChange={(checked) => { const current = (Array.isArray(value("outboundSessionClosedWeekdays")) ? value("outboundSessionClosedWeekdays") as unknown[] : [0, 6]).map(Number); update("outboundSessionClosedWeekdays", checked ? [...new Set([...current, day])].sort() : current.filter((item) => item !== day)) }} /><span>{label}</span></label>
+                  })}
+                </div>
+              </div>
+              <Alert><Warehouse className="size-4" /><AlertTitle>Weekend carry-forward example</AlertTitle><AlertDescription>Manual Close handoff remains available at any time. Changing this calendar affects open sessions the next time outbound is loaded or scanned; package history is never deleted.</AlertDescription></Alert>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Packing-station operator security</CardTitle>
+              <CardDescription>Assigns each shared scanner and webcam station to the employee actually packing. Username credentials are server-validated and package records keep the operator and station.</CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-4 md:grid-cols-3">
+              <ToggleField label="Require operator sign-in" description="Blocks desktop packing-station scans until an employee signs in with username and PIN or password." checked={boolValue("outboundPackingRequireOperator")} disabled={!editing} onCheckedChange={(next) => update("outboundPackingRequireOperator", next)} />
+              <Field label="Lock after inactivity (minutes)"><Input disabled={!editing || !boolValue("outboundPackingRequireOperator")} type="number" min="5" max="240" value={String(value("outboundPackingIdleMinutes") || 30)} onChange={(event) => update("outboundPackingIdleMinutes", Number(event.target.value || 30))} /><p className="mt-1 text-xs text-muted-foreground">The same operator enters their PIN or password to resume. Default: 30 minutes.</p></Field>
+              <Field label="Maximum shift session (hours)"><Input disabled={!editing || !boolValue("outboundPackingRequireOperator")} type="number" min="1" max="24" value={String(value("outboundPackingMaxSessionHours") || 12)} onChange={(event) => update("outboundPackingMaxSessionHours", Number(event.target.value || 12))} /><p className="mt-1 text-xs text-muted-foreground">After this limit, the operator signs in again. Sessions also end when the outbound audit changes.</p></Field>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader>
               <CardTitle className="text-base">Operations</CardTitle>
               <CardDescription>Controls background work and job history behavior.</CardDescription>
             </CardHeader>
@@ -1972,7 +2038,7 @@ function SettingsPage({
                     <CardTitle className="flex flex-wrap items-center gap-2 text-base">{selectedUser ? `Profile: ${selectedUser.name || selectedUser.username}` : "User profile"}{selectedUserDirty && <Badge variant="warning">Unsaved changes</Badge>}{previewOpen && <Badge variant="secondary">Preview open</Badge>}</CardTitle>
                     <CardDescription>{selectedUser?.isMasterAdmin ? "Luis is the protected master admin and always keeps full access." : "Save profile changes and permission edits for the selected login."}</CardDescription>
                   </div>
-                  {selectedUser && <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" onClick={() => setPreviewOpen((open) => !open)}><Eye className="size-4" /> Preview</Button>{selectedUser.id !== authUser.id && <Button size="sm" variant="outline" disabled={!canResetUserPasswords || userSaving || selectedUser.status === "archived"} onClick={() => void resetUserPassword(selectedUser.id)}><LockKeyhole className="size-4" /> Generate temporary password</Button>}<Button size="sm" variant="outline" disabled={!canDeactivateUsers || userSaving || selectedUser.isMasterAdmin || selectedUser.status === "archived"} onClick={() => void archiveSelectedUser()}><Trash2 className="size-4" /> Archive</Button><Button size="sm" disabled={!(canEditUserAccounts || canEditUserPermissions) || userSaving || !selectedUserDirty} onClick={() => void saveUser(selectedUser.id, selectedUser)}>{userSaving && <Loader2 className="size-4 animate-spin" />} Save user</Button></div>}
+                  {selectedUser && <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" onClick={() => setPreviewOpen((open) => !open)}><Eye className="size-4" /> Preview</Button><Button size="sm" variant="outline" disabled={!canResetUserPasswords || userSaving || selectedUser.status !== "active"} onClick={() => openWarehouseCredentials(selectedUser)}><ScanBarcode className="size-4" /> {selectedUser.warehousePinConfigured ? "Change warehouse PIN" : "Set warehouse PIN"}</Button>{selectedUser.id !== authUser.id && <Button size="sm" variant="outline" disabled={!canResetUserPasswords || userSaving || selectedUser.status === "archived"} onClick={() => void resetUserPassword(selectedUser.id)}><LockKeyhole className="size-4" /> Generate temporary password</Button>}<Button size="sm" variant="outline" disabled={!canDeactivateUsers || userSaving || selectedUser.isMasterAdmin || selectedUser.status === "archived"} onClick={() => void archiveSelectedUser()}><Trash2 className="size-4" /> Archive</Button><Button size="sm" disabled={!(canEditUserAccounts || canEditUserPermissions) || userSaving || !selectedUserDirty} onClick={() => void saveUser(selectedUser.id, selectedUser)}>{userSaving && <Loader2 className="size-4 animate-spin" />} Save user</Button></div>}
                 </div>
               </CardHeader>
               <CardContent className="grid gap-5 p-4">
@@ -2016,6 +2082,10 @@ function SettingsPage({
                       <Field label="Status"><Select disabled={!(canEditUserAccounts && canDeactivateUsers) || selectedUser.isMasterAdmin} value={selectedUser.status || "active"} onValueChange={updateSelectedUserStatus}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="active">Active</SelectItem><SelectItem value="inactive">Inactive</SelectItem><SelectItem value="archived">Archived</SelectItem></SelectContent></Select></Field>
                       <Field label="Profile notes"><Textarea disabled={!canEditUserAccounts} className="min-h-24 xl:col-span-2" value={selectedUser.notes || ""} onChange={(event) => updateSelectedUserField("notes", event.target.value)} /></Field>
                     </CardContent>
+                  </Card>
+                  <Card className="border-dashed">
+                    <CardHeader className="pb-3"><CardTitle className="flex items-center gap-2 text-sm"><ScanBarcode className="size-4 text-primary" /> Warehouse operator PIN</CardTitle><CardDescription>The employee can use their username and this PIN in the Android warehouse app or at a desktop packing station. Their normal password also remains valid.</CardDescription></CardHeader>
+                    <CardContent className="flex flex-wrap items-center justify-between gap-3"><div className="flex flex-wrap items-center gap-2"><Badge variant={selectedUser.warehousePinConfigured ? "success" : "secondary"}>{selectedUser.warehousePinConfigured ? "PIN ready" : "Not configured"}</Badge>{selectedUser.warehouseCredentialsUpdatedAt ? <span className="text-xs text-muted-foreground">Updated {dateLabel(selectedUser.warehouseCredentialsUpdatedAt)}</span> : null}</div><Button type="button" size="sm" variant="outline" disabled={!canResetUserPasswords || selectedUser.status !== "active"} onClick={() => openWarehouseCredentials(selectedUser)}><ScanBarcode className="size-4" /> {selectedUser.warehousePinConfigured ? "Change PIN" : "Set PIN"}</Button></CardContent>
                   </Card>
                   <UserCompanyAccess key={selectedUser.id} userId={selectedUser.id} canEdit={canEditUserPermissions && selectedUser.status === "active"}/>
                   <Card className="border-dashed">
@@ -2265,6 +2335,17 @@ function SettingsPage({
                 <Button variant="outline" onClick={() => setTemplateDialogOpen(false)}>Cancel</Button>
                 <Button disabled={!canEditUserPermissions || userSaving || !templateDraft.name.trim()} onClick={() => void savePermissionTemplate()}>{userSaving && <Loader2 className="size-4 animate-spin" />} Save template</Button>
               </DialogFooter>
+            </DialogContent>
+          </Dialog>
+
+          <Dialog open={Boolean(warehouseCredentialUser)} onOpenChange={(open) => { if (!open) { setWarehouseCredentialUser(null); setWarehousePin("") } }}>
+            <DialogContent className="sm:max-w-xl">
+              <DialogHeader><DialogTitle>{warehouseCredentialUser?.warehousePinConfigured ? "Change warehouse PIN" : "Set warehouse PIN"}</DialogTitle><DialogDescription>{warehouseCredentialUser?.name || warehouseCredentialUser?.username || "This user"} can use the PIN with their username to sign into warehouse workflows and packing stations.</DialogDescription></DialogHeader>
+              <div className="grid gap-4">
+                {warehouseCredentialUser?.warehousePinConfigured ? <Alert><RotateCcw className="size-4" /><AlertTitle>This replaces the current PIN</AlertTitle><AlertDescription>The old PIN stops working as soon as the new PIN is saved. The user's normal password is unchanged.</AlertDescription></Alert> : null}
+                <Field label="Warehouse PIN"><Input type="password" inputMode="numeric" pattern="[0-9]*" minLength={4} maxLength={8} autoComplete="new-password" value={warehousePin} onChange={(event) => setWarehousePin(event.target.value.replace(/\D/g, "").slice(0, 8))} placeholder="4 to 8 digits" autoFocus /><p className="mt-1 text-xs text-muted-foreground">Give this PIN only to the employee. DataPlus stores a one-way hash, never the readable PIN.</p></Field>
+              </div>
+              <DialogFooter><Button variant="outline" onClick={() => setWarehouseCredentialUser(null)}>Cancel</Button><Button disabled={warehouseCredentialSaving || !/^\d{4,8}$/.test(warehousePin)} onClick={() => void saveWarehousePin()}>{warehouseCredentialSaving ? <Loader2 className="size-4 animate-spin" /> : <ScanBarcode className="size-4" />} Save warehouse PIN</Button></DialogFooter>
             </DialogContent>
           </Dialog>
 

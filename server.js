@@ -38,6 +38,7 @@ const competitorProducts = require("./lib/competitor-products");
 const { createCompanyHandler } = require("./lib/company-http");
 const { resolveMentionedUsers } = require("./lib/order-mentions");
 const { createLoteriaHttp } = require("./lib/loteria-http");
+const { createWeddingPredictionsHttp } = require("./lib/wedding-predictions-http");
 const companyStore = createCompanyStore(() => postgres.getPool(), {
   readLegacyChannels: async () => (await postgres.readStateField("connections") || []).filter(row => row.id && row.name).map(row => {
     const channel = normalizeChannel(row);
@@ -122,6 +123,7 @@ const { createChannelFeeStore } = require("./lib/channel-fee-store");
 const { importTemuSettlementReport } = require("./lib/temu-settlement-report");
 const { createShippingDisputeStore } = require("./lib/shipping-disputes");
 const { createOutboundAuditStore, publicEvidence } = require("./lib/outbound-audit-store");
+const { createOutboundPackingOperatorStore } = require("./lib/outbound-packing-operator-store");
 const ebayOperations = require("./lib/ebay-operations");
 const upsRating = require("./lib/ups-rating");
 const uspsApi = require("./lib/usps-api");
@@ -130,7 +132,14 @@ const { dailyScheduleKey } = require("./lib/carrier-tracking-schedule");
 const { createCarrierCredentials } = require("./lib/carrier-credentials");
 const channelFeeStore = createChannelFeeStore(() => postgres.getPool(), { onOrdersChanged: invalidateOrderFinancialCaches });
 const shippingDisputeStore = createShippingDisputeStore(() => postgres.getPool(), { ensureSchema: () => postgres.initRelationalSchema() });
-const outboundAuditStore = createOutboundAuditStore(() => postgres.getPool(), { ensureSchema: () => postgres.initRelationalSchema() });
+const outboundAuditStore = createOutboundAuditStore(() => postgres.getPool(), {
+  ensureSchema: () => postgres.initRelationalSchema(),
+  getSettings: () => readSystemSettingsStore(dbCache.data?.systemSettings || {}),
+});
+const outboundPackingOperatorStore = createOutboundPackingOperatorStore(() => postgres.getPool(), {
+  ensureSchema: () => postgres.initRelationalSchema(),
+  getSettings: () => readSystemSettingsStore(dbCache.data?.systemSettings || {}),
+});
 const outboundLiveItemLocks = new Map();
 
 async function withOutboundLiveItemLock(key, operation) {
@@ -271,6 +280,7 @@ const CATALOG_INDEX_SUPPLIER_DIR = path.join(CATALOG_INDEX_DIR, "suppliers");
 const CATALOG_INDEX_SKU_DIR = path.join(CATALOG_INDEX_DIR, "sku-shards");
 const CATALOG_CHANGE_LOG_FILE = path.join(DATA_DIR, "catalog", "sku-changes.ndjson");
 const loteriaHttp = createLoteriaHttp({ root: ROOT, parseBody, sendJson });
+const weddingPredictionsHttp = createWeddingPredictionsHttp({ parseBody, sendJson });
 const CATALOG_CHANGE_SNAPSHOT_FILE = path.join(DATA_DIR, "catalog", "change-snapshot.tsv");
 const CATALOG_CLOSEOUT_FILE = path.join(DATA_DIR, "catalog", "closeout-skus.csv");
 const SHOPIFY_TAXONOMY_INDEX_FILE = path.join(DATA_DIR, "channel-taxonomies", "shopify", "taxonomy-index.json");
@@ -335,6 +345,7 @@ let systemSettingsPersistPromise = Promise.resolve();
 let authSessionsCache = null;
 let authSessionsHydrationPromise = null;
 let authSessionsPersistPromise = Promise.resolve();
+const authLoginFailures = new Map();
 let productSourceEnrichmentCache = { mtimeMs: 0, data: null };
 const normalizedCategorySettingsCache = new WeakMap();
 const categoryMappingIndexCache = new WeakMap();
@@ -1519,6 +1530,12 @@ const DEFAULT_SYSTEM_SETTINGS = {
   warehouseScannerSoundIntensity: "medium",
   warehouseScannerVibrationEnabled: true,
   warehouseScannerVibrationIntensity: "medium",
+  outboundSessionTimezone: "America/New_York",
+  outboundSessionRolloverTime: "00:00",
+  outboundSessionClosedWeekdays: [0, 6],
+  outboundPackingRequireOperator: true,
+  outboundPackingIdleMinutes: 30,
+  outboundPackingMaxSessionHours: 12,
   scrapeGraphEnabled: false,
   scrapeGraphApiBaseUrl: "https://v2-api.scrapegraphai.com/api",
   scrapeGraphApiKey: "",
@@ -1671,9 +1688,10 @@ function defaultAuthPermissionTemplates() {
       "vendors.profiles": ["view"],
       jobs: ["view"]
     }) },
-    { id: "warehouse", name: "Warehouse", description: "Warehouse locations, inventory movement, audits, receiving, picking, and shipping.", builtIn: true, permissions: permissionMatrix({
+    { id: "warehouse", name: "Warehouse", description: "Warehouse locations, inventory movement, audits, receiving, returns, picking, and shipping.", builtIn: true, version: 2, permissions: permissionMatrix({
       overview: ["view"],
       "orders.queue": ["view"],
+      "orders.returns": ["view", "return"],
       fulfillment: "*",
       warehouse: "*",
       "catalog.products": ["view"],
@@ -6310,6 +6328,21 @@ function normalizeSystemSettings(settings = {}) {
   normalized.warehouseScannerVibrationIntensity = ["low", "medium", "high"].includes(String(normalized.warehouseScannerVibrationIntensity || "").toLowerCase())
     ? String(normalized.warehouseScannerVibrationIntensity).toLowerCase()
     : "medium";
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: String(normalized.outboundSessionTimezone || normalized.organizationTimezone || "America/New_York") }).format(new Date());
+  } catch {
+    normalized.outboundSessionTimezone = "America/New_York";
+  }
+  normalized.outboundSessionTimezone = String(normalized.outboundSessionTimezone || normalized.organizationTimezone || "America/New_York");
+  normalized.outboundSessionRolloverTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(normalized.outboundSessionRolloverTime || ""))
+    ? String(normalized.outboundSessionRolloverTime)
+    : "00:00";
+  normalized.outboundSessionClosedWeekdays = [...new Set((Array.isArray(normalized.outboundSessionClosedWeekdays) ? normalized.outboundSessionClosedWeekdays : [0, 6])
+    .map(Number).filter((day) => Number.isInteger(day) && day >= 0 && day <= 6))].sort((left, right) => left - right);
+  if (normalized.outboundSessionClosedWeekdays.length >= 7) normalized.outboundSessionClosedWeekdays = [0, 6];
+  normalized.outboundPackingRequireOperator = normalized.outboundPackingRequireOperator !== false && String(normalized.outboundPackingRequireOperator).toLowerCase() !== "false";
+  normalized.outboundPackingIdleMinutes = Math.max(5, Math.min(240, Number(normalized.outboundPackingIdleMinutes || 30) || 30));
+  normalized.outboundPackingMaxSessionHours = Math.max(1, Math.min(24, Number(normalized.outboundPackingMaxSessionHours || 12) || 12));
   normalized.scrapeGraphEnabled = normalized.scrapeGraphEnabled === true || String(normalized.scrapeGraphEnabled).toLowerCase() === "true";
   normalized.scrapeGraphApiBaseUrl = "https://v2-api.scrapegraphai.com/api";
   normalized.scrapeGraphApiKey = String(normalized.scrapeGraphApiKey || process.env.SGAI_API_KEY || "").trim();
@@ -6384,9 +6417,23 @@ function normalizeSystemSettings(settings = {}) {
   }));
   for (const template of templateSource) {
     const normalizedTemplate = normalizeAuthPermissionTemplate(template, templatesById.size);
-    if (normalizedTemplate.name) templatesById.set(normalizedTemplate.id, { ...templatesById.get(normalizedTemplate.id), ...normalizedTemplate });
+    const builtInBaseline = templatesById.get(normalizedTemplate.id);
+    if (normalizedTemplate.name && !(builtInBaseline?.builtIn && builtInBaseline.version > normalizedTemplate.version)) {
+      templatesById.set(normalizedTemplate.id, { ...builtInBaseline, ...normalizedTemplate });
+    }
   }
   normalized.authPermissionTemplates = Array.from(templatesById.values()).filter((template) => template.name);
+  const currentTemplates = new Map(normalized.authPermissionTemplates.map((template) => [template.id, template]));
+  normalized.systemUsers = normalized.systemUsers.map((user) => {
+    const template = currentTemplates.get(user.permissionTemplateId);
+    if (!template?.builtIn || Number(user.permissionTemplateVersion || 0) >= Number(template.version || 1)) return user;
+    return {
+      ...user,
+      permissions: normalizeAuthPermissions(template.permissions, false),
+      permissionTemplateVersion: template.version,
+      updatedAt: new Date().toISOString(),
+    };
+  });
   normalized.authPermissionAuditLog = (Array.isArray(normalized.authPermissionAuditLog) ? normalized.authPermissionAuditLog : [])
     .map(normalizeAuthPermissionAuditEvent)
     .filter((event) => event.id && event.message)
@@ -6525,6 +6572,79 @@ function verifyUserPassword(user = {}, password = "") {
   return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
 }
 
+function warehouseBadgeToken(value = "") {
+  const match = String(value || "").trim().match(/DPUSER:([A-Z0-9_-]{16,})/i);
+  return match ? match[1] : "";
+}
+
+function warehouseBadgeHash(value = "") {
+  const token = warehouseBadgeToken(value) || String(value || "").trim();
+  return token ? crypto.createHash("sha256").update(token).digest("hex") : "";
+}
+
+function verifyWarehousePin(user = {}, pin = "") {
+  if (!user.warehousePinHash || !user.warehousePinSalt || !/^\d{4,8}$/.test(String(pin || ""))) return false;
+  const actual = Buffer.from(hashUserPassword(String(pin), user.warehousePinSalt).hash, "hex");
+  const expected = Buffer.from(String(user.warehousePinHash || ""), "hex");
+  return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+}
+
+const AUTH_LOGIN_FAILURE_WINDOW_MS = 10 * 60 * 1000;
+const AUTH_LOGIN_MAX_FAILURES = 8;
+
+function systemUserByLogin(users = [], login = "") {
+  const normalizedLogin = sourceTextValue(login).toLowerCase();
+  if (!normalizedLogin) return null;
+  return (Array.isArray(users) ? users : []).find((candidate) => (
+    [candidate.username, candidate.email, candidate.name]
+      .map((value) => sourceTextValue(value).toLowerCase())
+      .includes(normalizedLogin)
+  )) || null;
+}
+
+function systemUserByUsername(users = [], username = "") {
+  const normalizedUsername = sourceTextValue(username).toLowerCase();
+  if (!normalizedUsername) return null;
+  return (Array.isArray(users) ? users : []).find((candidate) => (
+    sourceTextValue(candidate.username).toLowerCase() === normalizedUsername
+  )) || null;
+}
+
+function userCanOperateWarehouse(user = {}) {
+  return user?.status === "active" && (userCan(user, "warehouse", "view") || userCan(user, "fulfillment", "view"));
+}
+
+function authLoginFailureKey(req, login = "", credentialType = "password") {
+  return `${credentialType}:${requestIpAddress(req) || "unknown"}:${sourceTextValue(login).toLowerCase()}`;
+}
+
+function authLoginFailureState(key = "") {
+  const now = Date.now();
+  if (authLoginFailures.size > 1000) {
+    for (const [storedKey, stored] of authLoginFailures) {
+      if (!stored || now - stored.startedAt >= AUTH_LOGIN_FAILURE_WINDOW_MS) authLoginFailures.delete(storedKey);
+    }
+  }
+  const current = authLoginFailures.get(key);
+  if (!current || now - current.startedAt >= AUTH_LOGIN_FAILURE_WINDOW_MS) {
+    if (current) authLoginFailures.delete(key);
+    return { attempts: 0, startedAt: now, retryAfterSeconds: 0 };
+  }
+  return {
+    ...current,
+    retryAfterSeconds: Math.max(1, Math.ceil((AUTH_LOGIN_FAILURE_WINDOW_MS - (now - current.startedAt)) / 1000)),
+  };
+}
+
+function recordAuthLoginFailure(key = "") {
+  const current = authLoginFailureState(key);
+  authLoginFailures.set(key, { attempts: current.attempts + 1, startedAt: current.startedAt });
+}
+
+function clearAuthLoginFailures(key = "") {
+  if (key) authLoginFailures.delete(key);
+}
+
 function normalizeSystemUser(user = {}, index = 0) {
   const isMasterAdmin = user.isMasterAdmin === true || String(user.role || "").toLowerCase() === "master admin" || String(user.id || "") === "owner";
   const firstName = sourceTextValue(user.firstName || "");
@@ -6559,6 +6679,10 @@ function normalizeSystemUser(user = {}, index = 0) {
     passwordChangeDueAt: Number.isFinite(Date.parse(user.passwordChangeDueAt)) ? new Date(user.passwordChangeDueAt).toISOString() : "",
     passwordHash: String(user.passwordHash || ""),
     passwordSalt: String(user.passwordSalt || ""),
+    warehouseBadgeHash: String(user.warehouseBadgeHash || ""),
+    warehousePinHash: String(user.warehousePinHash || ""),
+    warehousePinSalt: String(user.warehousePinSalt || ""),
+    warehouseCredentialsUpdatedAt: sourceTextValue(user.warehouseCredentialsUpdatedAt || ""),
     permissions: normalizeAuthPermissions(user.permissions, isMasterAdmin),
     permissionTemplateId: isMasterAdmin ? "master-admin" : sourceTextValue(user.permissionTemplateId || "custom"),
     permissionTemplateVersion: isMasterAdmin ? 0 : Math.max(0, Number(user.permissionTemplateVersion || 0) || 0),
@@ -6623,7 +6747,10 @@ function publicSystemUser(user = {}) {
     createdAt: user.createdAt || "",
     updatedAt: user.updatedAt || "",
     lastLoginAt: user.lastLoginAt || "",
-    passwordConfigured: Boolean(user.passwordHash)
+    passwordConfigured: Boolean(user.passwordHash),
+    warehouseBadgeConfigured: Boolean(user.warehouseBadgeHash),
+    warehousePinConfigured: Boolean(user.warehousePinHash),
+    warehouseCredentialsUpdatedAt: user.warehouseCredentialsUpdatedAt || ""
   };
 }
 
@@ -6883,6 +7010,7 @@ function authRequirementForRequest(req, url, parts = []) {
   }
   if (area === "users") {
     if (pathname.startsWith("/api/users/templates")) return { area: "users.permissions", action: method === "GET" ? "view" : "permissions" };
+    if (pathname.endsWith("/warehouse-credentials")) return { area: "users.accounts", action: "passwords" };
     if (pathname.endsWith("/password")) return { area: "users.accounts", action: "passwords" };
     if (method === "POST") return { area: "users.accounts", action: "create" };
     return { area: "users", action: "view" };
@@ -46427,6 +46555,67 @@ async function resolveOutboundAuditTracking(scannedValue = "") {
   };
 }
 
+function captureOutboundAuditTracking(scannedValue = "") {
+  const raw = String(scannedValue || "").trim();
+  const trackingNumber = canonicalTrackingValue(raw);
+  if (!trackingNumber || trackingNumber.length > 120) {
+    throw Object.assign(new Error("The scanned barcode does not contain a usable tracking reference."), { statusCode: 400 });
+  }
+  const carrier = inferCarrierFromTracking(trackingNumber);
+  const numericFallback = /^\d{15,34}$/.test(trackingNumber);
+  if (!isLikelyTrackingNumber(trackingNumber) && !carrier && !numericFallback) {
+    throw Object.assign(new Error(`${trackingNumber} does not look like a supported package tracking barcode. Aim at the carrier tracking barcode.`), { statusCode: 400 });
+  }
+  return {
+    scannedValue: raw,
+    normalizedCandidates: trackingLookupCandidates(raw),
+    trackingNumber,
+    trackingNormalized: trackingNumber,
+    carrier,
+    trackingUrl: carrierTrackingUrl(carrier, trackingNumber),
+    matches: [],
+    liveItemRequired: false,
+    liveItemExpectedCount: 0,
+    matchPending: true
+  };
+}
+
+const outboundAuditMatchQueue = [];
+const outboundAuditMatchKeys = new Set();
+let outboundAuditMatchWorkers = 0;
+const OUTBOUND_AUDIT_MATCH_CONCURRENCY = 3;
+
+function runOutboundAuditMatchQueue() {
+  while (outboundAuditMatchWorkers < OUTBOUND_AUDIT_MATCH_CONCURRENCY && outboundAuditMatchQueue.length) {
+    const task = outboundAuditMatchQueue.shift();
+    outboundAuditMatchWorkers += 1;
+    setImmediate(async () => {
+      try {
+        const resolved = await resolveOutboundAuditTracking(task.trackingValue);
+        await outboundAuditStore.replaceScanMatches(task.scope, task.auditId, task.scanId, resolved);
+      } catch (error) {
+        console.warn(`Outbound package ${task.scanId} remains pending for background matching:`, error?.message || error);
+      } finally {
+        outboundAuditMatchWorkers -= 1;
+        outboundAuditMatchKeys.delete(task.key);
+        runOutboundAuditMatchQueue();
+      }
+    });
+  }
+}
+
+function queueOutboundAuditMatch(scope, auditId, scan) {
+  const scanId = String(scan?.id || "").trim();
+  const trackingValue = String(scan?.trackingRaw || scan?.trackingNumber || "").trim();
+  if (!scanId || !trackingValue) return false;
+  const key = `${auditId}:${scanId}`;
+  if (outboundAuditMatchKeys.has(key)) return false;
+  outboundAuditMatchKeys.add(key);
+  outboundAuditMatchQueue.push({ key, scope: { ...scope }, auditId: String(auditId), scanId, trackingValue });
+  runOutboundAuditMatchQueue();
+  return true;
+}
+
 function outboundAuditTrackingValuesForOrders(orders = []) {
   const values = new Set();
   const add = (value) => {
@@ -46468,11 +46657,10 @@ async function reconcileOutboundAuditScansForOrders(orders = [], options = {}) {
   for (const entry of pending) {
     try {
       const resolved = await resolveOutboundAuditTracking(entry.scan.trackingRaw || entry.scan.trackingNumber);
-      if (!resolved.matches.length) continue;
       // Relinking is intentionally inventory-neutral. Inventory allocation and
       // outbound item scans keep their own idempotency keys and ledger entries.
       await outboundAuditStore.replaceScanMatches(scope, entry.auditId, entry.scan.id, resolved);
-      linked += 1;
+      if (resolved.matches.length) linked += 1;
     } catch (error) {
       errors.push({ auditId: entry.auditId, scanId: entry.scan.id, message: String(error?.message || error) });
     }
@@ -58712,6 +58900,7 @@ async function handleApi(req, res) {
   }
 
   if (await loteriaHttp.handle(req, res, url)) return;
+  if (await weddingPredictionsHttp.handle(req, res, url)) return;
 
   if (req.method === "GET" && url.pathname === "/api/webhooks/ebay") {
     const challengeCode = String(url.searchParams.get("challenge_code") || "").trim();
@@ -58927,21 +59116,56 @@ async function handleApi(req, res) {
     return sendJson(res, 200, { disconnected: true });
   }
 
+  if (req.method === "GET" && url.pathname === "/api/auth/warehouse-operators") {
+    const settings = await readRuntimeSystemSettings(dbCache.data?.systemSettings || {});
+    const requester = currentAuthUser(req, settings);
+    if (!requester) return sendJson(res, 401, { error: "Sign in to DataPlus first." });
+    if (!userCanOperateWarehouse(requester)) return sendJson(res, 403, { error: "Warehouse access is required to switch operators." });
+    const operators = (settings.systemUsers || [])
+      .filter((candidate) => candidate.status === "active" && userCanOperateWarehouse(candidate))
+      .map((candidate) => ({
+        id: candidate.id,
+        name: candidate.name || candidate.displayName || candidate.username,
+        username: candidate.username,
+        jobTitle: candidate.jobTitle || "",
+        pinConfigured: Boolean(candidate.warehousePinHash && candidate.warehousePinSalt),
+        current: String(candidate.id) === String(requester.id),
+      }))
+      .sort((left, right) => Number(right.current) - Number(left.current) || String(left.name).localeCompare(String(right.name)));
+    return sendJson(res, 200, { operators });
+  }
+
   if (req.method === "POST" && url.pathname === "/api/auth/login") {
     const body = await parseBody(req);
     const login = sourceTextValue(body.username || body.email || body.login || "").toLowerCase();
-    const password = String(body.password || "");
+    const credentialType = body.credentialType === "pin" ? "pin" : "password";
+    const credential = credentialType === "pin" ? String(body.pin || body.credential || "") : String(body.password || body.credential || "");
+    const failureKey = authLoginFailureKey(req, login, credentialType);
+    const failureState = authLoginFailureState(failureKey);
+    if (failureState.attempts >= AUTH_LOGIN_MAX_FAILURES) {
+      res.setHeader("Retry-After", String(failureState.retryAfterSeconds));
+      return sendJson(res, 429, { error: "Too many sign-in attempts. Wait a few minutes and try again." });
+    }
     const settings = await readRuntimeSystemSettings(dbCache.data?.systemSettings || {});
-    const user = (settings.systemUsers || []).find((candidate) => [candidate.username, candidate.email, candidate.name].map((value) => sourceTextValue(value).toLowerCase()).includes(login));
-    if (!user || user.status !== "active" || !verifyUserPassword(user, password)) return sendJson(res, 401, { error: "Invalid username or password." });
+    const user = credentialType === "pin" ? systemUserByUsername(settings.systemUsers, login) : systemUserByLogin(settings.systemUsers, login);
+    const warehousePinAllowed = credentialType === "pin" && body.warehouseLogin === true && userCanOperateWarehouse(user || {});
+    const credentialsValid = user?.status === "active" && (credentialType === "pin"
+      ? warehousePinAllowed && verifyWarehousePin(user, credential)
+      : verifyUserPassword(user, credential));
+    if (!credentialsValid) {
+      recordAuthLoginFailure(failureKey);
+      return sendJson(res, 401, { error: credentialType === "pin" ? "Invalid username or warehouse PIN." : "Invalid username or password." });
+    }
+    clearAuthLoginFailures(failureKey);
     const token = crypto.randomBytes(32).toString("base64url");
     const sessions = readAuthSessions();
     const signedInAt = new Date().toISOString();
     sessions[authSessionStorageKey(token)] = {
       userId: user.id,
+      sessionType: credentialType === "pin" ? "warehouse_pin" : "password",
       createdAt: signedInAt,
       lastSeenAt: signedInAt,
-      expiresAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(),
+      expiresAt: new Date(Date.now() + (credentialType === "pin" ? 12 * 60 * 60 * 1000 : 14 * 24 * 60 * 60 * 1000)).toISOString(),
       ipAddress: requestIpAddress(req),
       userAgent: String(req.headers["user-agent"] || "").slice(0, 1000)
     };
@@ -58951,9 +59175,9 @@ async function handleApi(req, res) {
     const systemSettings = writeSystemSettingsStore(current);
     publicStateJsonCache = null;
     if (dbCache.data) dbCache.data.systemSettings = systemSettings;
-    setAuthCookie(res, token);
+    setAuthCookie(res, token, credentialType === "pin" ? 12 * 60 * 60 : 14 * 24 * 60 * 60);
     const nextUser = systemSettings.systemUsers.find((candidate) => candidate.id === user.id) || user;
-    void recordUserActivity(req, nextUser, { eventType: "sign_in", action: "Signed in", sessionId: authSessionPublicId(token), scope: { tenantId: LEGACY_TENANT, companyId: LEGACY_COMPANY } });
+    void recordUserActivity(req, nextUser, { eventType: "sign_in", action: credentialType === "pin" ? "Signed in with warehouse PIN" : "Signed in", sessionId: authSessionPublicId(token), scope: { tenantId: LEGACY_TENANT, companyId: LEGACY_COMPANY } });
     return sendJson(res, 200, { authenticated: true, user: publicAuthUser(nextUser, await authFeatureAccess(nextUser)), permissionAreas: AUTH_PERMISSION_AREAS });
   }
 
@@ -59565,6 +59789,46 @@ async function handleApi(req, res) {
     revokeAuthSessionsForUser(updated.id);
     publicStateJsonCache = null;
     if (dbCache.data) dbCache.data.systemSettings = systemSettings;
+    return sendJson(res, 200, { user: publicSystemUser(updated), users: systemSettings.systemUsers.map(publicSystemUser) });
+  }
+
+  const warehouseCredentialsMatch = url.pathname.match(/^\/api\/users\/([^/]+)\/warehouse-credentials$/);
+  if (warehouseCredentialsMatch && req.method === "POST") {
+    if (!userCan(authUser, "users.accounts", "passwords")) return sendJson(res, 403, { error: "User credential management access is required." });
+    const userId = decodeURIComponent(warehouseCredentialsMatch[1] || "");
+    const body = await parseBody(req);
+    const pin = String(body.pin || "").trim();
+    if (!/^\d{4,8}$/.test(pin)) return sendJson(res, 400, { error: "Warehouse PIN must contain 4 to 8 digits." });
+    const current = readSystemSettingsStore(dbCache.data?.systemSettings || {});
+    const existing = (current.systemUsers || []).find((candidate) => String(candidate.id || "") === userId);
+    if (!existing) return notFound(res);
+    if (existing.status !== "active") return sendJson(res, 409, { error: "Activate this user before creating warehouse credentials." });
+    const hashedPin = hashUserPassword(pin);
+    const updated = {
+      ...existing,
+      warehousePinHash: hashedPin.hash,
+      warehousePinSalt: hashedPin.salt,
+      warehouseCredentialsUpdatedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    current.systemUsers = current.systemUsers.map((candidate) => candidate.id === existing.id ? updated : candidate);
+    appendAuthPermissionAudit(current, authUser, {
+      type: "warehouse_pin_updated",
+      targetType: "user",
+      targetId: updated.id,
+      targetName: updated.name || updated.username,
+      message: `Updated the warehouse PIN for ${updated.name || updated.username}.`,
+    });
+    const systemSettings = writeSystemSettingsStore(current);
+    publicStateJsonCache = null;
+    if (dbCache.data) dbCache.data.systemSettings = systemSettings;
+    void recordUserActivity(req, authUser, {
+      eventType: "security",
+      action: "Updated warehouse PIN",
+      entityType: "user",
+      entityId: updated.id,
+      metadata: { targetName: updated.name || updated.username },
+    });
     return sendJson(res, 200, { user: publicSystemUser(updated), users: systemSettings.systemUsers.map(publicSystemUser) });
   }
 
@@ -74248,12 +74512,12 @@ async function handleApi(req, res) {
     if (req.method === "POST") {
       const body = await parseBody(req);
       const audit = await outboundAuditStore.start(scope, body, authUser);
-      void recordUserActivity(req, authUser, { eventType: "fulfillment", action: audit.reused ? "Reused today's outbound handoff audit" : "Started outbound handoff audit", entityType: "outbound_audit", entityId: audit.id, metadata: { auditNumber: audit.auditNumber, warehouseId: audit.warehouseId, carrier: audit.carrier } });
+      void recordUserActivity(req, authUser, { eventType: "fulfillment", action: audit.reused ? "Reused current outbound handoff audit" : "Started outbound handoff audit", entityType: "outbound_audit", entityId: audit.id, metadata: { auditNumber: audit.auditNumber, warehouseId: audit.warehouseId, carrier: audit.carrier, operatingDate: audit.operatingDate } });
       return sendJson(res, audit.reused ? 200 : 201, {
         audit,
         message: audit.reused
-          ? `${audit.auditNumber} is already open for ${audit.warehouseName} today.`
-          : `${audit.auditNumber} is ready for today's package scans.`
+          ? `${audit.auditNumber} is already open for ${audit.warehouseName}'s ${audit.operatingDate || "current"} operating session.`
+          : `${audit.auditNumber} is ready for the ${audit.operatingDate || "current"} operating session.`
       });
     }
   }
@@ -74352,6 +74616,78 @@ async function handleApi(req, res) {
     return sendJson(res, 200, { ...result, message: `${result.item?.sku || "Item"} was removed from this package scan.` });
   }
 
+  const outboundPackingOperatorMatch = url.pathname.match(/^\/api\/fulfillment\/outbound-audits\/([^/]+)\/packing-operators(?:\/([^/]+)(?:\/(lock|unlock))?)?$/);
+  if (outboundPackingOperatorMatch && postgres.isPostgresEnabled()) {
+    const scope = notificationScope(req);
+    if (scope.tenantId !== LEGACY_TENANT || scope.companyId !== LEGACY_COMPANY) {
+      return sendJson(res, 409, { error: "Packing-station operator sessions are available only for LINQ while fulfillment isolation is completed." });
+    }
+    const auditId = decodeURIComponent(outboundPackingOperatorMatch[1]);
+    const stationId = outboundPackingOperatorMatch[2] ? decodeURIComponent(outboundPackingOperatorMatch[2]) : "";
+    const action = outboundPackingOperatorMatch[3] || "";
+    if (req.method === "GET" && !stationId) {
+      return sendJson(res, 200, await outboundPackingOperatorStore.list(scope, auditId));
+    }
+    if (req.method === "POST" && !stationId) {
+      const body = await parseBody(req);
+      const audit = await outboundAuditStore.read(scope, auditId);
+      if (!audit) return notFound(res);
+      if (!audit.session?.isCurrentOperatingSession) return sendJson(res, 409, { error: "This is an older outbound session. Open today's audit before assigning a packing-station operator." });
+      const settings = readSystemSettingsStore(dbCache.data?.systemSettings || {});
+      const credentialType = body.credentialType === "password" ? "password" : "pin";
+      const login = sourceTextValue(body.username || body.login || "").toLowerCase();
+      const credential = credentialType === "password" ? String(body.password || body.credential || "") : String(body.pin || body.credential || "");
+      if (!login) return sendJson(res, 400, { error: "Enter the operator username." });
+      const operator = systemUserByUsername(settings.systemUsers, login);
+      const failureKey = authLoginFailureKey(req, `packing:${auditId}:${body.stationId}:${login}`, credentialType);
+      const failureState = authLoginFailureState(failureKey);
+      if (failureState.attempts >= AUTH_LOGIN_MAX_FAILURES) {
+        res.setHeader("Retry-After", String(failureState.retryAfterSeconds));
+        return sendJson(res, 429, { error: "Too many operator sign-in attempts. Wait a few minutes and try again." });
+      }
+      const credentialValid = userCanOperateWarehouse(operator || {}) && (credentialType === "password" ? verifyUserPassword(operator, credential) : verifyWarehousePin(operator, credential));
+      if (!credentialValid) {
+        recordAuthLoginFailure(failureKey);
+        return sendJson(res, 401, { error: credentialType === "password" ? "Username or password was not recognized." : "Username or warehouse PIN was not recognized." });
+      }
+      clearAuthLoginFailures(failureKey);
+      const result = await outboundPackingOperatorStore.assign(scope, auditId, body, operator, authUser);
+      void recordUserActivity(req, operator, {
+        eventType: "fulfillment",
+        action: "Started packing-station shift",
+        entityType: "outbound_audit",
+        entityId: auditId,
+        metadata: { stationId: body.stationId, stationName: body.stationName, assignedById: authUser.id },
+      });
+      return sendJson(res, 201, result);
+    }
+    if (req.method === "POST" && stationId && action === "lock") {
+      const result = await outboundPackingOperatorStore.lock(scope, auditId, stationId);
+      void recordUserActivity(req, authUser, { eventType: "security", action: "Locked packing station", entityType: "outbound_audit", entityId: auditId, metadata: { stationId } });
+      return sendJson(res, 200, result);
+    }
+    if (req.method === "POST" && stationId && action === "unlock") {
+      const body = await parseBody(req);
+      const currentSession = await outboundPackingOperatorStore.active(scope, auditId, stationId);
+      if (!currentSession.row) return sendJson(res, 404, { error: "No active operator is assigned to this station." });
+      const settings = readSystemSettingsStore(dbCache.data?.systemSettings || {});
+      const operator = (settings.systemUsers || []).find((candidate) => String(candidate.id) === String(currentSession.row.operator_user_id));
+      const credentialType = body.credentialType === "password" ? "password" : "pin";
+      const credential = credentialType === "password" ? String(body.password || body.credential || "") : String(body.pin || body.credential || "");
+      const credentialValid = userCanOperateWarehouse(operator || {}) && (credentialType === "password" ? verifyUserPassword(operator, credential) : verifyWarehousePin(operator, credential));
+      if (!credentialValid) return sendJson(res, 401, { error: credentialType === "password" ? "Operator password was not recognized." : "Operator PIN was not recognized." });
+      const result = await outboundPackingOperatorStore.unlock(scope, auditId, stationId);
+      void recordUserActivity(req, operator, { eventType: "security", action: "Unlocked packing station", entityType: "outbound_audit", entityId: auditId, metadata: { stationId } });
+      return sendJson(res, 200, result);
+    }
+    if (req.method === "DELETE" && stationId && !action) {
+      await outboundPackingOperatorStore.end(scope, auditId, stationId, "manual");
+      void recordUserActivity(req, authUser, { eventType: "fulfillment", action: "Ended packing-station shift", entityType: "outbound_audit", entityId: auditId, metadata: { stationId } });
+      return sendJson(res, 200, { ended: true });
+    }
+    return sendJson(res, 405, { error: "Packing-station operator action not supported." });
+  }
+
   const outboundAuditMatch = url.pathname.match(/^\/api\/fulfillment\/outbound-audits\/([^/]+)(?:\/(scan|item-scan|quick-item|close|reconcile|print|export\.csv))?$/);
   if (outboundAuditMatch && postgres.isPostgresEnabled()) {
     const scope = notificationScope(req);
@@ -74362,11 +74698,33 @@ async function handleApi(req, res) {
     const action = outboundAuditMatch[2] || "";
     if (req.method === "GET" && !action) {
       const audit = await outboundAuditStore.read(scope, auditId);
+      for (const scan of audit?.scans || []) {
+        if (scan.matchStatus === "pending") queueOutboundAuditMatch(scope, auditId, scan);
+      }
       return audit ? sendJson(res, 200, audit) : notFound(res);
     }
     if (req.method === "POST" && action === "scan") {
       const body = await parseBody(req);
-      const resolved = await resolveOutboundAuditTracking(body.trackingNumber || body.trackingRaw || body.value);
+      let scanActor = authUser;
+      if (body.stationId) {
+        const audit = await outboundAuditStore.read(scope, auditId);
+        if (!audit) return notFound(res);
+        if (!audit.session?.isCurrentOperatingSession) return sendJson(res, 409, { error: "This packing station is still on an older outbound session. Open today's audit and assign the operator again." });
+        const assignment = await outboundPackingOperatorStore.requireActive(scope, auditId, body.stationId);
+        if (assignment.operator) {
+          const settings = readSystemSettingsStore(dbCache.data?.systemSettings || {});
+          const activeOperator = (settings.systemUsers || []).find((candidate) => String(candidate.id) === String(assignment.operator.id) && candidate.status === "active");
+          if (!activeOperator) {
+            await outboundPackingOperatorStore.end(scope, auditId, body.stationId, "operator_inactive");
+            return sendJson(res, 423, { error: "This operator account is no longer active. Assign another employee before scanning." });
+          }
+          scanActor = { id: activeOperator.id, name: activeOperator.name || activeOperator.username || assignment.operator.name };
+        }
+      }
+      const deferOrderMatch = body.deferOrderMatch === true || /DataPlus-Warehouse-Android\//i.test(String(req.headers["user-agent"] || ""));
+      const resolved = deferOrderMatch
+        ? captureOutboundAuditTracking(body.trackingNumber || body.trackingRaw || body.value)
+        : await resolveOutboundAuditTracking(body.trackingNumber || body.trackingRaw || body.value);
       const result = await outboundAuditStore.recordScan(scope, auditId, {
         clientScanId: body.clientScanId,
         trackingRaw: resolved.scannedValue,
@@ -74374,24 +74732,36 @@ async function handleApi(req, res) {
         trackingNormalized: resolved.trackingNormalized,
         carrier: resolved.carrier,
         matches: resolved.matches,
+        matchPending: deferOrderMatch,
+        stationName: body.stationName,
+        stationId: body.stationId,
+        hostUserId: body.stationId ? authUser.id : "",
+        hostUserName: body.stationId ? (authUser.name || authUser.username || "DataPlus user") : "",
         liveItemRequired: resolved.liveItemRequired,
         liveItemExpectedCount: resolved.liveItemExpectedCount
-      }, authUser);
-      const message = result.duplicate
+      }, scanActor);
+      if (body.stationId) await outboundPackingOperatorStore.touch(scope, result.session.id, body.stationId);
+      if (result.scan.matchStatus === "pending") queueOutboundAuditMatch(scope, result.session.id, result.scan);
+      const scanMessage = result.duplicate
         ? `${result.scan.trackingNumber} was already scanned into this handoff.`
-        : resolved.matches.length === 1
-          ? resolved.liveItemRequired
-            ? `${resolved.trackingNumber} matched Live order ${resolved.matches[0].orderNumber}. Scan ${resolved.liveItemExpectedCount} item${resolved.liveItemExpectedCount === 1 ? "" : "s"} before handoff.`
-            : resolved.liveItemExpectedCount > 0
-              ? `${resolved.trackingNumber} matched order ${resolved.matches[0].orderNumber}. Item scanning is optional; scan the items or continue to the package photo.`
-              : `${resolved.trackingNumber} matched order ${resolved.matches[0].orderNumber}.`
-          : resolved.matches.length > 1
+        : deferOrderMatch
+          ? `${resolved.trackingNumber} was recorded${resolved.carrier ? ` as ${resolved.carrier}` : ""}. Order matching will finish in the background; add an optional package photo now.`
+          : resolved.matches.length === 1
             ? resolved.liveItemRequired
-              ? `${resolved.trackingNumber} matched shipment group ${resolved.matches[0].shipmentGroupId || ""} with ${resolved.matches.length} orders. Scan ${resolved.liveItemExpectedCount} Live item${resolved.liveItemExpectedCount === 1 ? "" : "s"}.`
+              ? `${resolved.trackingNumber} matched Live order ${resolved.matches[0].orderNumber}. Scan ${resolved.liveItemExpectedCount} item${resolved.liveItemExpectedCount === 1 ? "" : "s"} before handoff.`
               : resolved.liveItemExpectedCount > 0
-                ? `${resolved.trackingNumber} matched ${resolved.matches.length} orders. Item scanning is optional; scan the items or continue to the package photo.`
-                : `${resolved.trackingNumber} matched ${resolved.matches.length} orders and was retained with every match.`
-            : `${resolved.trackingNumber} has no matching order and was retained in the handoff record.`;
+                ? `${resolved.trackingNumber} matched order ${resolved.matches[0].orderNumber}. Item scanning is optional; scan the items or continue to the package photo.`
+                : `${resolved.trackingNumber} matched order ${resolved.matches[0].orderNumber}.`
+            : resolved.matches.length > 1
+              ? resolved.liveItemRequired
+                ? `${resolved.trackingNumber} matched shipment group ${resolved.matches[0].shipmentGroupId || ""} with ${resolved.matches.length} orders. Scan ${resolved.liveItemExpectedCount} Live item${resolved.liveItemExpectedCount === 1 ? "" : "s"}.`
+                : resolved.liveItemExpectedCount > 0
+                  ? `${resolved.trackingNumber} matched ${resolved.matches.length} orders. Item scanning is optional; scan the items or continue to the package photo.`
+                  : `${resolved.trackingNumber} matched ${resolved.matches.length} orders and was retained with every match.`
+              : `${resolved.trackingNumber} has no matching order and was retained in the handoff record.`;
+      const message = result.rolledOverFrom
+        ? `${result.rolledOverFrom.auditNumber} belongs to a previous operating session and closed automatically. ${result.session.auditNumber} is the current ${result.session.warehouseName} audit. ${scanMessage}`
+        : scanMessage;
       return sendJson(res, result.duplicate ? 200 : 201, { ...result, resolution: resolved, message });
     }
     if (req.method === "POST" && (action === "item-scan" || action === "quick-item")) {
@@ -74452,6 +74822,7 @@ async function handleApi(req, res) {
           live_items_expected: scan.liveItemExpectedCount,
           actual_skus: scan.liveItems.map((item) => item.sku).filter(Boolean).join(" | "),
           actual_titles: scan.liveItems.map((item) => item.title).filter(Boolean).join(" | "),
+          packing_station: scan.stationName,
           actual_cost: scan.liveItems.reduce((sum, item) => sum + Number(item.cost || 0), 0).toFixed(2),
           sold_price: scan.liveItems.reduce((sum, item) => sum + Number(item.soldPrice || 0), 0).toFixed(2),
           scanned_by: scan.scannedByName,
@@ -74469,7 +74840,8 @@ async function handleApi(req, res) {
         const actualItems = scan.liveItems.map((item) => `${escapeHtml(item.sku)} · ${escapeHtml(item.title)} · Cost $${Number(item.cost || 0).toFixed(2)} · Sold $${Number(item.soldPrice || 0).toFixed(2)}${item.verificationOnly ? item.verificationMatched === false ? " · SKU mismatch" : " · Verified" : " · Inventory assigned"}`).join("<br>");
         const orders = actualItems ? `${orderLinks}<hr><strong>Scanned package items</strong><br>${actualItems}` : orderLinks;
         const matchStatus = scan.liveItemExpectedCount > 0 ? `${scan.matchStatus.replace("multiple", "multiple orders")} · ${scan.liveItemRequired ? "Required" : "Optional"} items ${scan.liveItemScannedCount}/${scan.liveItemExpectedCount}` : scan.matchStatus.replace("multiple", "multiple orders");
-        return `<tr><td>${index + 1}</td><td>${escapeHtml(scan.trackingNumber)}</td><td>${escapeHtml(scan.carrier || "Unknown")}</td><td>${orders}</td><td>${escapeHtml(matchStatus)}</td><td>${escapeHtml(scan.evidenceCount ? `${scan.evidenceCount} saved` : scan.evidenceStatus)}</td><td>${escapeHtml(scan.scannedByName)}</td><td>${escapeHtml(new Date(scan.scannedAt).toLocaleString())}</td></tr>`;
+        const scanner = [scan.scannedByName, scan.stationName].filter(Boolean).map(escapeHtml).join("<br>");
+        return `<tr><td>${index + 1}</td><td>${escapeHtml(scan.trackingNumber)}</td><td>${escapeHtml(scan.carrier || "Unknown")}</td><td>${orders}</td><td>${escapeHtml(matchStatus)}</td><td>${escapeHtml(scan.evidenceCount ? `${scan.evidenceCount} saved` : scan.evidenceStatus)}</td><td>${scanner}</td><td>${escapeHtml(new Date(scan.scannedAt).toLocaleString())}</td></tr>`;
       }).join("");
       return sendHtml(res, 200, `<!doctype html><html><head><title>${escapeHtml(audit.session.auditNumber)} outbound audit</title><style>body{font-family:Arial,sans-serif;margin:30px;color:#111}h1{margin-bottom:4px}.meta{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:18px 0}.meta div{border:1px solid #bbb;padding:8px}table{width:100%;border-collapse:collapse;font-size:12px}th,td{border:1px solid #bbb;padding:7px;text-align:left;vertical-align:top}th{background:#eee}.sign{margin-top:28px;display:grid;grid-template-columns:1fr 1fr;gap:36px}.line{border-top:1px solid #111;padding-top:6px;margin-top:28px}@media print{body{margin:10px}}</style></head><body><h1>${escapeHtml(audit.session.auditNumber)} · Outbound handoff audit</h1><p>Internal warehouse custody record. This is not carrier acceptance.</p><div class="meta"><div><strong>Warehouse</strong><br>${escapeHtml(audit.session.warehouseName)}</div><div><strong>Carrier</strong><br>${escapeHtml(audit.session.carrier || "Any carrier")}</div><div><strong>Status</strong><br>${escapeHtml(audit.session.status)}</div><div><strong>Packages</strong><br>${audit.session.packageCount}</div><div><strong>Photos saved / missing</strong><br>${audit.session.evidenceCompleteCount} / ${audit.session.evidenceMissingCount}</div><div><strong>Closed</strong><br>${escapeHtml(audit.session.closedAt ? new Date(audit.session.closedAt).toLocaleString() : "Open")}</div></div><table><thead><tr><th>#</th><th>Tracking</th><th>Carrier</th><th>Order</th><th>Match</th><th>Photo</th><th>Scanned by</th><th>Scanned at</th></tr></thead><tbody>${scanRows || '<tr><td colspan="8">No packages scanned.</td></tr>'}</tbody></table><div class="sign"><div class="line">Warehouse handoff</div><div class="line">Driver / receiving party</div></div></body></html>`);
     }
