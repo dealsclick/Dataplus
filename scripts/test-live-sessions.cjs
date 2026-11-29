@@ -112,6 +112,10 @@ assert.match(uiSource, /warehouseAuditUrl\(selectedSource\.number, selectedSourc
 assert.match(uiSource, /aria-label="Open selected warehouse audit"/);
 assert.match(serverSource, /listPurchaseOrders\(\{ limit: 250, createdWithinDays: 7, includeLines: false/);
 assert.match(serverSource, /label: `\$\{po\.poNumber \|\| po\.id\} · \$\{shortDate\} · \$\{po\.supplier \|\| "Supplier"\}`/);
+assert.match(serverSource, /\/api\/live-sessions\/purchase-order-search/);
+assert.match(serverSource, /query,[\s\S]*limit: 75,[\s\S]*includeLines: false,[\s\S]*excludeStatuses/);
+assert.match(uiSource, /Search any PO number, CTech ID, supplier, SKU/);
+assert.match(uiSource, /Recent POs appear first\. Type to search the full purchase-order history\./);
 assert.match(uiSource, /referenceParams\.set\("sourceType", urlDefaults\.sourceType\)/);
 const warehouseUiSource = fs.readFileSync(path.join(__dirname, "..", "web", "src", "components", "warehouse-route.tsx"), "utf8");
 assert.match(warehouseUiSource, /\/live-sessions\?sourceType=warehouse_audit&sourceId=/);
