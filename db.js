@@ -16568,6 +16568,39 @@ function productHasChannelIdentity(item = {}) {
   );
 }
 
+function productConsolidationImageValues(row = {}) {
+  const raw = row?.raw && typeof row.raw === "object" && !Array.isArray(row.raw) ? row.raw : {};
+  const values = [
+    row.default_image,
+    raw.defaultImage,
+    raw.image,
+    raw.imageUrl,
+    raw.originalImage,
+    raw.primaryImage,
+    raw.thumbnailUrl,
+    raw.uploadedImage,
+    ...(Array.isArray(raw.images) ? raw.images : []),
+    ...(Array.isArray(raw.productImages) ? raw.productImages : [])
+  ];
+  const normalized = values.map((value) => {
+    if (typeof value === "string") return value.trim();
+    if (!value || typeof value !== "object") return "";
+    return String(value.url || value.src || value.imageUrl || value.image || "").trim();
+  }).filter(Boolean);
+  return [...new Set(normalized)];
+}
+
+function productConsolidationMediaPlan(sourceRow = {}, targetRow = {}) {
+  const sourceImages = productConsolidationImageValues(sourceRow);
+  const targetImages = productConsolidationImageValues(targetRow);
+  return {
+    sourceImages,
+    targetImages,
+    copyToTarget: sourceImages.length > 0 && targetImages.length === 0,
+    copiedImageCount: sourceImages.length > 0 && targetImages.length === 0 ? sourceImages.length : 0
+  };
+}
+
 function productConsolidationPreviewPayload(sourceRow, targetRow, levels = [], options = {}, dependencies = {}) {
   if (!sourceRow || !targetRow) return null;
   const source = productRowToState(sourceRow);
@@ -16626,6 +16659,7 @@ function productConsolidationPreviewPayload(sourceRow, targetRow, levels = [], o
   if (Number(dependencies.serialCount || 0) > 0) blockers.push("The source SKU has serial-tracked units that require a separate reviewed transfer.");
   if (source.mergedIntoSku || source.consolidationStatus === "merged") blockers.push(`This SKU was already consolidated into ${source.mergedIntoSku || "another product"}.`);
   const identity = productConsolidationIdentityReview(source, target);
+  const media = productConsolidationMediaPlan(sourceRow, targetRow);
   const warnings = [];
   if (!identity.strongMatch) warnings.push("UPC or manufacturer-part identity does not provide a confirmed exact match. Review both products before applying.");
   if (identity.conflicts.length) warnings.push(`Different values need review: ${identity.conflicts.join(", ")}.`);
@@ -16633,6 +16667,7 @@ function productConsolidationPreviewPayload(sourceRow, targetRow, levels = [], o
   if (totals.physicalOnHand <= 0) warnings.push("No physical on-hand inventory was found to transfer.");
   if (totals.physicalReserved > 0) warnings.push(`${totals.physicalReserved} reserved physical unit(s) will remain reserved under the target SKU.`);
   if (totals.physicalCommitted > 0) warnings.push(`${totals.physicalCommitted} committed physical unit(s) will remain committed under the target SKU.`);
+  if (media.copyToTarget) warnings.push(`${media.copiedImageCount} source image(s) will be copied because the target SKU has no images.`);
   if (targetWillReactivate) warnings.push("The inactive target SKU will be reactivated because the source SKU is active.");
   if (Number(dependencies.purchaseOrderLineCount || 0) > 0) {
     warnings.push(`${Number(dependencies.purchaseOrderLineCount)} purchase-order line(s) across ${Number(dependencies.purchaseOrderCount || 0)} PO(s) will use the target SKU and retain the replaced-SKU history.`);
@@ -16643,7 +16678,7 @@ function productConsolidationPreviewPayload(sourceRow, targetRow, levels = [], o
       sku: source.sku || sourceRow.sku,
       title: source.title || source.marketplaceTitle || sourceRow.title || sourceRow.sku,
       supplier: source.supplier || source.vendor || "",
-      image: source.defaultImage || "",
+      image: media.sourceImages[0] || source.defaultImage || "",
       barcode: source.barcode || source.upc || source.gtin || "",
       mfrPartNumber: source.mfrPartNumber || "",
       uom: source.uom || "Each",
@@ -16654,13 +16689,14 @@ function productConsolidationPreviewPayload(sourceRow, targetRow, levels = [], o
       sku: target.sku || targetRow.sku,
       title: target.title || target.marketplaceTitle || targetRow.title || targetRow.sku,
       supplier: target.supplier || target.vendor || "",
-      image: target.defaultImage || "",
+      image: media.targetImages[0] || target.defaultImage || "",
       barcode: target.barcode || target.upc || target.gtin || "",
       mfrPartNumber: target.mfrPartNumber || "",
       uom: target.uom || "Each",
       uomQty: Number(target.uomQty || 1)
     },
     identity,
+    media,
     locations,
     totals,
     requiresPhysicalTransfer,
@@ -16896,6 +16932,18 @@ async function consolidateProductInto(sourceKey, targetKey, options = {}) {
     const consolidatedSkus = [...new Set([...(Array.isArray(targetRow.raw?.consolidatedSkus) ? targetRow.raw.consolidatedSkus : []), sourceRow.sku])];
     const targetRaw = {
       ...(targetRow.raw || {}),
+      ...(preview.media.copyToTarget ? {
+        defaultImage: preview.media.sourceImages[0],
+        images: preview.media.sourceImages,
+        mediaCopiedByConsolidation: {
+          id: consolidationId,
+          sourceSku: sourceRow.sku,
+          sourceProductId: sourceRow.product_id,
+          imageCount: preview.media.copiedImageCount,
+          at: now,
+          by: actor
+        }
+      } : {}),
       ...(preview.targetWillReactivate ? {
         active: true,
         status: "Active",
@@ -16910,6 +16958,7 @@ async function consolidateProductInto(sourceKey, targetKey, options = {}) {
         transferredAvailableQty: preview.totals.physicalAvailable,
         transferredReservedQty: preview.totals.physicalReserved,
         transferredCommittedQty: preview.totals.physicalCommitted,
+        copiedImageCount: preview.media.copiedImageCount,
         targetReactivated: preview.targetWillReactivate,
         at: now,
         by: actor
@@ -16926,9 +16975,10 @@ async function consolidateProductInto(sourceKey, targetKey, options = {}) {
       set active = case when $2::boolean then true else active end,
           qty = coalesce((select sum(on_hand) from inventory_levels where product_id = $1), qty),
           raw = $3::jsonb,
+          default_image = case when $4::text <> '' then $4 else default_image end,
           updated_at = now()
       where product_id = $1
-    `, [targetRow.product_id, preview.targetWillReactivate, JSON.stringify(targetRaw)]);
+    `, [targetRow.product_id, preview.targetWillReactivate, JSON.stringify(targetRaw), preview.media.copyToTarget ? preview.media.sourceImages[0] : ""]);
     await client.query(`
       update product_aliases
       set product_id=$2, parent_sku=$3, raw=coalesce(raw,'{}'::jsonb) || $4::jsonb, updated_at=now()
@@ -16959,6 +17009,7 @@ async function consolidateProductInto(sourceKey, targetKey, options = {}) {
       transferredAvailableQty: preview.totals.physicalAvailable,
       transferredReservedQty: preview.totals.physicalReserved,
       transferredCommittedQty: preview.totals.physicalCommitted,
+      copiedImageCount: preview.media.copiedImageCount,
       targetReactivated: preview.targetWillReactivate,
       actor
     }), targetRow.product_id]);
@@ -16981,6 +17032,7 @@ async function consolidateProductInto(sourceKey, targetKey, options = {}) {
       transferredAvailableQty: preview.totals.physicalAvailable,
       transferredReservedQty: preview.totals.physicalReserved,
       transferredCommittedQty: preview.totals.physicalCommitted,
+      copiedImageCount: preview.media.copiedImageCount,
       targetReactivated: preview.targetWillReactivate,
       ...purchaseOrderReplacement,
       item: await readProductByKey(targetRow.sku)

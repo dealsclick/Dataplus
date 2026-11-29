@@ -34,6 +34,8 @@ assert.match(database, /replacePurchaseOrderSkuReferences/, "consolidation updat
 assert.match(database, /purchase_order_line_items set sku=\$2, raw=\$3::jsonb/, "the normalized PO line and its raw snapshot use the target SKU");
 assert.match(database, /PO SKU replaced/, "PO history records the SKU replacement");
 assert.match(database, /Quantities, cost, receipts, and supplier identifiers were preserved/, "the PO replacement preserves operational line evidence");
+assert.match(database, /default_image = case when \$4::text <> '' then \$4 else default_image end/, "an image-less target receives the source catalog image");
+assert.match(database, /mediaCopiedByConsolidation/, "copied media retains replacement provenance");
 const replacementHelper = database.slice(database.indexOf("async function replacePurchaseOrderSkuReferences"), database.indexOf("async function previewProductConsolidation"));
 assert.match(replacementHelper, /from purchase_order_records po[\s\S]*const poIds[\s\S]*select line_id, po_id, line_index, raw/, "PO consolidation locks the parent record before its lines to match the normal PO save order");
 
@@ -75,7 +77,15 @@ const sourceProduct = {
   barcode: "045242953264",
   uom: "EA",
   uom_qty: 1,
-  raw: { status: "Active" }
+  default_image: "/api/warehouse-audits/a-230/lines/line-1/image",
+  raw: {
+    status: "Active",
+    defaultImage: "/api/warehouse-audits/a-230/lines/line-1/image",
+    images: [
+      "/api/warehouse-audits/a-230/lines/line-1/image",
+      "/api/warehouse-audits/a-230/lines/line-1/image?key=image-2"
+    ]
+  }
 };
 const inactiveTarget = {
   product_id: "correct-product",
@@ -103,6 +113,20 @@ assert.equal(replacementPreview.targetWillReactivate, true, "an inactive target 
 assert.equal(replacementPreview.requiresPhysicalTransfer, true, "physical counters require atomic transfer");
 assert.match(replacementPreview.warnings.join(" "), /remain reserved under the target SKU/, "the preview explains reservation preservation");
 assert.match(replacementPreview.warnings.join(" "), /remain committed under the target SKU/, "the preview explains commitment preservation");
+assert.equal(replacementPreview.media.copyToTarget, true, "warehouse photos copy when the target has no image");
+assert.equal(replacementPreview.media.copiedImageCount, 2, "all source product photos are included in the copy plan");
+assert.equal(replacementPreview.target.image, "", "the preview accurately shows that the target starts without an image");
+assert.match(replacementPreview.warnings.join(" "), /will be copied because the target SKU has no images/, "the preview explains the conditional photo copy");
+
+const targetWithImagePreview = productConsolidationPreviewPayload(
+  sourceProduct,
+  { ...inactiveTarget, default_image: "https://example.com/target.jpg", raw: { status: "Inactive", defaultImage: "https://example.com/target.jpg" } },
+  inventoryLevels,
+  { physicalLocationKeys: ["warehouse-1"], strictPhysicalLocations: true },
+  {}
+);
+assert.equal(targetWithImagePreview.media.copyToTarget, false, "an existing target image is never overwritten");
+assert.equal(targetWithImagePreview.media.copiedImageCount, 0, "no source media is copied when the target already has an image");
 
 const retiredPreview = productConsolidationPreviewPayload(
   sourceProduct,
