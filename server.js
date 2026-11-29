@@ -14097,6 +14097,33 @@ function purchaseOrderPurposeForRecord(po = {}) {
   };
 }
 
+function liveSessionPurchaseOrderReference(po = {}) {
+  const purpose = purchaseOrderPurposeForRecord(po);
+  const date = new Date(String(po.createdAt || po.poDate || po.orderDate || po.updatedAt || ""));
+  const shortDate = Number.isFinite(date.getTime())
+    ? date.toLocaleDateString("en-US", { month: "numeric", day: "numeric", year: "2-digit", timeZone: "America/New_York" })
+    : "Date unavailable";
+  return {
+    id: po.id,
+    number: po.poNumber || po.id,
+    label: `${po.poNumber || po.id} · ${shortDate} · ${po.supplier || "Supplier"}`,
+    supplier: po.supplier || "",
+    createdAt: po.createdAt || po.poDate || po.orderDate || po.updatedAt || "",
+    warehouseId: po.warehouseId || "",
+    warehouseName: po.warehouseName || "",
+    status: po.status || "",
+    purpose: purpose.inventoryPurpose,
+    liveChannel: purpose.liveChannel,
+    itemCount: Array.isArray(po.items) ? po.items.length : 0,
+    receivedUnits: (po.items || []).reduce((sum, line) => sum + Number(line.receivedQty || 0), 0),
+    orderedUnits: (po.items || []).reduce((sum, line) => sum + Number(line.qty ?? line.quantity ?? 0), 0)
+  };
+}
+
+function purchaseOrderCanSourceLiveSession(po = {}) {
+  return String(po.fulfillmentMode || "").toLowerCase() !== "dropship_per_order" && po.directToCustomer !== true;
+}
+
 function applyInventoryPurposeToPoLines(items = [], purpose = {}) {
   return (Array.isArray(items) ? items : []).map((item) => ({
     ...item,
@@ -62921,6 +62948,27 @@ async function handleApi(req, res) {
     }
   }
 
+  if (req.method === "GET" && url.pathname === "/api/live-sessions/purchase-order-search" && postgres.isPostgresEnabled()) {
+    const scope = liveSessionScope(req);
+    if (!scope.legacy) return sendJson(res, 409, { error: "Live inventory operations remain available only for LINQ while company isolation is completed." });
+    const query = String(url.searchParams.get("q") || "").trim();
+    const compactQuery = query.toLowerCase().replace(/[^a-z0-9]+/g, "");
+    if (query.length < 2 || compactQuery.length < 2) return sendJson(res, 200, { purchaseOrders: [], hasMore: false });
+    if (query.length > 120) return sendJson(res, 400, { error: "Use a search of 120 characters or fewer." });
+    const limit = 50;
+    const purchaseOrders = await postgres.listPurchaseOrders({
+      query,
+      limit: 75,
+      includeLines: false,
+      excludeStatuses: ["canceled", "cancelled", "rejected", "superseded", "deleted"]
+    });
+    const eligible = (purchaseOrders || []).filter(purchaseOrderCanSourceLiveSession);
+    return sendJson(res, 200, {
+      purchaseOrders: eligible.slice(0, limit).map(liveSessionPurchaseOrderReference),
+      hasMore: eligible.length > limit || (purchaseOrders || []).length === 75
+    });
+  }
+
   if (req.method === "GET" && url.pathname === "/api/live-sessions/references" && postgres.isPostgresEnabled()) {
     const scope = liveSessionScope(req);
     if (!scope.legacy) return sendJson(res, 409, { error: "Live inventory operations remain available only for LINQ while company isolation is completed." });
@@ -62939,29 +62987,7 @@ async function handleApi(req, res) {
     const recentPurchaseOrders = [...(purchaseOrders || [])];
     if (requestedPurchaseOrder && !recentPurchaseOrders.some((po) => String(po.id || "") === String(requestedPurchaseOrder.id || ""))) recentPurchaseOrders.unshift(requestedPurchaseOrder);
     const scopedSessions = liveSessionRowsForScope(allSessions, scope).map((session) => liveSessionLedger.sessionTotals(session));
-    const poReferences = recentPurchaseOrders.filter((po) => {
-      if (String(po.fulfillmentMode || "").toLowerCase() === "dropship_per_order" || po.directToCustomer === true) return false;
-      return true;
-    }).map((po) => {
-      const purpose = purchaseOrderPurposeForRecord(po);
-      const date = new Date(String(po.createdAt || po.poDate || po.orderDate || po.updatedAt || ""));
-      const shortDate = Number.isFinite(date.getTime()) ? date.toLocaleDateString("en-US", { month: "numeric", day: "numeric", year: "2-digit", timeZone: "America/New_York" }) : "Date unavailable";
-      return {
-        id: po.id,
-        number: po.poNumber || po.id,
-        label: `${po.poNumber || po.id} · ${shortDate} · ${po.supplier || "Supplier"}`,
-        supplier: po.supplier || "",
-        createdAt: po.createdAt || po.poDate || po.orderDate || po.updatedAt || "",
-        warehouseId: po.warehouseId || "",
-        warehouseName: po.warehouseName || "",
-        status: po.status || "",
-        purpose: purpose.inventoryPurpose,
-        liveChannel: purpose.liveChannel,
-        itemCount: Array.isArray(po.items) ? po.items.length : 0,
-        receivedUnits: (po.items || []).reduce((sum, line) => sum + Number(line.receivedQty || 0), 0),
-        orderedUnits: (po.items || []).reduce((sum, line) => sum + Number(line.qty ?? line.quantity ?? 0), 0)
-      };
-    });
+    const poReferences = recentPurchaseOrders.filter(purchaseOrderCanSourceLiveSession).map(liveSessionPurchaseOrderReference);
     return sendJson(res, 200, {
       scope: { tenantId: scope.tenantId, companyId: scope.companyId, companyName: scope.companyName },
       warehouses: (db.warehouses || []).filter(isPhysicalWarehouse).filter((warehouse) => warehouse.status !== "inactive").map((warehouse) => ({
