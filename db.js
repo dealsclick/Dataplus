@@ -14,6 +14,7 @@ const { compactOrderForStorage, shipmentTrackingRecords, shipmentFinancialRecord
 const { parseSearchTerms } = require("./lib/multi-search");
 const { recordDatabaseQuery } = require("./lib/performance-context");
 const { normalizeSequentialReturnNumbers, returnSlugBase } = require("./lib/return-identifiers");
+const { barcodeIdentityKeys } = require("./lib/barcode-identifiers");
 const {
   LEGACY_COMPANY_ID,
   LEGACY_COMPANY_NUMBER,
@@ -3153,6 +3154,13 @@ function warehouseAuditCatalogIdentityValues(record = {}, fields = []) {
   }).map(warehouseAuditCatalogIdentityKey).filter(Boolean))];
 }
 
+function warehouseAuditBarcodeIdentityValues(record = {}, fields = []) {
+  return [...new Set(fields.flatMap((field) => {
+    const value = record?.[field];
+    return (Array.isArray(value) ? value : [value]).flatMap(barcodeIdentityKeys);
+  }).filter(Boolean))];
+}
+
 function warehouseAuditLineMatchesExpectedCatalogIdentity(line = {}, expected = {}) {
   const assignedId = nullableString(line.receivingPurchaseOrderLineId || line.purchaseOrderLineId);
   const expectedId = nullableString(expected.id || expected.lineId);
@@ -3163,13 +3171,80 @@ function warehouseAuditLineMatchesExpectedCatalogIdentity(line = {}, expected = 
   const lineIdentifiers = new Set(warehouseAuditCatalogIdentityValues(line, [
     "sku", "productId", "receivingCatalogSku", "receivingOriginalSku", "createdProductSku", "createdSku", "manualSku",
     "selectedSupplierSku", "supplierSku", "selectedVendorSku", "vendorSku", "sourceSku", "internalSku",
-    "selectedManufacturerSku", "manufacturerSku", "mfrPartNumber", "manufacturerPartNumber", "mpn",
-    "selectedSupplierUpc", "catalogBarcode", "barcode", "upc", "gtin", "aliases"
+    "selectedManufacturerSku", "manufacturerSku", "mfrPartNumber", "manufacturerPartNumber", "mpn", "aliases"
   ]));
-  return warehouseAuditCatalogIdentityValues(expected, [
+  if (warehouseAuditCatalogIdentityValues(expected, [
     "sku", "productId", "supplierSku", "vendorItemNumber", "vendorSku", "sourceSku", "manufacturerSku",
-    "mfrPartNumber", "manufacturerPartNumber", "mpn", "upc", "barcode", "catalogBarcode", "catalogAliases"
-  ]).some((identifier) => lineIdentifiers.has(identifier));
+    "mfrPartNumber", "manufacturerPartNumber", "mpn", "catalogAliases"
+  ]).some((identifier) => lineIdentifiers.has(identifier))) return true;
+  const lineBarcodes = new Set(warehouseAuditBarcodeIdentityValues(line, [
+    "selectedSupplierUpc", "catalogBarcode", "barcode", "upc", "gtin"
+  ]));
+  return warehouseAuditBarcodeIdentityValues(expected, ["upc", "barcode", "catalogBarcode", "gtin"])
+    .some((identifier) => lineBarcodes.has(identifier));
+}
+
+function warehouseAuditTimestamp(values = [], mode = "first") {
+  const timestamps = values.map((value) => String(value || "").trim()).filter(Boolean)
+    .sort((left, right) => new Date(left).getTime() - new Date(right).getTime());
+  return mode === "last" ? timestamps[timestamps.length - 1] || "" : timestamps[0] || "";
+}
+
+function combineWarehouseAuditReceivingContributors(lines = []) {
+  const byUser = new Map();
+  for (const line of lines) {
+    for (const contributor of Array.isArray(line.receivingContributors) ? line.receivingContributors : []) {
+      const user = nullableString(contributor?.user) || nullableString(line.lastScannedBy) || "Warehouse user";
+      const key = user.toLowerCase();
+      const current = byUser.get(key) || { user, quantity: 0, firstScannedAt: "", lastScannedAt: "" };
+      current.quantity += Math.max(0, Number(contributor?.quantity ?? contributor?.scannedUnits ?? 0));
+      current.firstScannedAt = warehouseAuditTimestamp([current.firstScannedAt, contributor?.firstScannedAt], "first");
+      current.lastScannedAt = warehouseAuditTimestamp([current.lastScannedAt, contributor?.lastScannedAt], "last");
+      byUser.set(key, current);
+    }
+  }
+  return [...byUser.values()];
+}
+
+function mergeWarehouseAuditPurchaseOrderLines(lines = []) {
+  const merged = [];
+  const indexes = new Map();
+  for (const line of lines) {
+    const assignedId = nullableString(line.receivingPurchaseOrderLineId || line.purchaseOrderLineId);
+    const assignedIndex = Number(line.receivingPurchaseOrderLineIndex ?? line.purchaseOrderLineIndex);
+    const sku = nullableString(line.receivingCatalogSku || line.sku || line.productId);
+    if ((!assignedId && !(Number.isInteger(assignedIndex) && assignedIndex >= 0)) || !sku) {
+      merged.push(line);
+      continue;
+    }
+    const assignmentKey = assignedId || `index:${assignedIndex}`;
+    const key = [assignmentKey, warehouseAuditCatalogIdentityKey(sku), warehouseAuditCatalogIdentityKey(line.locationBin || "unassigned"), line.receivingSubstitution === true ? "substitution" : "ordered"].join("|");
+    const priorIndex = indexes.get(key);
+    if (priorIndex === undefined) {
+      indexes.set(key, merged.length);
+      merged.push({
+        ...line,
+        mergedAuditLineIds: [...new Set([line.id, ...(Array.isArray(line.mergedAuditLineIds) ? line.mergedAuditLineIds : [])].map(nullableString).filter(Boolean))],
+        mergedRawBarcodes: [...new Set([line.barcode, ...(Array.isArray(line.mergedRawBarcodes) ? line.mergedRawBarcodes : [])].map(nullableString).filter(Boolean))]
+      });
+      continue;
+    }
+    const prior = merged[priorIndex];
+    const sources = [prior, line];
+    merged[priorIndex] = {
+      ...prior,
+      countedQty: sources.reduce((sum, entry) => sum + Math.max(0, Number(entry.countedQty || 0)), 0),
+      firstScannedAt: warehouseAuditTimestamp(sources.map((entry) => entry.firstScannedAt || entry.scannedAt), "first"),
+      lastScannedAt: warehouseAuditTimestamp(sources.map((entry) => entry.lastScannedAt || entry.scannedAt), "last"),
+      lastScannedBy: nullableString(line.lastScannedBy) || nullableString(prior.lastScannedBy),
+      receivingContributors: combineWarehouseAuditReceivingContributors(sources),
+      mergedAuditLineIds: [...new Set(sources.flatMap((entry) => [entry.id, ...(Array.isArray(entry.mergedAuditLineIds) ? entry.mergedAuditLineIds : [])]).map(nullableString).filter(Boolean))],
+      mergedRawBarcodes: [...new Set(sources.flatMap((entry) => [entry.barcode, ...(Array.isArray(entry.mergedRawBarcodes) ? entry.mergedRawBarcodes : [])]).map(nullableString).filter(Boolean))],
+      historicalUnknownBarcodeReconciled: sources.some((entry) => entry.historicalUnknownBarcodeReconciled === true),
+      mergedReceivingScanCount: sources.reduce((sum, entry) => sum + Math.max(1, Number(entry.mergedReceivingScanCount || 1)), 0)
+    };
+  }
+  return merged;
 }
 
 function reconcileWarehouseAuditPurchaseOrderCatalog(audit = {}, purchaseOrderLines = []) {
@@ -3193,35 +3268,57 @@ function reconcileWarehouseAuditPurchaseOrderCatalog(audit = {}, purchaseOrderLi
       - Number(match.shortClosedQty || 0));
     return openQuantity > 0;
   });
+  const auditLines = Array.isArray(audit.lines) ? audit.lines : [];
   const currentByExpectedIndex = new Map();
   const reconciledExpected = expectedSnapshots.map((expected) => {
     const expectedId = nullableString(expected.id || expected.lineId);
     const expectedIndex = Number(expected.lineIndex);
     const match = currentLines.find((line) => expectedId && nullableString(line.id || line.lineId) === expectedId)
       || (Number.isInteger(expectedIndex) && expectedIndex >= 0 ? currentLines[expectedIndex] : null);
-    const currentSku = nullableString(match?.sku);
-    if (!match || !currentSku || String(match.resolutionStatus || "").toLowerCase() === "unresolved") return expected;
-    currentByExpectedIndex.set(expectedSnapshots.indexOf(expected), match);
-    const rawUnitCost = match.estimatedUnitCost ?? match.unitCost ?? match.cost;
+    const matchResolved = Boolean(match && nullableString(match.sku) && String(match.resolutionStatus || "").toLowerCase() !== "unresolved");
+    const auditCandidates = matchResolved ? [] : auditLines.filter((line) => {
+      const candidateSku = nullableString(line.receivingCatalogSku || line.sku);
+      return candidateSku && line.pendingCatalogResolution !== true && warehouseAuditLineMatchesExpectedCatalogIdentity(line, expected);
+    });
+    const candidateSkus = [...new Set(auditCandidates.map((line) => nullableString(line.receivingCatalogSku || line.sku)).filter(Boolean))];
+    const auditCandidate = candidateSkus.length === 1
+      ? auditCandidates.find((line) => nullableString(line.receivingCatalogSku || line.sku) === candidateSkus[0])
+      : null;
+    const current = matchResolved ? match : auditCandidate ? {
+      ...match,
+      ...auditCandidate,
+      sku: nullableString(auditCandidate.receivingCatalogSku || auditCandidate.sku),
+      productId: nullableString(auditCandidate.productId) || nullableString(auditCandidate.receivingCatalogSku || auditCandidate.sku),
+      sourceItemNumber: nullableString(match?.sourceItemNumber || match?.vendorSku || expected.vendorItemNumber),
+      manufacturerSku: nullableString(match?.manufacturerSku || match?.mfrPartNumber || auditCandidate.selectedManufacturerSku || auditCandidate.manufacturerSku || expected.manufacturerSku),
+      upc: nullableString(match?.upc || match?.barcode || auditCandidate.catalogBarcode || auditCandidate.barcode || expected.upc),
+      resolutionStatus: "resolved",
+      catalogIdentityResolvedFromAudit: true
+    } : null;
+    const currentSku = nullableString(current?.sku);
+    if (!current || !currentSku) return expected;
+    currentByExpectedIndex.set(expectedSnapshots.indexOf(expected), current);
+    const rawUnitCost = match?.estimatedUnitCost ?? match?.unitCost ?? match?.cost ?? auditCandidate?.selectedSupplierCost;
     return {
       ...expected,
-      productId: nullableString(match.productId) || currentSku,
+      productId: nullableString(current.productId) || currentSku,
       sku: currentSku,
-      title: nullableString(match.title) || nullableString(expected.title) || currentSku,
-      description: nullableString(match.title) || nullableString(expected.description) || currentSku,
-      vendorItemNumber: nullableString(match.sourceItemNumber || match.vendorSku) || nullableString(expected.vendorItemNumber),
-      manufacturerSku: nullableString(match.manufacturerSku || match.mfrPartNumber) || nullableString(expected.manufacturerSku),
-      upc: nullableString(match.upc || match.barcode || match.catalogBarcode) || nullableString(expected.upc),
-      catalogBarcode: nullableString(match.catalogBarcode || match.barcode || match.upc) || nullableString(expected.catalogBarcode),
-      supplierSku: nullableString(match.sourceSku || match.supplierSku || match.sourceItemNumber) || nullableString(expected.supplierSku) || currentSku,
+      title: nullableString(current.title) || nullableString(expected.title) || currentSku,
+      description: nullableString(current.title) || nullableString(expected.description) || currentSku,
+      vendorItemNumber: nullableString(current.sourceItemNumber || current.vendorSku) || nullableString(expected.vendorItemNumber),
+      manufacturerSku: nullableString(current.manufacturerSku || current.mfrPartNumber) || nullableString(expected.manufacturerSku),
+      upc: nullableString(current.upc || current.barcode || current.catalogBarcode) || nullableString(expected.upc),
+      catalogBarcode: nullableString(current.catalogBarcode || current.barcode || current.upc) || nullableString(expected.catalogBarcode),
+      supplierSku: nullableString(current.sourceSku || current.supplierSku || current.sourceItemNumber) || nullableString(expected.supplierSku) || currentSku,
       unitCost: rawUnitCost === null || rawUnitCost === undefined || rawUnitCost === "" || !Number.isFinite(Number(rawUnitCost))
         ? expected.unitCost ?? null
         : Number(rawUnitCost),
-      catalogIdentitySyncedFromPurchaseOrder: true
+      catalogIdentitySyncedFromPurchaseOrder: matchResolved,
+      catalogIdentityResolvedFromAudit: current.catalogIdentityResolvedFromAudit === true
     };
   });
 
-  const reconciledLines = (Array.isArray(audit.lines) ? audit.lines : []).map((line) => {
+  const reconciledLines = auditLines.map((line) => {
     const assignedId = nullableString(line.receivingPurchaseOrderLineId || line.purchaseOrderLineId);
     const assignedIndex = Number(line.receivingPurchaseOrderLineIndex ?? line.purchaseOrderLineIndex);
     const hasStableAssignment = Boolean(assignedId) || (Number.isInteger(assignedIndex) && assignedIndex >= 0);
@@ -3336,7 +3433,7 @@ function reconcileWarehouseAuditPurchaseOrderCatalog(audit = {}, purchaseOrderLi
   return {
     ...audit,
     purchaseOrderExpectedLines: reconciledExpected,
-    lines: [...reconciledLines, ...reconciledUnknownLines],
+    lines: mergeWarehouseAuditPurchaseOrderLines([...reconciledLines, ...reconciledUnknownLines]),
     unknownBarcodes: retainedUnknownBarcodes
   };
 }
@@ -3484,7 +3581,15 @@ async function readWarehouseAudit(auditId = "") {
   const purchaseOrderProductKeys = [...new Set(purchaseOrderLines.flatMap((line) => [
     nullableString(line.productId),
     nullableString(line.sku)
-  ]).filter(Boolean))];
+  ]).concat(lines.flatMap((line) => [
+    nullableString(line.productId),
+    nullableString(line.sku),
+    nullableString(line.receivingCatalogSku),
+    nullableString(line.receivingOriginalSku),
+    nullableString(line.createdProductSku),
+    nullableString(line.createdSku),
+    nullableString(line.manualSku)
+  ])).filter(Boolean))];
   const purchaseOrderProducts = purchaseOrderProductKeys.length
     ? await readProductsByKeys(purchaseOrderProductKeys, { includeMarketplaceIds: false }).catch(() => [])
     : [];
@@ -3495,6 +3600,32 @@ async function readWarehouseAudit(auditId = "") {
       if (normalizedKey) purchaseOrderProductsByKey.set(normalizedKey, product);
     }
   }
+  const enrichedAuditLines = lines.map((line) => {
+    const product = [line.receivingCatalogSku, line.sku, line.productId, line.createdProductSku, line.createdSku, line.manualSku]
+      .map((key) => purchaseOrderProductsByKey.get(String(key || "").trim().toLowerCase()))
+      .find(Boolean) || null;
+    if (!product) return line;
+    const currentSku = nullableString(product.sku);
+    const lineSku = nullableString(line.sku || line.receivingCatalogSku);
+    const aliases = Array.isArray(product.aliases)
+      ? product.aliases.flatMap((alias) => [alias?.aliasSku, alias?.sku]).map(nullableString).filter(Boolean)
+      : [];
+    return {
+      ...line,
+      ...(lineSku && currentSku && warehouseAuditCatalogIdentityKey(lineSku) !== warehouseAuditCatalogIdentityKey(currentSku)
+        ? { receivingOriginalSku: nullableString(line.receivingOriginalSku) || lineSku, catalogIdentityResolvedFromAlias: true }
+        : {}),
+      productId: nullableString(product.id) || currentSku || nullableString(line.productId),
+      sku: currentSku || lineSku,
+      receivingCatalogSku: currentSku || nullableString(line.receivingCatalogSku),
+      title: nullableString(product.title || product.marketplaceTitle) || nullableString(line.title) || currentSku,
+      catalogBarcode: nullableString(product.barcode || product.upc || product.gtin) || nullableString(line.catalogBarcode),
+      manufacturerSku: nullableString(product.mfrPartNumber || product.manufacturerPartNumber || product.mpn) || nullableString(line.manufacturerSku),
+      aliases: [...new Set([...(Array.isArray(line.aliases) ? line.aliases : []), ...aliases].map(nullableString).filter(Boolean))],
+      pendingCatalogResolution: false,
+      reviewStatus: String(line.reviewStatus || "").toLowerCase() === "needs_catalog_link" ? "unreviewed" : line.reviewStatus
+    };
+  });
   const enrichedPurchaseOrderLines = purchaseOrderLines.map((line) => {
     const product = purchaseOrderProductsByKey.get(String(line.productId || "").trim().toLowerCase())
       || purchaseOrderProductsByKey.get(String(line.sku || "").trim().toLowerCase())
@@ -3516,7 +3647,7 @@ async function readWarehouseAudit(auditId = "") {
   return reconcileWarehouseAuditPurchaseOrderCatalog({
     ...auditPayload,
     id: auditPayload.id || row.audit_id,
-    lines
+    lines: enrichedAuditLines
   }, enrichedPurchaseOrderLines);
 }
 

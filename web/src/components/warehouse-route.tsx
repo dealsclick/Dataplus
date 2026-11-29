@@ -1241,6 +1241,43 @@ function receivingIdentifierKeys(value: unknown) {
   return [...new Set([key, /^\d+$/.test(key) ? key.replace(/^0+(?=\d)/, "") : key].filter(Boolean))];
 }
 
+function receivingBarcodeCheckDigit(body: string) {
+  if (!/^\d+$/.test(body)) return "";
+  let sum = 0;
+  for (let index = body.length - 1, position = 0; index >= 0; index -= 1, position += 1) {
+    sum += Number(body[index]) * (position % 2 === 0 ? 3 : 1);
+  }
+  return String((10 - (sum % 10)) % 10);
+}
+
+function receivingBarcodeKeys(value: unknown) {
+  const barcode = String(value || "").replace(/\D/g, "");
+  if (!barcode) return [];
+  const keys = new Set([barcode]);
+  const addComplete = (candidate: string) => {
+    if (!/^\d{8,14}$/.test(candidate) || receivingBarcodeCheckDigit(candidate.slice(0, -1)) !== candidate.slice(-1)) return;
+    keys.add(candidate);
+    if (candidate.length === 12) {
+      keys.add(`00${candidate}`);
+      if (candidate.startsWith("0")) keys.add(candidate.slice(1));
+    } else if (candidate.length === 13) {
+      keys.add(`0${candidate}`);
+      if (candidate.startsWith("0")) keys.add(candidate.slice(1));
+    } else if (candidate.length === 14) {
+      if (candidate.startsWith("00")) keys.add(candidate.slice(2));
+      if (candidate.startsWith("0")) keys.add(candidate.slice(1));
+    }
+  };
+  addComplete(barcode);
+  if (barcode.length === 10) addComplete(`0${barcode}${receivingBarcodeCheckDigit(`0${barcode}`)}`);
+  if (barcode.length === 11) {
+    addComplete(`0${barcode}`);
+    addComplete(`${barcode}${receivingBarcodeCheckDigit(barcode)}`);
+  }
+  for (const candidate of [...keys]) addComplete(candidate);
+  return [...keys];
+}
+
 function receivingLineMatch(auditLine: Record<string, unknown>, poLine: Record<string, unknown>) {
   const assignedLineId = String(auditLine.receivingPurchaseOrderLineId || "").trim();
   if (assignedLineId && assignedLineId === String(poLine.id || "").trim()) return auditLine.receivingSubstitution === true ? "substitution" : "sku";
@@ -1260,8 +1297,8 @@ function receivingLineMatch(auditLine: Record<string, unknown>, poLine: Record<s
   ].flatMap(receivingIdentifierKeys));
   const poVendorKeys = [poLine.vendorItemNumber, poLine.vendorSku, poLine.manufacturerSku, poLine.mfrPartNumber].flatMap(receivingIdentifierKeys);
   if (vendorKeys.size && poVendorKeys.some((key) => vendorKeys.has(key))) return "vendor_sku";
-  const upcKeys = new Set([auditLine.selectedSupplierUpc, auditLine.catalogBarcode, auditLine.barcode, auditLine.upc, sourceMatch.barcode, sourceMatch.upc].flatMap(receivingIdentifierKeys));
-  return [poLine.upc, poLine.barcode, poLine.catalogBarcode].flatMap(receivingIdentifierKeys).some((key) => upcKeys.has(key)) ? "upc" : "";
+  const upcKeys = new Set([auditLine.selectedSupplierUpc, auditLine.catalogBarcode, auditLine.barcode, auditLine.upc, sourceMatch.barcode, sourceMatch.upc].flatMap(receivingBarcodeKeys));
+  return [poLine.upc, poLine.barcode, poLine.catalogBarcode].flatMap(receivingBarcodeKeys).some((key) => upcKeys.has(key)) ? "upc" : "";
 }
 
 function receivingContributorAllocator(line: Record<string, unknown>, fallbackUser: string) {

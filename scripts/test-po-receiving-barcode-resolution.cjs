@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { barcodeIdentityKeys } = require('../lib/barcode-identifiers');
 
 const server = fs.readFileSync(path.resolve(__dirname, '..', 'server.js'), 'utf8');
 
@@ -26,6 +27,7 @@ const products = new Map([
 ]);
 const context = {
   Set,
+  barcodeIdentityKeys,
   resolveScannedCatalogBarcode: async (barcode) => ({
     product: { id: `wrong-${barcode}`, sku: barcode === '045242749416' ? 'BUS495-48-89-4670ESB' : 'BUS495-48-89-2801ESB' },
   }),
@@ -37,6 +39,7 @@ vm.createContext(context);
 vm.runInContext([
   functionSource('externalOperationalPoIdentifierKey'),
   functionSource('externalOperationalPoIdentifierKeys'),
+  functionSource('externalOperationalBarcodeKeys'),
   functionSource('warehouseAuditSupplierIdentity'),
   functionSource('purchaseOrderAuditExpectedLine'),
   functionSource('purchaseOrderAuditSupplierSelection'),

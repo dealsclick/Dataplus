@@ -23,6 +23,8 @@ const context = { Map, Set };
 vm.createContext(context);
 const helpers = [
   functionSource("receivingIdentifierKeys"),
+  functionSource("receivingBarcodeCheckDigit"),
+  functionSource("receivingBarcodeKeys"),
   functionSource("receivingLineMatch"),
   functionSource("receivingContributorAllocator"),
   functionSource("buildLinkedPurchaseOrderReceiptItems"),

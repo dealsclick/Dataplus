@@ -158,4 +158,107 @@ const canceledExpectedLine = reconcileWarehouseAuditPurchaseOrderCatalog({
 }]);
 assert.equal(canceledExpectedLine.purchaseOrderExpectedLines.length, 0, "Canceled PO lines must disappear from an active receipt audit.");
 
+const shortenedUpcScans = reconcileWarehouseAuditPurchaseOrderCatalog({
+  id: "audit-211",
+  reason: "purchase_order_receipt",
+  supplierName: "CEI",
+  purchaseOrderExpectedLines: [{
+    id: "po-line-upc",
+    lineIndex: 0,
+    sku: "BUS439632DIB",
+    title: "PO item",
+    upc: "00045242468850",
+    expectedQty: 22
+  }],
+  lines: [{
+    id: "scan-main",
+    sku: "BUS439632DIB",
+    receivingCatalogSku: "BUS439632DIB",
+    receivingPurchaseOrderLineId: "po-line-upc",
+    receivingPurchaseOrderLineIndex: 0,
+    barcode: "045242468850",
+    catalogBarcode: "00045242468850",
+    countedQty: 19,
+    firstScannedAt: "2026-11-20T10:00:00.000Z",
+    lastScannedAt: "2026-11-20T10:10:00.000Z",
+    receivingContributors: [{ user: "Luis", quantity: 19, firstScannedAt: "2026-11-20T10:00:00.000Z", lastScannedAt: "2026-11-20T10:10:00.000Z" }]
+  }],
+  unknownBarcodes: [{
+    id: "scan-short-11",
+    barcode: "04524246885",
+    count: 1,
+    scannedAt: "2026-11-20T10:11:00.000Z",
+    receivingContributors: [{ user: "Luis", quantity: 1, firstScannedAt: "2026-11-20T10:11:00.000Z", lastScannedAt: "2026-11-20T10:11:00.000Z" }]
+  }, {
+    id: "scan-short-10",
+    barcode: "4524246885",
+    count: 1,
+    scannedAt: "2026-11-20T10:12:00.000Z",
+    receivingContributors: [{ user: "Ana", quantity: 1, firstScannedAt: "2026-11-20T10:12:00.000Z", lastScannedAt: "2026-11-20T10:12:00.000Z" }]
+  }]
+}, [{
+  id: "po-line-upc",
+  sku: "BUS439632DIB",
+  productId: "catalog-bus439632dib",
+  title: "PO item",
+  upc: "00045242468850",
+  qty: 22,
+  receivedQty: 0,
+  resolutionStatus: "resolved"
+}]);
+assert.equal(shortenedUpcScans.unknownBarcodes.length, 0, "short UPC scans are absorbed into their exact PO line");
+assert.equal(shortenedUpcScans.lines.length, 1, "the same PO line is displayed once after reconciliation");
+assert.equal(shortenedUpcScans.lines[0].countedQty, 21, "all physical scans remain counted");
+assert.deepEqual(shortenedUpcScans.lines[0].mergedRawBarcodes.sort(), ["04524246885", "045242468850", "4524246885"].sort());
+assert.equal(shortenedUpcScans.lines[0].receivingContributors.reduce((sum, entry) => sum + Number(entry.quantity || 0), 0), 21, "scan attribution is preserved while rows merge");
+
+const consolidatedAuditSku = reconcileWarehouseAuditPurchaseOrderCatalog({
+  id: "audit-211-consolidated",
+  reason: "purchase_order_receipt",
+  purchaseOrderExpectedLines: [{
+    id: "po-line-unresolved",
+    lineIndex: 0,
+    sku: "",
+    vendorItemNumber: "48-22-2940",
+    manufacturerSku: "48-22-2940",
+    expectedQty: 10
+  }],
+  lines: [{
+    id: "audit-line-consolidated",
+    productId: "catalog-bus48222940",
+    sku: "BUS48222940",
+    receivingCatalogSku: "BUS48222940",
+    receivingOriginalSku: "DPS10267",
+    catalogIdentityResolvedFromAlias: true,
+    manufacturerSku: "48-22-2940",
+    catalogBarcode: "045242953264",
+    countedQty: 10
+  }],
+  unknownBarcodes: []
+}, [{
+  id: "po-line-unresolved",
+  lineIndex: 0,
+  sku: "",
+  sourceItemNumber: "48-22-2940",
+  manufacturerSku: "48-22-2940",
+  qty: 10,
+  receivedQty: 0,
+  resolutionStatus: "unresolved"
+}]);
+assert.equal(consolidatedAuditSku.purchaseOrderExpectedLines[0].sku, "BUS48222940", "a unique consolidated audit SKU resolves the matching unresolved PO line");
+assert.equal(consolidatedAuditSku.purchaseOrderExpectedLines[0].catalogIdentityResolvedFromAudit, true);
+assert.equal(consolidatedAuditSku.lines[0].receivingPurchaseOrderLineId, "po-line-unresolved");
+assert.equal(consolidatedAuditSku.lines[0].receivingOriginalSku, "DPS10267");
+assert.equal(consolidatedAuditSku.lines[0].countedQty, 10);
+
+const sharedUpcStillAmbiguous = reconcileWarehouseAuditPurchaseOrderCatalog({
+  id: "audit-shared-upc",
+  reason: "purchase_order_receipt",
+  purchaseOrderExpectedLines: [{ id: "shared-a", lineIndex: 0, sku: "SUPPLIER-A", upc: "045242468850", expectedQty: 1 }, { id: "shared-b", lineIndex: 1, sku: "SUPPLIER-B", upc: "00045242468850", expectedQty: 1 }],
+  lines: [],
+  unknownBarcodes: [{ id: "unassigned-shared", barcode: "4524246885", count: 1 }]
+}, [{ id: "shared-a", sku: "SUPPLIER-A", upc: "045242468850", qty: 1, resolutionStatus: "resolved" }, { id: "shared-b", sku: "SUPPLIER-B", upc: "00045242468850", qty: 1, resolutionStatus: "resolved" }]);
+assert.equal(sharedUpcStillAmbiguous.lines.length, 0, "a shared UPC is not assigned without unique PO-line evidence");
+assert.equal(sharedUpcStillAmbiguous.unknownBarcodes.length, 1, "ambiguous shared-UPC evidence remains visible for review");
+
 console.log("PO audit catalog identity synchronization tests passed");

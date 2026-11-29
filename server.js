@@ -9,6 +9,7 @@ const path = require("path");
 const crypto = require("crypto");
 const { spawn } = require("child_process");
 const { normalizeReceivingDocumentTemplate, extractMappedLines, buildReceivingReview } = require("./lib/receiving-document-ocr");
+const { barcodeIdentityKeys, barcodeLookupForms: normalizedBarcodeLookupForms } = require("./lib/barcode-identifiers");
 const readline = require("readline");
 const zlib = require("zlib");
 const nodemailer = require("nodemailer");
@@ -17091,7 +17092,7 @@ function findPurchaseOrderReceiptLine(po = {}, input = {}) {
   const purchaseOrderLineId = String(input.purchaseOrderLineId || "").trim();
   if (purchaseOrderLineId) {
     const matchedById = lines.find((line) => String(line.id || "") === purchaseOrderLineId);
-    if (matchedById && (input.substitution === true || !input.sku || String(matchedById.sku || "").toLowerCase() === String(input.sku || "").toLowerCase())) return matchedById;
+    if (matchedById && (input.substitution === true || purchaseOrderLineNeedsCatalogResolution(matchedById) || !input.sku || String(matchedById.sku || "").toLowerCase() === String(input.sku || "").toLowerCase())) return matchedById;
   }
   const routeId = String(input.routeId || "").trim();
   if (routeId) {
@@ -17101,10 +17102,73 @@ function findPurchaseOrderReceiptLine(po = {}, input = {}) {
   const lineIndex = Number(input.lineIndex);
   if (Number.isInteger(lineIndex) && lineIndex >= 0 && lineIndex < lines.length) {
     const indexed = lines[lineIndex];
-    if (input.substitution === true || !input.sku || String(indexed.sku || "").toLowerCase() === String(input.sku || "").toLowerCase()) return indexed;
+    if (input.substitution === true || purchaseOrderLineNeedsCatalogResolution(indexed) || !input.sku || String(indexed.sku || "").toLowerCase() === String(input.sku || "").toLowerCase()) return indexed;
   }
   const sku = String(input.sku || "").trim().toLowerCase();
   return sku ? lines.find((line) => String(line.sku || "").trim().toLowerCase() === sku) || null : null;
+}
+
+function purchaseOrderLineNeedsCatalogResolution(line = {}) {
+  return !String(line.sku || "").trim() || String(line.resolutionStatus || "").toLowerCase() === "unresolved";
+}
+
+async function resolvePurchaseOrderReceiptCatalogLines(po = {}, sourceAudit = null, receivedLines = [], actor = "Warehouse user") {
+  if (!sourceAudit || String(sourceAudit.reason || "") !== "purchase_order_receipt") return [];
+  const resolutions = [];
+  for (const input of Array.isArray(receivedLines) ? receivedLines : []) {
+    if (input.extraItem === true || input.substitution === true || !(Number(input.qtyReceived || 0) > 0)) continue;
+    const poLine = findPurchaseOrderReceiptLine(po, input);
+    if (!poLine || !purchaseOrderLineNeedsCatalogResolution(poLine)) continue;
+    const requestedSku = String(input.sku || "").trim();
+    if (!requestedSku) continue;
+    const sourceAuditLineId = String(input.sourceAuditLineId || "").trim();
+    const poLineId = String(poLine.id || "").trim();
+    const poLineIndex = Number((po.items || []).indexOf(poLine));
+    const sourceLine = (sourceAudit.lines || []).find((line) => (
+      (sourceAuditLineId && String(line.id || "") === sourceAuditLineId)
+      || (poLineId && String(line.receivingPurchaseOrderLineId || "") === poLineId)
+      || (Number.isInteger(poLineIndex) && poLineIndex >= 0 && Number(line.receivingPurchaseOrderLineIndex) === poLineIndex)
+    ));
+    if (!sourceLine || sourceLine.receivingSubstitution === true || String(sourceLine.receivingCatalogSku || sourceLine.sku || "").toLowerCase() !== requestedSku.toLowerCase()) continue;
+    const product = await postgres.readProductByKey(requestedSku).catch(() => null);
+    if (!product || String(product.sku || "").toLowerCase() !== requestedSku.toLowerCase()) continue;
+    const expectedLine = (sourceAudit.purchaseOrderExpectedLines || []).find((line) => (
+      (poLineId && String(line.id || line.lineId || "") === poLineId)
+      || (Number.isInteger(poLineIndex) && poLineIndex >= 0 && Number(line.lineIndex) === poLineIndex)
+    ));
+    if (!expectedLine || !purchaseOrderAuditExpectedLine({ purchaseOrderExpectedLines: [expectedLine] }, product, sourceLine.catalogBarcode || sourceLine.barcode || "")) continue;
+
+    const previousSku = String(poLine.sku || expectedLine.sku || sourceLine.receivingOriginalSku || "").trim();
+    const now = new Date().toISOString();
+    if (!poLine.importedTitle && poLine.title) poLine.importedTitle = poLine.title;
+    Object.assign(poLine, {
+      sku: product.sku,
+      productId: product.id || product.sku,
+      title: product.title || product.marketplaceTitle || poLine.title || product.sku,
+      resolutionStatus: "resolved",
+      catalogMatchedSku: product.sku,
+      resolvedSku: product.sku,
+      workingSku: product.sku,
+      catalogBarcode: String(product.barcode || product.upc || product.gtin || sourceLine.catalogBarcode || "").trim(),
+      upc: String(product.barcode || product.upc || product.gtin || poLine.upc || "").trim(),
+      manufacturerSku: String(poLine.manufacturerSku || poLine.mfrPartNumber || product.mfrPartNumber || product.manufacturerPartNumber || product.mpn || "").trim(),
+      resolvedAt: now,
+      resolvedBy: actor,
+      resolvedFromWarehouseAudit: {
+        auditId: String(sourceAudit.id || ""),
+        auditNumber: String(sourceAudit.auditNumber || ""),
+        sourceAuditLineId: String(sourceLine.id || ""),
+        previousSku,
+        targetSku: product.sku,
+        at: now,
+        by: actor
+      }
+    });
+    input.sku = product.sku;
+    input.orderedSku = product.sku;
+    resolutions.push({ lineId: poLineId, lineIndex: poLineIndex, previousSku, targetSku: product.sku, productId: product.id || product.sku, sourceAuditLineId: String(sourceLine.id || "") });
+  }
+  return resolutions;
 }
 
 function validatePurchaseOrderReceiptLines(po = {}, receivedLines = []) {
@@ -35327,6 +35391,10 @@ function externalOperationalPoIdentifierKeys(value = "") {
   return [...new Set([exact, withoutLeadingZeros].filter(Boolean))];
 }
 
+function externalOperationalBarcodeKeys(value = "") {
+  return barcodeIdentityKeys(value);
+}
+
 function shortWarehouseAuditReference(value = "", fallbackId = "") {
   const reference = String(value || "").trim();
   const match = reference.match(/^(?:(?:audit|a)[\s#_-]*)?(\d+)$/i);
@@ -35345,20 +35413,21 @@ function purchaseOrderAuditExpectedLine(audit = {}, product = {}, barcode = "") 
     : null;
   if (exactSkuLine) return exactSkuLine;
   const identifiers = new Set([
-    barcode,
     product.sku,
-    product.upc,
-    product.barcode,
-    product.gtin,
     product.vendorSku,
     product.sourceSku,
     product.mfrPartNumber,
     product.manufacturerPartNumber,
     product.mpn
   ].flatMap(externalOperationalPoIdentifierKeys));
-  if (!identifiers.size) return null;
-  return expectedLines.find((line) => [line.sku, line.upc, line.barcode, line.vendorItemNumber, line.manufacturerSku]
-    .some((value) => externalOperationalPoIdentifierKeys(value).some((identifier) => identifiers.has(identifier)))) || null;
+  const barcodeIdentifiers = new Set([barcode, product.upc, product.barcode, product.gtin].flatMap(externalOperationalBarcodeKeys));
+  if (!identifiers.size && !barcodeIdentifiers.size) return null;
+  return expectedLines.find((line) => (
+    [line.sku, line.vendorItemNumber, line.manufacturerSku]
+      .some((value) => externalOperationalPoIdentifierKeys(value).some((identifier) => identifiers.has(identifier)))
+    || [line.upc, line.barcode, line.catalogBarcode, line.gtin]
+      .some((value) => externalOperationalBarcodeKeys(value).some((identifier) => barcodeIdentifiers.has(identifier)))
+  )) || null;
 }
 
 function purchaseOrderAuditSupplierSelection(audit = {}, expectedLine = null, product = {}, sourceItem = {}, currentLine = {}, context = {}) {
@@ -35408,8 +35477,13 @@ async function resolveWarehouseAuditBarcode(audit = {}, barcode = "") {
   let lookup = await resolveScannedCatalogBarcode(barcode);
   if (!["purchase_order_receipt", "po_recount"].includes(String(audit.reason || ""))) return lookup;
   const scannedIdentifiers = new Set(externalOperationalPoIdentifierKeys(barcode));
-  const expectedLine = (audit.purchaseOrderExpectedLines || []).find((line) => [line.sku, line.upc, line.barcode, line.vendorItemNumber, line.manufacturerSku]
-    .some((value) => externalOperationalPoIdentifierKeys(value).some((identifier) => scannedIdentifiers.has(identifier))));
+  const scannedBarcodes = new Set(externalOperationalBarcodeKeys(barcode));
+  const expectedLine = (audit.purchaseOrderExpectedLines || []).find((line) => (
+    [line.sku, line.vendorItemNumber, line.manufacturerSku]
+      .some((value) => externalOperationalPoIdentifierKeys(value).some((identifier) => scannedIdentifiers.has(identifier)))
+    || [line.upc, line.barcode, line.catalogBarcode, line.gtin]
+      .some((value) => externalOperationalBarcodeKeys(value).some((identifier) => scannedBarcodes.has(identifier)))
+  ));
   if (!expectedLine) return lookup;
   if (!expectedLine.sku) return { ...lookup, product: null, purchaseOrderExpectedLine: expectedLine };
   if (String(lookup.product?.sku || "").toLowerCase() === String(expectedLine.sku).toLowerCase()) return { ...lookup, purchaseOrderExpectedLine: expectedLine };
@@ -52057,11 +52131,7 @@ function normalizeReceiptAttachment(file = {}, user = "Luis") {
 }
 
 function barcodeLookupForms(value) {
-  const barcode = String(value || "").replace(/[^0-9A-Za-z]/g, "").trim();
-  const forms = new Set([barcode]);
-  if (/^\d{11}$/.test(barcode)) forms.add(`0${barcode}`);
-  if (/^0\d{11}$/.test(barcode)) forms.add(barcode.slice(1));
-  return [...forms].filter(Boolean);
+  return normalizedBarcodeLookupForms(value);
 }
 
 function catalogProductIdentityKeys(product = {}) {
@@ -52431,8 +52501,8 @@ function purchaseOrderReceivingLineMatch(auditLine = {}, expectedLine = {}) {
   if (externalOperationalPoIdentifierKeys(expectedLine.sku).some((key) => skuKeys.has(key))) return true;
   const vendorKeys = new Set([auditLine.selectedVendorSku, auditLine.vendorSku].flatMap(externalOperationalPoIdentifierKeys));
   if (externalOperationalPoIdentifierKeys(expectedLine.vendorItemNumber).some((key) => vendorKeys.has(key))) return true;
-  const upcKeys = new Set([auditLine.selectedSupplierUpc, auditLine.barcode, auditLine.upc].flatMap(externalOperationalPoIdentifierKeys));
-  return externalOperationalPoIdentifierKeys(expectedLine.upc).some((key) => upcKeys.has(key));
+  const upcKeys = new Set([auditLine.selectedSupplierUpc, auditLine.catalogBarcode, auditLine.barcode, auditLine.upc].flatMap(externalOperationalBarcodeKeys));
+  return [expectedLine.upc, expectedLine.barcode, expectedLine.catalogBarcode].flatMap(externalOperationalBarcodeKeys).some((key) => upcKeys.has(key));
 }
 
 function purchaseOrderReceivingExtraItemsFromAudit(audit = {}) {
@@ -73102,6 +73172,7 @@ async function handleApi(req, res) {
     const workflowSettings = await readOrderWorkflowSettings();
     const vendor = findVendorById(db, po.vendorId) || findVendorByName(db, po.supplier);
     const receivedLines = Array.isArray(body.items) ? body.items : [];
+    const catalogResolutions = await resolvePurchaseOrderReceiptCatalogLines(po, sourceAudit, receivedLines, receivingUser);
     for (const input of receivedLines.filter((line) => line.substitution === true)) {
       const sourceLine = (sourceAudit?.lines || []).find((line) => String(line.id || line.productId || line.sku || "") === String(input.sourceAuditLineId || ""));
       const assignedId = String(sourceLine?.receivingPurchaseOrderLineId || "");
@@ -73186,6 +73257,7 @@ async function handleApi(req, res) {
       warehouseId: warehouse?.id || po.warehouseId || "",
       warehouseName: warehouse?.name || po.warehouseName || "",
       attachments,
+      catalogResolutions,
       packingSlipMissing: mode === "final" && !attachments.some((attachment) => String(attachment.documentType || "") === "packing_slip"),
       items: []
     };
@@ -73402,6 +73474,17 @@ async function handleApi(req, res) {
 
     po.receipts = Array.isArray(po.receipts) ? po.receipts : [];
     po.receipts.unshift(receipt);
+    if (catalogResolutions.length) {
+      addPoTimeline(po, {
+        type: "warehouse_audit_catalog_resolution",
+        title: "PO SKU resolved from receiving audit",
+        message: `${catalogResolutions.length} unresolved PO line${catalogResolutions.length === 1 ? " was" : "s were"} linked to the canonical catalog SKU before inventory posted.`,
+        user: receivingUser,
+        sourceAuditId,
+        sourceAuditNumber: String(sourceAudit?.auditNumber || ""),
+        resolutions: catalogResolutions
+      });
+    }
     receipt.receivedByUsers = [...new Set(receipt.items.flatMap((item) => (Array.isArray(item.receivingContributors) ? item.receivingContributors : []).map((entry) => String(entry.user || "").trim())).filter(Boolean))];
     if (!receipt.receivedByUsers.length) receipt.receivedByUsers = [receivingUser];
     receipt.receivedBy = receipt.receivedByUsers.join(", ");
