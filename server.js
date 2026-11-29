@@ -188,6 +188,7 @@ const { buildReturnLabelPrintPacket } = require("./lib/return-label-print");
 const { findReturnReceipts } = require("./lib/return-receiving-lookup");
 const { canonicalTrackingValue, trackingLookupCandidates } = require("./lib/tracking-barcode");
 const { normalizeSourceOrderCompletion, sourceOrderFullyShipped } = require("./lib/source-order-completion");
+const { repairTikTokAwaitingShipment } = require("./lib/tiktok-order-state");
 const { activePurchaseRequirements, candidatePurchaseRequirements } = require("./lib/purchasing-work");
 const { importShopifyReturns } = require("./lib/shopify-return-import");
 const { importTemuReturns, temuReturnRecord, temuReturnResponse } = require("./lib/temu-return-import");
@@ -25468,6 +25469,14 @@ function getTikTokMarketplace() {
       merged.items = require('./lib/walmart-client').mergeOrderLines(incoming.items, existing?.items);
       preserveSavedCatalogIdentityOnRefresh(merged);
       merged.sku = merged.items[0]?.sku || incoming.sku;
+      const shipmentStateCorrected = repairTikTokAwaitingShipment(merged, incoming, existing);
+      if (shipmentStateCorrected) addOrderWorkflowEvent(merged, {
+        step: 'tiktok_shipment_state_corrected',
+        status: 'warning',
+        title: 'TikTok shipment state corrected',
+        message: 'TikTok still reports this order awaiting shipment. DataPlus reopened fulfillment because the package ID had no tracking, ship time, or carrier-collection evidence.',
+        user: 'TikTok Shop order import'
+      });
       if (!existing && postgres.isPostgresEnabled()) {
         const internalOrderNumber = await postgres.nextOrderNumberAtomic();
         merged.internalOrderNumber = internalOrderNumber;

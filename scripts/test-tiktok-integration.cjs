@@ -15,6 +15,8 @@ const {
   tiktokAuthorizationEnvironmentForAppKey
 } = require('../lib/tiktok-oauth');
 const { componentRows, mapTikTokOrder, mapTikTokReturn } = require('../lib/tiktok-mappers');
+const { repairTikTokAwaitingShipment, shouldRepairTikTokAwaitingShipment } = require('../lib/tiktok-order-state');
+const { mergeImportedShipments } = require('../lib/imported-shipment-merge');
 const { productCategoryContext, recommendedCategory } = require('../lib/tiktok-marketplace');
 const { EVENT_TOPICS, reconcileOperation, verifyTikTokShopWebhook, webhookEntity, webhookIdentity, webhookTopic } = require('../lib/tiktok-webhooks');
 const {
@@ -390,6 +392,44 @@ async function main() {
   assert.equal(order.items[0].qty, 2);
   assert.equal(order.items[0].price, 5);
   assert.equal(order.items[0].bundleComponents[0].quantity, 4);
+
+  const awaitingShipment = mapTikTokOrder({
+    ...rawOrder,
+    line_items: [{ ...rawOrder.line_items[0], quantity: 1, package_id: 'package-pending', display_status: 'AWAITING_SHIPMENT', tracking_number: '' }]
+  });
+  assert.equal(awaitingShipment.status, 'processing');
+  assert.equal(awaitingShipment.fulfillmentStatus, 'processing');
+  assert.equal(awaitingShipment.items[0].fulfilledQty, 0);
+  assert.equal(awaitingShipment.items[0].remainingQty, 1);
+  assert.equal(awaitingShipment.shipments[0].status, 'label_pending');
+  assert.equal(awaitingShipment.shipments[0].trackingStatus, 'pre_transit');
+  assert.equal(awaitingShipment.shipments[0].lines[0].qtyFulfilled, 0);
+
+  const falseExistingShipment = {
+    ...awaitingShipment,
+    status: 'shipped', fulfillmentStatus: 'shipped', operationalStatus: 'completed', workflowStatus: 'completed',
+    shipments: awaitingShipment.shipments.map(shipment => ({ ...shipment, status: 'shipped', trackingStatus: 'in_transit', purchaseOrigin: 'external', source: 'TikTok Shop', provider: 'TikTok Shop' }))
+  };
+  assert.equal(shouldRepairTikTokAwaitingShipment(awaitingShipment, falseExistingShipment), true);
+  const repairedShipmentState = { ...falseExistingShipment, shipments: awaitingShipment.shipments };
+  assert.equal(repairTikTokAwaitingShipment(repairedShipmentState, awaitingShipment, falseExistingShipment, '2026-11-28T00:00:00.000Z'), true);
+  assert.equal(repairedShipmentState.status, 'processing');
+  assert.equal(repairedShipmentState.operationalStatus, 'pending');
+  assert.equal(repairedShipmentState.fulfillmentStatus, 'processing');
+  const correctedShipments = mergeImportedShipments(falseExistingShipment.shipments, awaitingShipment.shipments);
+  assert.equal(correctedShipments.length, 1);
+  assert.equal(correctedShipments[0].status, 'label_pending');
+  assert.equal(correctedShipments[0].lines[0].qtyFulfilled, 0);
+
+  const inTransitOrder = mapTikTokOrder({
+    ...rawOrder,
+    status: 'IN_TRANSIT',
+    collection_time: 1700000200,
+    line_items: [{ ...rawOrder.line_items[0], quantity: 1, package_id: 'package-shipped', display_status: 'IN_TRANSIT', tracking_number: 'TRACK-2' }]
+  });
+  assert.equal(inTransitOrder.status, 'shipped');
+  assert.equal(inTransitOrder.shipments[0].status, 'shipped');
+  assert.equal(inTransitOrder.shipments[0].lines[0].qtyFulfilled, 1);
 
   const combinedOrder = mapTikTokOrder({
     ...rawOrder,
