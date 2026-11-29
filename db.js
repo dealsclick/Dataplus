@@ -10843,19 +10843,23 @@ async function upsertInventoryLevelsFromProducts(items = [], options = {}) {
   const client = getPool();
   if (!client) return { enabled: false, levels: 0 };
   await initRelationalSchema();
-  const productIds = [];
-  const levels = [];
+  const productIds = new Set();
+  const levelsByKey = new Map();
   for (const item of Array.isArray(items) ? items : []) {
     const productId = nullableString(item.id) || nullableString(item.sku);
-    if (productId) productIds.push(productId);
-    levels.push(...inventoryLevelRecordsFromState(item));
+    if (productId) productIds.add(productId);
+    for (const level of inventoryLevelRecordsFromState(item)) {
+      levelsByKey.set(`${level.product_id}\u0000${level.location_key}`, level);
+    }
   }
+  const productIdList = [...productIds];
+  const levels = [...levelsByKey.values()];
   const batchSize = Math.max(100, Math.min(2000, Number(options.batchSize || 1000)));
   await client.query("begin");
   try {
-    if (options.replace !== false && productIds.length) {
-      for (let i = 0; i < productIds.length; i += batchSize) {
-        await client.query("delete from inventory_levels where product_id = any($1::text[])", [productIds.slice(i, i + batchSize)]);
+    if (options.replace !== false && productIdList.length) {
+      for (let i = 0; i < productIdList.length; i += batchSize) {
+        await client.query("delete from inventory_levels where product_id = any($1::text[])", [productIdList.slice(i, i + batchSize)]);
       }
     }
     for (let i = 0; i < levels.length; i += batchSize) {
@@ -15986,26 +15990,36 @@ async function upsertProductsFromState(items = [], options = {}) {
   if (!pool) return { enabled: false, products: 0, inserted: 0, vendors: 0, identifiers: 0, offers: 0 };
   await initRelationalSchema();
   const client = await pool.connect();
-  const products = [];
+  const productsById = new Map();
   const vendorMap = new Map();
-  const identifiers = [];
-  const offers = [];
-  const aliases = [];
-  const shadowSkus = [];
+  const identifiersByKey = new Map();
+  const offersByKey = new Map();
+  const aliasesById = new Map();
+  const shadowSkusById = new Map();
   const insertedIds = new Set();
   for (const item of Array.isArray(items) ? items : []) {
     const product = productRecordFromState(item);
     if (!product) continue;
-    products.push(product);
+    productsById.set(product.product_id, product);
     const vendor = vendorRecordFromState(item);
     if (vendor && options.includeVendors !== false) vendorMap.set(vendor.vendor_id, vendor);
-    identifiers.push(...identifierRecordsFromState(item));
-    aliases.push(...aliasRecordsFromState(item));
-    shadowSkus.push(...shadowSkuRecordsFromState(item));
+    for (const identifier of identifierRecordsFromState(item)) {
+      identifiersByKey.set(`${identifier.product_id}\u0000${identifier.identifier_type}\u0000${identifier.identifier_value}\u0000${identifier.source}`, identifier);
+    }
+    for (const alias of aliasRecordsFromState(item)) aliasesById.set(alias.alias_id, alias);
+    for (const shadowSku of shadowSkuRecordsFromState(item)) shadowSkusById.set(shadowSku.shadow_id, shadowSku);
     const offer = offerRecordFromState(item);
-    if (offer && options.includeOffers !== false) offers.push(offer);
+    if (offer && options.includeOffers !== false) {
+      const offerKey = offer.source_key || `${offer.product_id}\u0000${offer.vendor_id}\u0000${offer.vendor_sku}`;
+      offersByKey.set(offerKey, offer);
+    }
   }
 
+  const products = [...productsById.values()];
+  const identifiers = [...identifiersByKey.values()];
+  const offers = [...offersByKey.values()];
+  const aliases = [...aliasesById.values()];
+  const shadowSkus = [...shadowSkusById.values()];
   const batchSize = Math.max(100, Math.min(2000, Number(options.batchSize || 1000)));
   await client.query("begin");
   try {

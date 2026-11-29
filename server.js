@@ -67194,26 +67194,37 @@ async function handleApi(req, res) {
       if (unresolved.length) return sendJson(res, 400, { error: `Choose a supplier for ${unresolved.slice(0, 8).join(", ")}${unresolved.length > 8 ? ` and ${unresolved.length - 8} more` : ""} before creating supplier returns.` });
     }
     const products = [];
+    const productsByCanonicalKey = new Map();
+    const countedCanonicalKeys = new Set();
     const productByAuditLineKey = new Map();
     const dispositionLines = [];
     for (const line of audit.lines || []) {
       if (String(line.reviewStatus || "").toLowerCase() === "excluded") continue;
-      const product = await postgres.readProductByKey(line.productId || line.sku);
-      if (!product) continue;
+      const loadedProduct = await postgres.readProductByKey(line.productId || line.sku);
+      if (!loadedProduct) continue;
+      const canonicalProductKey = String(loadedProduct.id || loadedProduct.sku || line.productId || line.sku || "").trim().toLowerCase();
+      const product = productsByCanonicalKey.get(canonicalProductKey) || loadedProduct;
+      const productAlreadyCounted = countedCanonicalKeys.has(canonicalProductKey);
+      if (!productsByCanonicalKey.has(canonicalProductKey)) {
+        productsByCanonicalKey.set(canonicalProductKey, product);
+        products.push(product);
+      }
       const stockRow = auditWarehouseStockRow(product, audit, line.locationBin) || (auditWarehouse ? ensureInventoryWarehouseStock(product, auditWarehouse) : null);
       const qtyBefore = stockRow ? Number(stockRow.qty || 0) : Number(product.qty || 0);
       const reservedBefore = stockRow ? Number(stockRow.reserved || 0) : Number(product.reserved || 0);
       const countedQty = Math.max(0, Number(line.countedQty || 0));
+      const qtyAfter = receivingAudit || productAlreadyCounted ? qtyBefore + countedQty : countedQty;
       const lineSupplier = returnSelections.get(auditLineKey(line)) || null;
       if (!["stock_here", "fulfill_orders"].includes(dispositionType) && reservedBefore > 0) {
         return sendJson(res, 409, { error: `${line.sku || "A counted SKU"} has ${reservedBefore} reserved unit${reservedBefore === 1 ? "" : "s"}. Release or reassign those allocations before transferring or returning this audit.` });
       }
       if (stockRow) {
-        stockRow.qty = receivingAudit ? qtyBefore + countedQty : countedQty;
+        stockRow.qty = qtyAfter;
         stockRow.locationBin = String(line.locationBin || stockRow.locationBin || "");
         stockRow.updatedAt = new Date().toISOString();
         syncInventoryTotalsFromWarehouses(product);
-      } else product.qty = receivingAudit ? qtyBefore + countedQty : countedQty;
+      } else product.qty = qtyAfter;
+      countedCanonicalKeys.add(canonicalProductKey);
       product.lastInventoryAuditAt = new Date().toISOString();
       product.lastInventoryAuditId = audit.id;
       addInventoryLedger(db, product, {
@@ -67230,9 +67241,9 @@ async function handleApi(req, res) {
         warehouseId: auditWarehouse?.id || audit.warehouseId || "",
         warehouseName: auditWarehouse?.name || audit.warehouseName || "",
         locationBin: line.locationBin || stockRow?.locationBin || "",
-        quantityChange: countedQty - qtyBefore,
+        quantityChange: qtyAfter - qtyBefore,
         qtyBefore,
-        qtyAfter: countedQty,
+        qtyAfter,
         reservedBefore,
         reservedAfter: stockRow ? Number(stockRow.reserved || 0) : Number(product.reserved || 0),
         reason: receivingAudit ? `Inbound receipt ${audit.auditNumber}${audit.externalPurchaseOrderNumber ? ` / external PO ${audit.externalPurchaseOrderNumber}` : ""}` : `Approved warehouse audit ${audit.auditNumber}`,
@@ -67259,7 +67270,6 @@ async function handleApi(req, res) {
       if (dispositionType !== "return_to_supplier" || countedQty > 0) {
         dispositionLines.push({ sku: product.sku || line.sku, productId: product.id || line.productId || "", title: product.title || line.title || "", quantity: countedQty, qtyReceived: countedQty, qtyBefore, qtyAfter: Number(stockRow?.qty ?? product.qty ?? 0), locationBin: line.locationBin || stockRow?.locationBin || "", supplierId: lineSupplier?.vendorId || audit.supplierId || "", supplierName: lineSupplier?.supplierName || audit.supplierName || "", supplierCode: lineSupplier?.supplierCode || "", vendorSku: lineSupplier?.vendorSku || "", unitCost: Number(lineSupplier?.cost || 0), supplierMatchType: lineSupplier?.matchType || "", inventoryPurpose: normalizeInventoryPurpose(audit.inventoryPurpose, "stock"), liveChannel: normalizeLiveInventoryChannel(audit.liveChannel), sourceAuditId: audit.id, sourceAuditNumber: audit.auditNumber, sourcePurchaseOrderId: String(audit.linkedPurchaseOrderId || ""), sourcePurchaseOrderNumber: String(audit.linkedPurchaseOrderNumber || ""), recentOpenPurchaseOrders: Array.isArray(line.recentOpenPurchaseOrders) ? line.recentOpenPurchaseOrders : [] });
       }
-      products.push(product);
     }
     let marketplaceShadowSummary = null;
     if (String(audit.reason || "") === "ebay_one_time_listing" && products.length) {

@@ -562,13 +562,8 @@ type ReceivingPurchaseOrder = {
 
 function InboundReceivingLauncher({ mobile = false, operatorName = "Warehouse" }: { mobile?: boolean; operatorName?: string } = {}) {
   const [open, setOpen] = useState(false)
-  const [mode, setMode] = useState<"purchase_order" | "manual">("purchase_order")
   const [warehouses, setWarehouses] = useState<Array<{ id?: string; name?: string }>>([])
-  const [vendors, setVendors] = useState<Vendor[]>([])
   const [warehouseId, setWarehouseId] = useState("")
-  const [vendorId, setVendorId] = useState("")
-  const [vendorOpen, setVendorOpen] = useState(false)
-  const [externalPoNumber, setExternalPoNumber] = useState("")
   const [query, setQuery] = useState("")
   const [purchaseOrders, setPurchaseOrders] = useState<ReceivingPurchaseOrder[]>([])
   const [selectedPo, setSelectedPo] = useState<ReceivingPurchaseOrder | null>(null)
@@ -596,24 +591,18 @@ function InboundReceivingLauncher({ mobile = false, operatorName = "Warehouse" }
 
   const loadReferenceData = async () => {
     try {
-      const state = await loadAppReferences(["warehouses", "vendors"])
+      const state = await loadAppReferences(["warehouses"])
       const physical = ((state.warehouses || []) as Array<{ id?: string; isPhysical?: boolean; inventorySourceType?: string; allowReceiving?: boolean; isDefaultReceiving?: boolean }>).filter((item) => item.isPhysical !== false && item.inventorySourceType !== "supplier_feed" && item.allowReceiving !== false)
       setWarehouses(physical as typeof warehouses)
       setWarehouseId((current) => current || String(physical.find((item) => item.isDefaultReceiving)?.id || physical[0]?.id || ""))
-      setVendors(((state.vendors || []) as Vendor[]).filter((vendor) => {
-        const status = String(vendor.status || "active").trim().toLowerCase()
-        return !["retired", "deleted"].includes(status) && !vendor.retirement?.retiredAt
-      }).sort((left, right) => String(left.name || "").localeCompare(String(right.name || ""), undefined, { sensitivity: "base" })))
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Unable to load receiving options.")
     }
   }
 
-  const show = (nextMode: "purchase_order" | "manual") => {
-    setMode(nextMode)
+  const show = () => {
     setSelectedPo(null)
     setPurchaseOrders([])
-    setVendorOpen(false)
     setOpen(true)
     void loadReferenceData()
   }
@@ -633,24 +622,20 @@ function InboundReceivingLauncher({ mobile = false, operatorName = "Warehouse" }
   }
 
   const startReceiving = async () => {
-    const vendor = vendors.find((row) => row.id === vendorId)
-    if (!warehouseId || (mode === "purchase_order" ? !selectedPo : !vendor)) return
+    if (!warehouseId || !selectedPo) return
     setLoading(true)
     try {
       const result = await api<{ audit?: Record<string, unknown>; message?: string }>("/api/warehouse-audits", {
         method: "POST",
         body: JSON.stringify({
           warehouseId,
-          reason: mode === "purchase_order" ? "purchase_order_receipt" : "external_po_receipt",
+          reason: "purchase_order_receipt",
           purchaseOrderId: selectedPo?.id || "",
-          supplierId: mode === "manual" ? vendor?.id || "" : "",
-          supplierName: mode === "manual" ? vendor?.name || "" : "",
-          externalPurchaseOrderNumber: mode === "manual" ? externalPoNumber.trim() : "",
           user: operatorName,
         }),
       })
       if (!result.audit?.id) throw new Error("The inbound receiving workspace could not be created.")
-      toast.success(result.message || (mode === "purchase_order" ? "PO receiving started." : "Inbound receiving started."))
+      toast.success(result.message || "PO receiving started.")
       window.location.assign(warehouseAuditUrl(result.audit.auditNumber, result.audit.id, mobile))
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Unable to start inbound receiving.")
@@ -661,18 +646,18 @@ function InboundReceivingLauncher({ mobile = false, operatorName = "Warehouse" }
 
   return <>
     <Card>
-      <CardHeader>
-        <CardTitle className="text-base">Receive inbound shipment</CardTitle>
-        <CardDescription>Scan every item into one receiving record, photograph or upload the packing slip, and compare the document to the physical delivery before inventory is posted.</CardDescription>
+      <CardHeader className="flex-row flex-wrap items-start justify-between gap-3">
+        <div>
+          <CardTitle className="text-base">Purchase order receipts</CardTitle>
+          <CardDescription>Find the DataPlus PO first, then scan only the physical items in that delivery. Unreceived balances remain on the PO for purchasing review.</CardDescription>
+        </div>
+        <Badge variant="outline">PO required</Badge>
       </CardHeader>
-      <CardContent className="grid gap-3 sm:grid-cols-2">
-        <button type="button" className="flex min-h-28 items-start gap-3 rounded-md border p-4 text-left transition-colors hover:bg-muted/50" onClick={() => show("purchase_order")}>
+      <CardContent>
+        <button type="button" className="flex w-full items-start gap-3 rounded-md border p-4 text-left transition-colors hover:bg-muted/50" onClick={show}>
           <FileText className="mt-0.5 size-5 shrink-0 text-primary" />
-          <span><span className="block font-medium">Receive existing PO</span><span className="mt-1 block text-sm text-muted-foreground">Find an open PO by DataPlus number, CTech ID, supplier, or supplier reference.</span></span>
-        </button>
-        <button type="button" className="flex min-h-28 items-start gap-3 rounded-md border p-4 text-left transition-colors hover:bg-muted/50" onClick={() => show("manual")}>
-          <ScanBarcode className="mt-0.5 size-5 shrink-0 text-primary" />
-          <span><span className="block font-medium">Receive external or manual shipment</span><span className="mt-1 block text-sm text-muted-foreground">Receive inventory ordered outside DataPlus. Add an external PO or reference when one is available.</span></span>
+          <span className="min-w-0"><span className="block font-medium">Find purchase order</span><span className="mt-1 block text-sm text-muted-foreground">Search by PO number, CTech ID, supplier, or supplier reference and start or resume its receiving audit.</span></span>
+          <ArrowRight className="ml-auto mt-0.5 size-4 shrink-0 text-muted-foreground" />
         </button>
       </CardContent>
     </Card>
@@ -698,27 +683,50 @@ function InboundReceivingLauncher({ mobile = false, operatorName = "Warehouse" }
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent className="max-h-[100dvh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>{mode === "purchase_order" ? "Receive existing purchase order" : "Receive external inbound shipment"}</DialogTitle>
-          <DialogDescription>{mode === "purchase_order" ? "Choose the DataPlus PO and receiving warehouse. Its open lines become the expected quantities for the scan." : "Choose the supplier and receiving warehouse, then scan the entire shipment. An external PO or reference is optional."}</DialogDescription>
+          <DialogTitle>Receive purchase order</DialogTitle>
+          <DialogDescription>Choose the DataPlus PO and receiving warehouse. Its open lines become the expected quantities for the scan.</DialogDescription>
         </DialogHeader>
         <div className="grid gap-4">
-          <Tabs value={mode} onValueChange={(value) => { setMode(value as typeof mode); setSelectedPo(null) }}>
-            <TabsList className="grid w-full grid-cols-2"><TabsTrigger value="purchase_order">Existing PO</TabsTrigger><TabsTrigger value="manual">Manual / external</TabsTrigger></TabsList>
-          </Tabs>
-          {mode === "purchase_order" ? <div className="grid gap-3">
+          <div className="grid gap-3">
             <Field label="Find open PO, CTech ID, or supplier"><div className="flex gap-2"><Input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void searchPurchaseOrders() } }} placeholder="PO, CTech ID, supplier, or supplier reference" /><Button type="button" variant="outline" disabled={searching || !query.trim()} onClick={() => void searchPurchaseOrders()}>{searching ? <Loader2 className="size-4 animate-spin" /> : <Search className="size-4" />} Search</Button></div></Field>
             {purchaseOrders.length > 0 && <div className="max-h-72 overflow-y-auto rounded-md border divide-y">{purchaseOrders.map((po) => <button type="button" key={po.id} className={cn("flex w-full items-start justify-between gap-3 p-3 text-left hover:bg-muted/50", selectedPo?.id === po.id && "bg-primary/10 ring-1 ring-inset ring-primary")} onClick={() => { setSelectedPo(po); const warehouse = warehouses.find((row) => String(row.name || "").toLowerCase() === String(po.warehouseName || "").toLowerCase()); if (warehouse?.id) setWarehouseId(String(warehouse.id)) }}><span className="min-w-0"><span className="block font-medium">{po.poNumber || po.id}</span><span className="block truncate text-sm text-muted-foreground">{po.supplier || "Supplier not recorded"} · {po.warehouseName || "Warehouse not assigned"}</span><span className="mt-1 flex flex-wrap gap-1">{po.ctechId && <Badge variant="secondary">CTech {po.ctechId}</Badge>}{po.supplierOrderNumber && <Badge variant="outline">Supplier ref {po.supplierOrderNumber}</Badge>}{po.matchLabel && po.matchLabel !== "Purchase order" && <Badge variant="outline">Matched by {po.matchLabel}</Badge>}</span></span><Badge variant="outline" className="shrink-0">{String(po.status || "open").replace(/_/g, " ")}</Badge></button>)}</div>}
-          </div> : <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="Supplier"><Popover open={vendorOpen} onOpenChange={setVendorOpen}><PopoverTrigger asChild><Button type="button" variant="outline" role="combobox" aria-expanded={vendorOpen} className="w-full justify-between font-normal"><span className="truncate">{(() => { const vendor = vendors.find((row) => row.id === vendorId); return vendor ? `${vendor.name}${vendor.code ? ` (${vendor.code})` : ""}` : "Search supplier" })()}</span><ChevronDown className="size-4 shrink-0 opacity-60" /></Button></PopoverTrigger><PopoverContent align="start" className="w-[var(--radix-popover-trigger-width)] p-0"><Command><CommandInput placeholder="Search supplier..." /><CommandList className="max-h-72"><CommandEmpty>No supplier found.</CommandEmpty><CommandGroup>{vendors.map((vendor) => { const status = String(vendor.status || "active").trim().toLowerCase(); return <CommandItem key={vendor.id} value={`${vendor.name || ""} ${vendor.code || ""}`} onSelect={() => { setVendorId(vendor.id); setVendorOpen(false) }}><CheckCircle2 className={cn("size-4 shrink-0", vendor.id === vendorId ? "opacity-100" : "opacity-0")} /><span className="min-w-0 flex-1 truncate">{vendor.name}{vendor.code ? ` (${vendor.code})` : ""}</span>{status !== "active" && <Badge variant="outline" className="shrink-0 capitalize">{status}</Badge>}</CommandItem> })}</CommandGroup></CommandList></Command></PopoverContent></Popover></Field>
-            <Field label="External PO or reference (optional)"><Input value={externalPoNumber} onChange={(event) => setExternalPoNumber(event.target.value)} placeholder="PO, invoice, shipment, or other reference" /></Field>
-          </div>}
+          </div>
           <Field label="Receiving warehouse"><Select value={warehouseId} onValueChange={setWarehouseId}><SelectTrigger><SelectValue placeholder="Select physical warehouse" /></SelectTrigger><SelectContent>{warehouses.map((warehouse) => <SelectItem key={String(warehouse.id)} value={String(warehouse.id)}>{String(warehouse.name || "Warehouse")}</SelectItem>)}</SelectContent></Select></Field>
           <Alert><Camera className="size-4" /><AlertTitle>Packing slip optional</AlertTitle><AlertDescription>Add a packing-slip photo or file when it is available. DataPlus can compare it with the scanned items, but a missing document will not block the receipt.</AlertDescription></Alert>
         </div>
-        <DialogFooter><Button variant="outline" disabled={loading} onClick={() => setOpen(false)}>Cancel</Button><Button disabled={loading || !warehouseId || (mode === "purchase_order" ? !selectedPo : !vendorId)} onClick={() => void startReceiving()}>{loading ? <Loader2 className="size-4 animate-spin" /> : <ArrowRight className="size-4" />} Start receiving</Button></DialogFooter>
+        <DialogFooter><Button variant="outline" disabled={loading} onClick={() => setOpen(false)}>Cancel</Button><Button disabled={loading || !warehouseId || !selectedPo} onClick={() => void startReceiving()}>{loading ? <Loader2 className="size-4 animate-spin" /> : <ArrowRight className="size-4" />} Start receiving</Button></DialogFooter>
       </DialogContent>
     </Dialog>
   </>
+}
+
+function ReceivingScopeGuide() {
+  return <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(280px,0.72fr)]">
+    <Card>
+      <CardHeader className="flex-row flex-wrap items-start justify-between gap-3">
+        <div>
+          <CardTitle className="text-base">Inventory transfers</CardTitle>
+          <CardDescription>Move owned physical stock from one DataPlus warehouse to another. Supplier-feed availability cannot be transferred.</CardDescription>
+        </div>
+        <Badge variant="secondary">Posts immediately</Badge>
+      </CardHeader>
+      <CardContent className="grid gap-3">
+        <p className="text-sm text-muted-foreground">Transfers currently deduct the source and add the destination in one audited inventory movement. Use the Inventory workspace to choose the SKU, locations, and quantity.</p>
+        <Button variant="outline" className="w-fit" asChild><a href="/inventory"><Warehouse className="size-4" /> Open inventory transfers</a></Button>
+      </CardContent>
+    </Card>
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">Not a PO or transfer?</CardTitle>
+        <CardDescription>Use the workflow that owns the inventory change.</CardDescription>
+      </CardHeader>
+      <CardContent className="grid gap-2 text-sm">
+        <a className="flex items-center justify-between gap-3 rounded-md border p-3 hover:bg-muted/50" href="/purchase-orders"><span><span className="block font-medium">Purchased inventory</span><span className="block text-xs text-muted-foreground">Create or import the PO before receiving.</span></span><ArrowRight className="size-4 shrink-0" /></a>
+        <a className="flex items-center justify-between gap-3 rounded-md border p-3 hover:bg-muted/50" href="/warehouse/mobile/returns"><span><span className="block font-medium">Customer return</span><span className="block text-xs text-muted-foreground">Inspect and restock from the order.</span></span><ArrowRight className="size-4 shrink-0" /></a>
+        <a className="flex items-center justify-between gap-3 rounded-md border p-3 hover:bg-muted/50" href="/warehouse/audits"><span><span className="block font-medium">Count or correction</span><span className="block text-xs text-muted-foreground">Use a warehouse audit for stock verification.</span></span><ArrowRight className="size-4 shrink-0" /></a>
+      </CardContent>
+    </Card>
+  </div>
 }
 
 function WarehouseWorkspace({ warehouses = [] }: { warehouses?: Array<Record<string, unknown>> }) {
@@ -731,7 +739,7 @@ function WarehouseWorkspace({ warehouses = [] }: { warehouses?: Array<Record<str
     setTab(next)
     window.history.replaceState({}, "", next === "outbound" ? "/warehouse/outbound" : next === "audits" ? "/warehouse/audits" : next === "bins" ? "/warehouse/bins" : next === "receiving" ? "/warehouse/receiving" : "/warehouse/warehouses")
   }
-  return <div className="grid min-w-0 gap-5"><PageHeader eyebrow="Warehouse operations" title="Warehouse" description="See every location, receive inventory, verify outbound packages, manage counts, and keep an auditable record of physical-stock changes." /><Tabs className="min-w-0" value={tab} onValueChange={selectTab}><div className="overflow-x-auto rounded-md border bg-card p-1"><TabsList className="h-auto min-w-max justify-start bg-transparent p-0"><TabsTrigger value="warehouses">Warehouses</TabsTrigger><TabsTrigger value="receiving">Receiving</TabsTrigger><TabsTrigger value="outbound">Outbound</TabsTrigger><TabsTrigger value="audits">Warehouse audits</TabsTrigger><TabsTrigger value="bins">Bins</TabsTrigger></TabsList></div><TabsContent value="warehouses" className="mt-4 min-w-0"><WarehouseRegister /></TabsContent><TabsContent value="receiving" className="mt-4 grid min-w-0 gap-4"><div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3"><Detail label="Inbound shipment" value="Scan the full delivery and verify its packing slip" /><Detail label="PO receipts" value="Receive against an existing DataPlus PO" /><Detail label="Return receipts" value="Inspect and restock from the order" /></div><InboundReceivingLauncher /><ManualReceivingPanel /></TabsContent><TabsContent value="outbound" className="mt-4 min-w-0"><OutboundAuditWorkspace warehouses={warehouses} /></TabsContent><TabsContent value="audits" className="mt-4 grid min-w-0 gap-4"><WarehouseAuditHistory /><WarehouseAuditPanel createOnly /></TabsContent><TabsContent value="bins" className="mt-4 min-w-0"><WarehouseBinManager /></TabsContent></Tabs></div>
+  return <div className="grid min-w-0 gap-5"><PageHeader eyebrow="Warehouse operations" title="Warehouse" description="See every location, receive inventory, verify outbound packages, manage counts, and keep an auditable record of physical-stock changes." /><Tabs className="min-w-0" value={tab} onValueChange={selectTab}><div className="overflow-x-auto rounded-md border bg-card p-1"><TabsList className="h-auto min-w-max justify-start bg-transparent p-0"><TabsTrigger value="warehouses">Warehouses</TabsTrigger><TabsTrigger value="receiving">Receiving</TabsTrigger><TabsTrigger value="outbound">Outbound</TabsTrigger><TabsTrigger value="audits">Warehouse audits</TabsTrigger><TabsTrigger value="bins">Bins</TabsTrigger></TabsList></div><TabsContent value="warehouses" className="mt-4 min-w-0"><WarehouseRegister /></TabsContent><TabsContent value="receiving" className="mt-4 grid min-w-0 gap-4"><div><h2 className="text-lg font-semibold">Inbound receiving</h2><p className="text-sm text-muted-foreground">Use this workspace only for a DataPlus purchase order or a transfer between physical warehouses.</p></div><InboundReceivingLauncher /><ReceivingScopeGuide /></TabsContent><TabsContent value="outbound" className="mt-4 min-w-0"><OutboundAuditWorkspace warehouses={warehouses} /></TabsContent><TabsContent value="audits" className="mt-4 grid min-w-0 gap-4"><WarehouseAuditHistory /><WarehouseAuditPanel createOnly /></TabsContent><TabsContent value="bins" className="mt-4 min-w-0"><WarehouseBinManager /></TabsContent></Tabs></div>
 }
 
 function WarehouseAuditDetailPage() {
