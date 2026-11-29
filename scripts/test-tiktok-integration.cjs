@@ -218,6 +218,7 @@ async function main() {
   const serverSource = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
   assert.equal(serverSource.includes('/api/live-sessions/templates/as-seen-on-screen/export'), true, 'The one-time listing template must export without the TikTok API.');
   assert.equal(serverSource.includes('one-time-listings'), true, 'One-time listing assignments must persist through a dedicated API.');
+  assert.equal(serverSource.includes('".png": "image/png"'), true, 'Public TikTok template images must be served with an image MIME type.');
   const activeJobDatabaseSource = fs.readFileSync(path.join(__dirname, '..', 'db.js'), 'utf8');
   const activeJobWorkerSource = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'dataplus-worker.js'), 'utf8');
   assert.match(serverSource, /readActiveOperationJobByTask/, 'TikTok queue deduplication must query every active job instead of a recent page');
