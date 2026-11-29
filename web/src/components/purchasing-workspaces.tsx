@@ -2319,6 +2319,10 @@ export function PurchaseOrderDetailPage({ mobileId = "", operatorName = "Buyer" 
   const [documentOpen, setDocumentOpen] = useState(false)
   const [reminderOpen, setReminderOpen] = useState(false)
   const [reSourceOpen, setReSourceOpen] = useState(false)
+  const [balanceReviewOpen, setBalanceReviewOpen] = useState(false)
+  const [balanceReviewDisposition, setBalanceReviewDisposition] = useState<"awaiting_supplier" | "supplier_backorder" | "close_short">("awaiting_supplier")
+  const [balanceReviewExpectedAt, setBalanceReviewExpectedAt] = useState("")
+  const [balanceReviewNote, setBalanceReviewNote] = useState("")
   const [splitDropshipOpen, setSplitDropshipOpen] = useState(false)
   const [dropshipLine, setDropshipLine] = useState<{ line: Record<string, unknown>; index: number } | null>(null)
   const [dropshipReasonCode, setDropshipReasonCode] = useState("other_operational")
@@ -2511,9 +2515,15 @@ export function PurchaseOrderDetailPage({ mobileId = "", operatorName = "Buyer" 
     })
   }
   const poStatus = String(po.status || "draft").toLowerCase()
+  const receivingBalanceReview = po.receivingBalanceReview && typeof po.receivingBalanceReview === "object" ? po.receivingBalanceReview as Record<string, unknown> : {}
+  const receivingBalanceLines = lines.map((line, lineIndex) => ({ line, lineIndex, remainingQty: purchaseOrderLineRemaining(line) })).filter((entry) => entry.remainingQty > 0)
+  const receivingBalanceUnits = receivingBalanceLines.reduce((sum, entry) => sum + entry.remainingQty, 0)
+  const hasReceivedUnits = lines.some((line) => Number(line.receivedQty || 0) > 0)
+  const hasPostedReceiptBalance = hasReceivedUnits && receivingBalanceUnits > 0 && !["closed", "received", "completed", "canceled", "cancelled", "rejected", "superseded", "deleted"].includes(poStatus)
+  const receivingBalanceNeedsBuyerReview = hasPostedReceiptBalance && !["awaiting_supplier", "supplier_backordered"].includes(String(receivingBalanceReview.status || ""))
   const activeReceivingInProgress = Boolean(activeReceivingAudit.auditId) && ["in_progress", "pending_review"].includes(String(activeReceivingAudit.status || "in_progress").toLowerCase())
   const canReopenPurchaseOrder = ["closed", "received", "completed"].includes(poStatus)
-  const canClosePurchaseOrder = !["closed", "received", "completed", "canceled", "cancelled", "rejected", "superseded", "deleted"].includes(poStatus)
+  const canClosePurchaseOrder = !hasPostedReceiptBalance && !["closed", "received", "completed", "canceled", "cancelled", "rejected", "superseded", "deleted"].includes(poStatus)
   const receivedByUsers = purchaseOrderReceiverNames(po)
   const activeReceivingNotice = activeReceivingAudit.auditId ? <Alert className="border-amber-500/40 bg-amber-500/5"><PackageCheck className="size-4" /><AlertTitle>PO receiving in progress · {canonicalWarehouseAuditReference(activeReceivingAudit.auditNumber, activeReceivingAudit.auditId)}</AlertTitle><AlertDescription className="grid gap-2"><div className="flex flex-wrap items-center gap-2"><span className="font-medium">{numberLabel(Number(activeReceivingAudit.scannedUnits || 0))} unit{Number(activeReceivingAudit.scannedUnits || 0) === 1 ? "" : "s"} scanned, not yet posted.</span><span className="text-muted-foreground">Receiving at {String(activeReceivingAudit.warehouseName || po.warehouseName || "the receiving warehouse")}.</span>{activeReceivingUsers.length ? activeReceivingUsers.map((user) => <Badge key={user} variant="success"><Users className="mr-1 size-3" />{user} active</Badge>) : <span className="text-muted-foreground">Started by {String(activeReceivingAudit.startedBy || "a warehouse user")}; no recent scanner activity.</span>}</div><div className="flex flex-wrap items-center justify-between gap-3"><span>Finish this receiving audit to post inventory and update received quantities. This PO cannot be closed while these scans are pending.</span><Button size="sm" variant="outline" asChild><a href={warehouseAuditUrl(activeReceivingAudit.auditNumber, activeReceivingAudit.auditId, true)}>Open PO receiving</a></Button></div></AlertDescription></Alert> : null
   const historicalReceivingReview = po.historicalReceivingReconciliation && typeof po.historicalReceivingReconciliation === "object" ? po.historicalReceivingReconciliation as Record<string, unknown> : null
@@ -2559,6 +2569,38 @@ export function PurchaseOrderDetailPage({ mobileId = "", operatorName = "Buyer" 
       await load()
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Unable to update purchase order.")
+    } finally { setSaving(false) }
+  }
+  const openReceivingBalanceReview = () => {
+    const savedDisposition = String(receivingBalanceReview.disposition || "")
+    setBalanceReviewDisposition(savedDisposition === "supplier_backorder" ? "supplier_backorder" : savedDisposition === "close_short" ? "close_short" : "awaiting_supplier")
+    setBalanceReviewExpectedAt(String(receivingBalanceReview.expectedAt || po.expectedAt || "").slice(0, 10))
+    setBalanceReviewNote(String(receivingBalanceReview.note || ""))
+    setBalanceReviewOpen(true)
+  }
+  const saveReceivingBalanceReview = async () => {
+    if (saving || !hasPostedReceiptBalance) return
+    if (balanceReviewDisposition === "close_short" && !balanceReviewNote.trim()) {
+      toast.error("Enter the supplier confirmation or buyer reason before closing the balance.")
+      return
+    }
+    setSaving(true)
+    try {
+      const result = await api<{ message?: string }>(`/api/purchase-orders/${encodeURIComponent(id)}/action`, {
+        method: "POST",
+        body: JSON.stringify({
+          action: "review_balance",
+          disposition: balanceReviewDisposition,
+          expectedAt: balanceReviewDisposition === "close_short" ? "" : balanceReviewExpectedAt,
+          note: balanceReviewNote.trim(),
+          user: operatorName,
+        }),
+      })
+      toast.success(result.message || "Remaining PO balance updated.")
+      setBalanceReviewOpen(false)
+      await load()
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Unable to update the remaining PO balance.")
     } finally { setSaving(false) }
   }
   const rejectPurchaseOrder = async (disposition: string, note: string, externalPlacement?: { sourceSystem: string; externalPoNumber: string; noTrackingNeeded: boolean }) => { setSaving(true); try { const result = await api<{ message?: string }>(`/api/purchase-orders/${encodeURIComponent(id)}/action`, { method: "POST", body: JSON.stringify({ action: "reject", disposition, note, ...externalPlacement, user: operatorName }) }); toast.success(result.message || (disposition === "external_source" ? "External PO placement recorded." : "Purchase order rejected.")); setRejectionDecision(null); await load() } catch (error) { toast.error(error instanceof Error ? error.message : disposition === "external_source" ? "Unable to record the external PO placement." : "Unable to reject this purchase order.") } finally { setSaving(false) } }
@@ -3069,6 +3111,30 @@ export function PurchaseOrderDetailPage({ mobileId = "", operatorName = "Buyer" 
       </AlertDialogContent>
     </AlertDialog>
   )
+  const receivingBalanceReviewDialog = (
+    <Dialog open={balanceReviewOpen} onOpenChange={(open) => { if (!saving) setBalanceReviewOpen(open) }}>
+      <DialogContent className="flex max-h-[100dvh] w-full max-w-2xl flex-col gap-0 overflow-hidden rounded-none p-0 sm:max-h-[90dvh] sm:rounded-lg">
+        <DialogHeader className="shrink-0 border-b px-5 py-4 pr-12">
+          <DialogTitle>Review unreceived PO balance</DialogTitle>
+          <DialogDescription>The warehouse posted what physically arrived. Purchasing now decides how the {numberLabel(receivingBalanceUnits)} unreceived unit{receivingBalanceUnits === 1 ? "" : "s"} should remain on this PO.</DialogDescription>
+        </DialogHeader>
+        <div className="grid min-h-0 flex-1 gap-4 overflow-y-auto px-5 py-4">
+          <div className="grid gap-2 rounded-md border bg-muted/20 p-3 text-sm sm:grid-cols-3"><div><p className="text-xs text-muted-foreground">PO</p><p className="font-medium">{String(po.poNumber || id)}</p></div><div><p className="text-xs text-muted-foreground">Open lines</p><p className="font-medium">{numberLabel(receivingBalanceLines.length)}</p></div><div><p className="text-xs text-muted-foreground">Open units</p><p className="font-medium">{numberLabel(receivingBalanceUnits)}</p></div></div>
+          <div className="max-h-52 overflow-y-auto rounded-md border"><div className="divide-y">{receivingBalanceLines.map(({ line, lineIndex, remainingQty }) => <div key={purchaseOrderLineKey(line, lineIndex)} className="flex items-center justify-between gap-3 p-3"><div className="min-w-0"><p className="truncate text-sm font-medium">{String(line.title || line.sku || "PO line")}</p><p className="mt-1 font-mono text-xs text-muted-foreground">{String(line.sku || "Unresolved SKU")}</p></div><Badge variant="outline" className="shrink-0">{numberLabel(remainingQty)} open</Badge></div>)}</div></div>
+          <div className="grid gap-2" role="radiogroup" aria-label="Remaining balance decision">
+            {[
+              { value: "awaiting_supplier", title: "Await another delivery", description: "Keep the balance open. Another warehouse audit can receive it later." },
+              { value: "supplier_backorder", title: "Supplier confirmed backorder", description: "Keep the balance open and record that the supplier confirmed it is backordered." },
+              { value: "close_short", title: "Close as supplier short shipment", description: "Close only the unreceived balance and return linked unfilled demand to buyer review." },
+            ].map((option) => <button key={option.value} type="button" role="radio" aria-checked={balanceReviewDisposition === option.value} onClick={() => setBalanceReviewDisposition(option.value as typeof balanceReviewDisposition)} className={cn("rounded-md border p-3 text-left transition-colors", balanceReviewDisposition === option.value ? "border-primary bg-primary/10 ring-1 ring-primary" : "bg-background hover:bg-muted/50", option.value === "close_short" && balanceReviewDisposition === option.value && "border-amber-500 bg-amber-500/10 ring-amber-500")}><span className="font-medium">{option.title}</span><span className="mt-1 block text-xs text-muted-foreground">{option.description}</span></button>)}
+          </div>
+          {balanceReviewDisposition !== "close_short" ? <Field label="Expected date (optional)"><Input type="date" value={balanceReviewExpectedAt} onChange={(event) => setBalanceReviewExpectedAt(event.target.value)} /></Field> : <Alert className="border-amber-500/40 bg-amber-500/10"><AlertTriangle className="size-4" /><AlertTitle>This closes the supplier balance</AlertTitle><AlertDescription>Posted inventory and receipt history remain unchanged. Any linked customer demand that is still unfilled returns to buyer review for replacement sourcing or warehouse allocation.</AlertDescription></Alert>}
+          <Field label={balanceReviewDisposition === "close_short" ? "Supplier confirmation or buyer reason" : "Buyer note (optional)"}><Textarea value={balanceReviewNote} onChange={(event) => setBalanceReviewNote(event.target.value)} placeholder={balanceReviewDisposition === "close_short" ? "Supplier confirmed the remaining units will not ship" : "Supplier response, follow-up date, or internal context"} /></Field>
+        </div>
+        <DialogFooter className="shrink-0 border-t px-5 py-4 pb-[max(1rem,env(safe-area-inset-bottom))]"><Button variant="outline" disabled={saving} onClick={() => setBalanceReviewOpen(false)}>Cancel</Button><Button disabled={saving || !hasPostedReceiptBalance || (balanceReviewDisposition === "close_short" && !balanceReviewNote.trim())} onClick={() => void saveReceivingBalanceReview()}>{saving ? <Loader2 className="size-4 animate-spin" /> : null}{balanceReviewDisposition === "close_short" ? "Close remaining balance" : "Save buyer decision"}</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
   const currentPurpose = String(po.inventoryPurpose || (Array.isArray(po.orderIds) && po.orderIds.length ? "customer_orders" : "stock"))
   const selectedPurposeChannel = purposeDraft.inventoryPurpose === "live_selling" ? purposeDraft.liveChannel : ""
   const purposeChanged = purposeDraft.inventoryPurpose !== currentPurpose || selectedPurposeChannel !== String(po.liveChannel || "")
@@ -3091,11 +3157,20 @@ export function PurchaseOrderDetailPage({ mobileId = "", operatorName = "Buyer" 
       </DialogContent>
     </Dialog>
   )
+  const receivingBalanceStatusLabel = String(receivingBalanceReview.status || "") === "awaiting_supplier" ? "Awaiting supplier delivery" : String(receivingBalanceReview.status || "") === "supplier_backordered" ? "Supplier confirmed backorder" : "Partial receipt needs buyer review"
+  const receivingBalanceNotice = hasPostedReceiptBalance ? <Card className={receivingBalanceNeedsBuyerReview ? "border-amber-500/50" : "border-blue-500/30"}>
+    <CardHeader className={cn("gap-3 border-b sm:flex-row sm:items-start sm:justify-between", receivingBalanceNeedsBuyerReview ? "bg-amber-500/5" : "bg-blue-500/5")}>
+      <div><CardTitle className="flex items-center gap-2 text-base">{receivingBalanceNeedsBuyerReview ? <AlertTriangle className="size-4 text-amber-700 dark:text-amber-300" /> : <Clock3 className="size-4 text-blue-700 dark:text-blue-300" />}{receivingBalanceStatusLabel}</CardTitle><CardDescription>The warehouse posted the physical delivery. {numberLabel(receivingBalanceUnits)} unit{receivingBalanceUnits === 1 ? " remains" : "s remain"} open across {numberLabel(receivingBalanceLines.length)} PO line{receivingBalanceLines.length === 1 ? "" : "s"}. Linked customer demand is released automatically from received stock; broader allocation stays separate from receiving.</CardDescription></div>
+      <Badge variant={receivingBalanceNeedsBuyerReview ? "warning" : "outline"}>{receivingBalanceNeedsBuyerReview ? "Buyer decision needed" : "Balance classified"}</Badge>
+    </CardHeader>
+    <CardContent className="flex flex-wrap items-center justify-between gap-3 p-4"><p className="text-sm text-muted-foreground">Choose whether the supplier balance is still expected, confirmed backordered, should be re-sourced, or should be closed short.</p><div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={reSourceLoading} onClick={() => void openReSource()}>{reSourceLoading ? <Loader2 className="size-4 animate-spin" /> : <RotateCcw className="size-4" />} Re-source</Button><Button size="sm" onClick={openReceivingBalanceReview}><Pencil className="size-4" /> Review balance</Button></div></CardContent>
+  </Card> : null
   if (mobile && !loading) return <div className="grid gap-4">
     <h1 className="text-xl font-semibold">{String(po.poNumber || id)}</h1>
     <p>{String(po.supplier || "")} · {String(po.warehouseName || "")}</p>
     {!po.id ? <Alert variant="destructive"><AlertTitle>PO unavailable</AlertTitle><AlertDescription>Check your access or retry.<Button variant="outline" onClick={() => void load()}>Retry</Button></AlertDescription></Alert> : <>
       {activeReceivingNotice}
+      {receivingBalanceNotice}
       {historicalReviewNotice}
       {extraReceivingNotice}
       {receivedByNotice}
@@ -3123,7 +3198,7 @@ export function PurchaseOrderDetailPage({ mobileId = "", operatorName = "Buyer" 
           {lineReceivers.length ? <p className="text-xs text-muted-foreground">Received by {lineReceivers.join(", ")}</p> : null}
         </CardContent></Card>
       })}
-      {receivingDialog}{receiptCorrectionDialog}{deletePoDialog}{linkOrdersDialog}{statusChangeDialog}{purposeDialog}
+      {receivingDialog}{receiptCorrectionDialog}{deletePoDialog}{linkOrdersDialog}{statusChangeDialog}{receivingBalanceReviewDialog}{purposeDialog}
     </>}
   </div>
   if (loading) return <div className="grid gap-3"><Skeleton className="h-28" /><Skeleton className="h-64" /></div>
@@ -3236,6 +3311,7 @@ export function PurchaseOrderDetailPage({ mobileId = "", operatorName = "Buyer" 
       <DropdownMenuItem onClick={() => window.open(`/api/purchase-orders/${encodeURIComponent(id)}/export?format=html`, "_blank", "noreferrer")}><Printer className="size-4" /> Print PO</DropdownMenuItem>
       <DropdownMenuSeparator />
       <DropdownMenuLabel>Status and exceptions</DropdownMenuLabel>
+      {hasPostedReceiptBalance ? <DropdownMenuItem onClick={openReceivingBalanceReview}><PackageCheck className="size-4" /> Review unreceived balance</DropdownMenuItem> : null}
       <DropdownMenuItem onClick={() => void updateStatus("hold")}><Clock3 className="size-4" /> Place on hold</DropdownMenuItem>
       {canReopenPurchaseOrder
         ? <DropdownMenuItem onClick={() => { setStatusChangeNote(""); setStatusChangeAction("reopen") }}><RotateCcw className="size-4" /> Reopen PO</DropdownMenuItem>
@@ -3254,12 +3330,13 @@ export function PurchaseOrderDetailPage({ mobileId = "", operatorName = "Buyer" 
     {deletePoDialog}
     {linkOrdersDialog}
     {statusChangeDialog}
+    {receivingBalanceReviewDialog}
     <PurchaseOrderProgress po={po} />
     {draftMissingFields.length > 0 ? <Alert className="border-amber-500/40 bg-amber-500/10"><AlertTriangle className="size-4" /><AlertTitle>Draft saved, details still needed</AlertTitle><AlertDescription className="flex flex-wrap items-start justify-between gap-3"><span>{draftMissingFields.join(" ")} You can keep editing this draft, but it cannot be approved or sent yet.</span><Button size="sm" variant="outline" onClick={openEditor}><Pencil className="size-4" /> Continue draft</Button></AlertDescription></Alert> : null}
     <div className="grid min-w-0 gap-3 sm:grid-cols-2 lg:grid-cols-4 2xl:grid-cols-5"><Detail label="Status" value={String(po.status || "draft").replace(/_/g, " ")} /><Detail label="Purpose" value={purchaseOrderPurposeLabel(po)} /><Detail label="Supplier" value={String(po.supplier || "Unassigned")} />{ctechId ? <Detail label="CTech PO #" value={ctechId} /> : null}{po.placedFromExternalSource === true ? <Detail label={`${String(po.externalSourceSystem || "External source")} PO #`} value={String(po.externalPoNumber || "Not recorded")} /> : null}<Detail label="Destination" value={String(po.warehouseName || "-")} /><Detail label="Units" value={numberLabel(Number(po.totalUnits || lines.reduce((sum, line) => sum + Number(line.qty || 0), 0)))} /><Detail label="Created by" value={String(po.creationActor || po.createdBy || "System")} /><Detail label="Creation path" value={String(po.creationOperation || po.source || "manual").replace(/_/g, " ")} /><Detail label="Merchandise cost" value={moneyLabel(Number(po.merchandiseCost ?? po.estimatedCost ?? 0))} /><Detail label="Dropship fee" value={moneyLabel(Number(po.dropShipFee || 0))} /><Detail label="Total PO cost" value={moneyLabel(Number(po.estimatedTotalCost ?? po.estimatedCost ?? 0))} /><Detail label="Expected delivery" value={purchaseScheduleDateLabel(po.expectedDeliveryDate || po.expectedAt)} /></div>
     {String(po.inventoryPurpose || "") === "live_selling" ? <Alert className="border-pink-500/40 bg-pink-500/10"><PackageCheck className="size-4" /><AlertTitle>{purchaseOrderPurposeLabel(po)} inventory</AlertTitle><AlertDescription>Receiving activity and every posted line retain this live-selling purpose so warehouse and channel teams can trace the stock back to this PO.</AlertDescription></Alert> : null}
     {activeReceivingNotice}
-    {Number(po.backorderedUnits || 0) > 0 ? <Alert className="border-amber-500/40 bg-amber-500/10"><Clock3 className="size-4" /><AlertTitle>Supplier backorder remains open</AlertTitle><AlertDescription>{numberLabel(Number(po.backorderedUnits || 0))} unit{Number(po.backorderedUnits || 0) === 1 ? " is" : "s are"} still expected from the supplier. This PO remains partially received and can accept another receiving audit when the balance arrives.</AlertDescription></Alert> : null}
+    {receivingBalanceNotice}
     {historicalReviewNotice}
     {hasLargeExtraReceivingSet ? extraReceivingSummary : extraReceivingNotice}
     {receivedByNotice}

@@ -5,6 +5,8 @@ const {
   updatePurchaseOrderLineCost,
   validatePurchaseOrderBackorders,
   applyPurchaseOrderReceiptBackorders,
+  applyPurchaseOrderReceivingBalanceReview,
+  applyPurchaseOrderShortBalanceToLinkedOrders,
   openPurchaseOrderExpectationsFromState,
   reserveSupplierFreeItemLots,
   releaseSupplierFreeItemLotAssignments,
@@ -83,6 +85,51 @@ assert.equal(openPurchaseOrderExpectationsFromState([partialWithoutBackorder], [
 receivingPo.items[0].receivedQty = 10;
 receivingPo.items[1].receivedQty = 5;
 assert.equal(openPurchaseOrderExpectationsFromState([receivingPo], ["SKU-A", "SKU-B"]).length, 0, "The PO stops offering a line only after a later receipt finishes it.");
+
+const buyerReviewPo = {
+  id: "po-review",
+  poNumber: "PO-REVIEW",
+  status: "partially_received",
+  workflowStage: "receiving",
+  items: [
+    { id: "line-review-a", routeId: "route-review-a", orderId: "order-review", sku: "SKU-REVIEW-A", title: "Review A", qty: 10, receivedQty: 7 },
+    { id: "line-review-b", routeId: "route-review-b", orderId: "order-review", sku: "SKU-REVIEW-B", title: "Review B", qty: 4, receivedQty: 0 }
+  ]
+};
+const awaitingReview = applyPurchaseOrderReceivingBalanceReview(buyerReviewPo, { disposition: "awaiting_supplier", expectedAt: "2026-12-05", user: "Buyer" });
+assert.equal(awaitingReview.review.status, "awaiting_supplier");
+assert.equal(awaitingReview.review.openUnits, 7);
+assert.equal(buyerReviewPo.status, "partially_received");
+assert.equal(buyerReviewPo.items[0].backorderedQty, 0);
+
+const confirmedBackorder = applyPurchaseOrderReceivingBalanceReview(buyerReviewPo, { disposition: "supplier_backorder", note: "Supplier confirmed", user: "Buyer" });
+assert.equal(confirmedBackorder.review.status, "supplier_backordered");
+assert.equal(buyerReviewPo.backorderedUnits, 7);
+assert.equal(buyerReviewPo.items[1].supplierDisposition, "backordered");
+
+const linkedBuyerOrder = {
+  id: "order-review",
+  orderNumber: "2001",
+  status: "open",
+  fulfillmentRoutes: [
+    { id: "route-review-a", type: "purchase", purchaseOrderId: "po-review", sku: "SKU-REVIEW-A", qty: 10, receivedQty: 7, status: "partially_received" },
+    { id: "route-review-b", type: "purchase", purchaseOrderId: "po-review", sku: "SKU-REVIEW-B", qty: 4, receivedQty: 0, status: "purchasing" }
+  ]
+};
+const requirements = [
+  { routeId: "route-review-a", status: "ordered", qty: 3 },
+  { routeId: "route-review-b", status: "ordered", qty: 4 }
+];
+const shortReview = applyPurchaseOrderReceivingBalanceReview(buyerReviewPo, { disposition: "close_short", note: "Supplier canceled the balance", user: "Buyer" });
+assert.equal(shortReview.review.status, "closed_short");
+assert.equal(shortReview.shortShipment.totalUnits, 7);
+assert.equal(buyerReviewPo.status, "closed");
+assert.equal(buyerReviewPo.items[0].receivedQty, 7, "Closing the balance must not rewrite posted receipts.");
+assert.equal(buyerReviewPo.items[0].qty, 10, "Closing the balance must not rewrite ordered quantity.");
+const touchedOrders = applyPurchaseOrderShortBalanceToLinkedOrders([linkedBuyerOrder], buyerReviewPo, shortReview.shortShipment.lines, requirements);
+assert.equal(touchedOrders.length, 1);
+assert.equal(linkedBuyerOrder.fulfillmentRoutes[0].status, "buyer_review");
+assert.equal(requirements[1].status, "buyer_review");
 
 const product = {
   sku: "FREE-1",

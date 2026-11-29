@@ -17165,6 +17165,163 @@ function applyPurchaseOrderReceiptBackorders(po = {}, requestedBackorders = [], 
   return { status: totalUnits > 0 ? "open" : "cleared", totalUnits, lines };
 }
 
+function purchaseOrderReceivingBalanceLines(po = {}) {
+  return (Array.isArray(po.items) ? po.items : []).map((line, lineIndex) => ({
+    line,
+    lineIndex,
+    purchaseOrderLineId: String(line.id || ""),
+    routeId: String(line.routeId || ""),
+    orderId: String(line.orderId || ""),
+    orderNumber: String(line.orderNumber || ""),
+    sku: String(line.sku || ""),
+    title: String(line.title || line.description || line.sku || "PO line"),
+    qty: purchaseOrderOpenQuantity(line)
+  })).filter((entry) => entry.qty > 0);
+}
+
+function applyPurchaseOrderReceivingBalanceReview(po = {}, input = {}) {
+  const disposition = String(input.disposition || "awaiting_supplier").trim().toLowerCase();
+  if (!["awaiting_supplier", "supplier_backorder", "close_short"].includes(disposition)) {
+    const error = new Error("Choose a valid remaining-balance decision.");
+    error.statusCode = 400;
+    throw error;
+  }
+  const openLines = purchaseOrderReceivingBalanceLines(po);
+  if (!openLines.length) {
+    const error = new Error("This purchase order has no unreceived balance to review.");
+    error.statusCode = 409;
+    throw error;
+  }
+  const receivedUnits = (Array.isArray(po.items) ? po.items : []).reduce((sum, line) => sum + Math.max(0, Number(line.receivedQty || 0)), 0);
+  if (!(receivedUnits > 0)) {
+    const error = new Error("Post a warehouse receipt before reviewing the remaining balance.");
+    error.statusCode = 409;
+    throw error;
+  }
+  const now = new Date().toISOString();
+  const user = String(input.user || "Buyer").trim() || "Buyer";
+  const note = String(input.note || "").trim();
+  const expectedAt = String(input.expectedAt || "").trim();
+  if (disposition === "close_short" && !note) {
+    const error = new Error("Enter the supplier confirmation or buyer reason before closing the remaining balance.");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  let shortShipment = null;
+  if (disposition === "close_short") {
+    const shortLines = openLines.map((entry) => {
+      const line = entry.line;
+      line.shortClosedQty = Math.max(0, Number(line.shortClosedQty || 0)) + entry.qty;
+      line.remainingQty = purchaseOrderOpenQuantity(line);
+      line.status = Number(line.receivedQty || 0) > 0 ? "partially_received_short_closed" : "short_closed";
+      line.shortClosedAt = now;
+      line.shortClosedBy = user;
+      line.shortCloseNote = note;
+      line.backorderedQty = 0;
+      line.backorderStatus = "";
+      line.backorderNote = "";
+      if (line.supplierDisposition === "backordered") line.supplierDisposition = "";
+      const { line: _line, ...shortLine } = entry;
+      return shortLine;
+    });
+    shortShipment = {
+      id: crypto.randomUUID(),
+      closedAt: now,
+      closedBy: user,
+      note,
+      totalUnits: shortLines.reduce((sum, line) => sum + Number(line.qty || 0), 0),
+      lines: shortLines
+    };
+    po.shortShipmentHistory = [...(Array.isArray(po.shortShipmentHistory) ? po.shortShipmentHistory : []), shortShipment];
+    po.closedAt = now;
+    po.closedBy = user;
+    po.closeReason = "supplier_short_shipment";
+    po.status = "closed";
+    po.workflowStage = "history";
+    po.backorderedUnits = 0;
+    po.hasBackorderedItems = false;
+  } else {
+    const backorderInputs = openLines.map((entry) => ({
+      lineIndex: entry.lineIndex,
+      purchaseOrderLineId: entry.purchaseOrderLineId,
+      routeId: entry.routeId,
+      sku: entry.sku,
+      qtyBackordered: disposition === "supplier_backorder" ? entry.qty : 0
+    }));
+    applyPurchaseOrderReceiptBackorders(po, backorderInputs, null, { user, note, updatedAt: now });
+    po.status = "partially_received";
+    po.workflowStage = "receiving";
+    if (expectedAt) po.expectedAt = expectedAt;
+  }
+
+  const previousReview = po.receivingBalanceReview && typeof po.receivingBalanceReview === "object" ? po.receivingBalanceReview : {};
+  po.receivingBalanceReview = {
+    ...previousReview,
+    id: String(previousReview.id || crypto.randomUUID()),
+    status: disposition === "awaiting_supplier" ? "awaiting_supplier" : disposition === "supplier_backorder" ? "supplier_backordered" : "closed_short",
+    disposition,
+    openUnits: disposition === "close_short" ? 0 : openLines.reduce((sum, entry) => sum + entry.qty, 0),
+    reviewedUnits: openLines.reduce((sum, entry) => sum + entry.qty, 0),
+    lineCount: openLines.length,
+    lines: openLines.map(({ line, ...entry }) => entry),
+    expectedAt,
+    note,
+    reviewedAt: now,
+    reviewedBy: user,
+    createdAt: String(previousReview.createdAt || now),
+    updatedAt: now
+  };
+  po.openEstimatedCost = purchaseOrderOpenCommitment(po);
+  po.updatedAt = now;
+  addPoTimeline(po, {
+    type: "receiving_balance_review",
+    title: disposition === "awaiting_supplier" ? "Remaining balance kept open" : disposition === "supplier_backorder" ? "Supplier backorder confirmed" : "Remaining balance closed short",
+    message: disposition === "awaiting_supplier"
+      ? `${openLines.reduce((sum, entry) => sum + entry.qty, 0)} unreceived unit(s) remain open for another delivery${expectedAt ? ` expected ${expectedAt}` : ""}.`
+      : disposition === "supplier_backorder"
+        ? `${openLines.reduce((sum, entry) => sum + entry.qty, 0)} unreceived unit(s) were confirmed on supplier backorder${expectedAt ? ` for ${expectedAt}` : ""}.`
+        : `${shortShipment.totalUnits} unreceived unit(s) were closed after buyer review: ${note}`,
+    user
+  });
+  return { disposition, openLines, shortShipment, review: po.receivingBalanceReview };
+}
+
+function applyPurchaseOrderShortBalanceToLinkedOrders(orders = [], po = {}, shortLines = [], purchaseRequirements = []) {
+  if (!Array.isArray(shortLines) || !shortLines.length) return [];
+  const touched = [];
+  for (const order of Array.isArray(orders) ? orders : []) {
+    let changed = false;
+    for (const route of Array.isArray(order.fulfillmentRoutes) ? order.fulfillmentRoutes : []) {
+      if (route.type !== "purchase" || String(route.purchaseOrderId || "") !== String(po.id || "")) continue;
+      const shortLine = shortLines.find((entry) => (entry.routeId && String(entry.routeId) === String(route.id || ""))
+        || (String(entry.sku || "").toLowerCase() === String(route.sku || "").toLowerCase() && (!entry.orderId || String(entry.orderId) === String(order.id || ""))));
+      const unfilledQty = Math.max(0, Number(route.qty || 0) - Number(route.receivedQty || 0));
+      if (!shortLine || !(unfilledQty > 0) || ["fulfilled", "shipped", "delivered"].includes(String(route.status || "").toLowerCase())) continue;
+      route.status = "buyer_review";
+      route.reviewReason = `${po.poNumber || "The linked PO"} was closed after buyer review of a supplier short shipment. ${unfilledQty} unit${unfilledQty === 1 ? " requires" : "s require"} replacement sourcing or warehouse allocation.`;
+      route.shortShipmentPurchaseOrderId = po.id;
+      route.shortShipmentPurchaseOrderNumber = po.poNumber;
+      route.shortShipmentQty = unfilledQty;
+      route.updatedAt = new Date().toISOString();
+      const requirement = (Array.isArray(purchaseRequirements) ? purchaseRequirements : []).find((entry) => String(entry.routeId || "") === String(route.id || ""));
+      if (requirement) {
+        requirement.status = "buyer_review";
+        requirement.qty = unfilledQty;
+        requirement.reviewReason = route.reviewReason;
+        requirement.updatedAt = route.updatedAt;
+      }
+      changed = true;
+    }
+    if (changed) {
+      recalculateOrderOperationalStatus(order);
+      order.updatedAt = new Date().toISOString();
+      touched.push(order);
+    }
+  }
+  return touched;
+}
+
 function openPurchaseOrderExpectationsFromState(purchaseOrders = [], skus = [], excludePurchaseOrderId = "") {
   const requested = new Set((Array.isArray(skus) ? skus : []).map((sku) => String(sku || "").trim().toLowerCase()).filter(Boolean));
   if (!requested.size) return [];
@@ -42867,6 +43024,14 @@ function closePurchaseOrderRecord(po = {}, body = {}) {
   const activeAudit = activePurchaseOrderReceivingAudit(po);
   if (activeAudit) {
     const error = new Error(`${activeAudit.auditNumber || "An active receiving audit"} has ${Number(activeAudit.scannedUnits || 0)} scanned unit(s) that have not been posted. Finish the receipt before closing this PO.`);
+    error.statusCode = 409;
+    throw error;
+  }
+  const lines = Array.isArray(po.items) ? po.items : [];
+  const receivedUnits = lines.reduce((sum, line) => sum + Math.max(0, Number(line.receivedQty || 0)), 0);
+  const openUnits = lines.reduce((sum, line) => sum + purchaseOrderOpenQuantity(line), 0);
+  if (receivedUnits > 0 && openUnits > 0) {
+    const error = new Error(`This PO is partially received with ${openUnits} unit(s) still open. Review the unreceived balance before closing it.`);
     error.statusCode = 409;
     throw error;
   }
@@ -72004,9 +72169,10 @@ async function handleApi(req, res) {
       close: "closed",
       acknowledge: "vendor_confirmed"
     }[action];
-    if (!nextStatus && !["approve", "mark_placed", "mark_inbound", "reject", "reopen", "cancel", "supplier_reference", "ctech_reference", "return_to_dropships"].includes(action)) return sendJson(res, 400, { error: "Unsupported PO action." });
+    if (!nextStatus && !["approve", "mark_placed", "mark_inbound", "reject", "reopen", "cancel", "supplier_reference", "ctech_reference", "return_to_dropships", "review_balance"].includes(action)) return sendJson(res, 400, { error: "Unsupported PO action." });
     const previousStatus = po.status || "draft";
     const now = new Date().toISOString();
+    let actionMessage = "";
     if (["approve", "mark_placed"].includes(action) && String(po.source || "") === "manual_purchasing") {
       const readinessDb = await postgres.readStateFields(["vendors", "warehouses"], { fallbackToLegacy: false });
       const issues = manualPurchaseOrderDraftIssues(po, readinessDb);
@@ -72092,6 +72258,24 @@ async function handleApi(req, res) {
       markPurchaseOrderPlaced(po, { ...body, noTrackingNeeded: body.noTrackingNeeded === true || !supplierInboundTrackingExpected(vendor) });
     } else if (action === "mark_inbound") {
       markPurchaseOrderInbound(po, body);
+    } else if (action === "review_balance") {
+      try {
+        const result = applyPurchaseOrderReceivingBalanceReview(po, { ...body, user: body.user || "Buyer" });
+        if (result.shortShipment?.lines?.length) {
+          const purchaseRequirements = await postgres.readStateField("purchaseRequirements").catch(() => []);
+          const linkedOrders = await readPurchaseOrderLinkedOrders(po);
+          const touchedOrders = applyPurchaseOrderShortBalanceToLinkedOrders(linkedOrders, po, result.shortShipment.lines, purchaseRequirements);
+          for (const order of touchedOrders) { await postgres.saveOrder(order); clearOrderApiCache(order.id); }
+          await postgres.writeStateDocuments({ purchaseRequirements });
+        }
+        actionMessage = result.disposition === "awaiting_supplier"
+          ? `${po.poNumber || "Purchase order"} remains partially received and can accept another delivery.`
+          : result.disposition === "supplier_backorder"
+            ? `${po.poNumber || "Purchase order"} remains partially received with a buyer-confirmed supplier backorder.`
+            : `${po.poNumber || "Purchase order"} was closed with the unreceived balance recorded as a supplier short shipment.`;
+      } catch (error) {
+        return sendJson(res, Number(error.statusCode || 400), { error: error instanceof Error ? error.message : String(error) });
+      }
     } else if (action === "close") {
       try {
         closePurchaseOrderRecord(po, body);
@@ -72145,7 +72329,7 @@ async function handleApi(req, res) {
     }
     po.updatedAt = now;
     const actionLabel = action === "approve" ? "approval granted" : action === "mark_placed" ? "placed with vendor" : action === "mark_inbound" ? "marked inbound" : action === "reject" ? "approval rejected" : action === "reopen" ? "reopened" : action === "supplier_reference" ? "supplier reference updated" : action === "ctech_reference" ? "CTech PO number updated" : nextStatus;
-    if (!["mark_placed", "mark_inbound"].includes(action)) addPoTimeline(po, {
+    if (!["mark_placed", "mark_inbound", "review_balance"].includes(action)) addPoTimeline(po, {
       type: "status",
       title: `PO ${actionLabel}`,
       message: action === "ctech_reference" ? `CTech PO number saved as ${po.ctechId}. The CTech reference confirms buyer approval and supplier submission.` : action === "approve" ? "Buyer approval completed. This PO remains in Ready to Send until submitted." : action === "reject" ? `${String(body.note || "Buyer approval was rejected.").trim()} The PO was placed on hold.` : action === "acknowledge" ? `Supplier acknowledged the PO${po.supplierOrderNumber ? ` as ${po.supplierOrderNumber}` : ""}${po.expectedAt ? `; expected ${po.expectedAt}` : ""}. It is awaiting tracking.` : action === "supplier_reference" ? `Supplier order/reference saved as ${po.supplierOrderNumber}. PO status remains ${po.status}.` : body.note ? `${body.note} Status changed from ${previousStatus} to ${po.status}.` : `Status changed from ${previousStatus} to ${po.status}.`,
@@ -72158,7 +72342,7 @@ async function handleApi(req, res) {
     }
     res.setHeader("Server-Timing", `total;dur=${Date.now() - saveStartedAt}`);
     res.setHeader("X-DataPlus-PO-Save-Ms", String(Date.now() - saveStartedAt));
-    return sendJson(res, 200, { purchaseOrder: po, message: action === "mark_inbound" ? `${po.poNumber || "Purchase order"} moved to Incoming${po.expectedAt ? ` for expected delivery ${po.expectedAt}` : ""}.` : undefined });
+    return sendJson(res, 200, { purchaseOrder: po, message: actionMessage || (action === "mark_inbound" ? `${po.poNumber || "Purchase order"} moved to Incoming${po.expectedAt ? ` for expected delivery ${po.expectedAt}` : ""}.` : undefined) });
   }
 
   if (req.method === "POST" && parts[0] === "api" && parts[1] === "purchase-orders" && parts[2] === "external-preview" && parts.length === 3 && postgres.isPostgresEnabled()) {
@@ -72781,6 +72965,9 @@ async function handleApi(req, res) {
     if (receiptValidationError) return sendJson(res, 400, { error: receiptValidationError });
     const requestedBackorders = Array.isArray(body.backorders) ? body.backorders : [];
     const requestedBackorderUnitsForValidation = requestedBackorders.reduce((sum, item) => sum + Math.max(0, Number(item.qtyBackordered ?? item.backorderedQty ?? item.qty ?? 0)), 0);
+    if (sourceAuditId && (requestedBackorderUnitsForValidation > 0 || body.closeRemaining === true || body.allocateOpenOrders === true)) {
+      return sendJson(res, 403, { error: "Warehouse receiving records only the physical quantities in this delivery. Backorders, short shipments, and allocation decisions must be reviewed from the purchase order." });
+    }
     if (body.closeRemaining === true && requestedBackorderUnitsForValidation > 0) {
       return sendJson(res, 400, { error: "Choose either backorder or supplier short shipment for the unreceived balance, not both." });
     }
@@ -73124,6 +73311,30 @@ async function handleApi(req, res) {
           : cumulativeOrderedReceivedUnits > 0 ? "partially_received" : "receiving";
     }
     if (po.status === "closed") po.workflowStage = "history";
+    if (sourceAuditId) {
+      const openBalanceLines = purchaseOrderReceivingBalanceLines(po);
+      const openBalanceUnits = openBalanceLines.reduce((sum, entry) => sum + Number(entry.qty || 0), 0);
+      const previousBalanceReview = po.receivingBalanceReview && typeof po.receivingBalanceReview === "object" ? po.receivingBalanceReview : {};
+      po.receivingBalanceReview = {
+        ...previousBalanceReview,
+        id: String(previousBalanceReview.id || crypto.randomUUID()),
+        status: openBalanceUnits > 0 ? "needs_buyer_review" : "received_complete",
+        disposition: openBalanceUnits > 0 ? "" : "received_complete",
+        openUnits: openBalanceUnits,
+        lineCount: openBalanceLines.length,
+        lines: openBalanceLines.map(({ line, ...entry }) => entry),
+        sourceReceiptId: receipt.id,
+        sourceReceiptNumber: receipt.receiptNumber,
+        sourceAuditId,
+        sourceAuditNumber: String(sourceAudit?.auditNumber || receipt.sourceAuditNumber || ""),
+        receivedAt,
+        receivedBy: receivingUser,
+        reviewedAt: openBalanceUnits > 0 ? "" : new Date().toISOString(),
+        reviewedBy: openBalanceUnits > 0 ? "" : "DataPlus system",
+        createdAt: String(previousBalanceReview.createdAt || new Date().toISOString()),
+        updatedAt: new Date().toISOString()
+      };
+    }
     po.openEstimatedCost = purchaseOrderOpenCommitment(po);
     if (orderedReceivedUnits > 0) po.receivedAt = receivedAt;
     po.lastReceiptAt = receivedAt;
@@ -85366,9 +85577,10 @@ async function handleApi(req, res) {
     if (!po) return notFound(res);
     const action = String(body.action || "").toLowerCase();
     const nextStatus = { hold: "hold", received: "received", close: "closed", acknowledge: "vendor_confirmed" }[action];
-    if (!nextStatus && !["approve", "mark_placed", "mark_inbound", "reject", "reopen", "cancel", "supplier_reference", "ctech_reference"].includes(action)) return sendJson(res, 400, { error: "Unsupported PO action." });
+    if (!nextStatus && !["approve", "mark_placed", "mark_inbound", "reject", "reopen", "cancel", "supplier_reference", "ctech_reference", "review_balance"].includes(action)) return sendJson(res, 400, { error: "Unsupported PO action." });
     const previousStatus = po.status || "draft";
     const now = new Date().toISOString();
+    let actionMessage = "";
     if (action === "mark_placed" && ["received", "closed", "canceled", "cancelled", "rejected", "superseded", "deleted"].includes(String(previousStatus).toLowerCase())) {
       return sendJson(res, 409, { error: `${po.poNumber || "This PO"} cannot be placed from status ${String(previousStatus).replace(/_/g, " ")}.` });
     }
@@ -85429,6 +85641,21 @@ async function handleApi(req, res) {
       markPurchaseOrderPlaced(po, { ...body, noTrackingNeeded: body.noTrackingNeeded === true || !supplierInboundTrackingExpected(vendor) });
     } else if (action === "mark_inbound") {
       markPurchaseOrderInbound(po, body);
+    } else if (action === "review_balance") {
+      try {
+        const result = applyPurchaseOrderReceivingBalanceReview(po, { ...body, user: body.user || "Buyer" });
+        if (result.shortShipment?.lines?.length) {
+          const orderIds = new Set([...(po.orderIds || []), po.orderId, ...(po.items || []).map((line) => line.orderId)].filter(Boolean).map(String));
+          applyPurchaseOrderShortBalanceToLinkedOrders((db.orders || []).filter((order) => orderIds.has(String(order.id || ""))), po, result.shortShipment.lines, db.purchaseRequirements || []);
+        }
+        actionMessage = result.disposition === "awaiting_supplier"
+          ? `${po.poNumber || "Purchase order"} remains partially received and can accept another delivery.`
+          : result.disposition === "supplier_backorder"
+            ? `${po.poNumber || "Purchase order"} remains partially received with a buyer-confirmed supplier backorder.`
+            : `${po.poNumber || "Purchase order"} was closed with the unreceived balance recorded as a supplier short shipment.`;
+      } catch (error) {
+        return sendJson(res, Number(error.statusCode || 400), { error: error instanceof Error ? error.message : String(error) });
+      }
     } else if (action === "close") {
       try {
         closePurchaseOrderRecord(po, body);
@@ -85483,7 +85710,7 @@ async function handleApi(req, res) {
     }
     po.updatedAt = now;
     const actionLabel = action === "approve" ? "approval granted" : action === "mark_placed" ? "placed with vendor" : action === "mark_inbound" ? "marked inbound" : action === "reject" ? "approval rejected" : action === "reopen" ? "reopened" : action === "supplier_reference" ? "supplier reference updated" : action === "ctech_reference" ? "CTech PO number updated" : nextStatus;
-    if (!["mark_placed", "mark_inbound"].includes(action)) addPoTimeline(po, {
+    if (!["mark_placed", "mark_inbound", "review_balance"].includes(action)) addPoTimeline(po, {
       type: "status",
       title: `PO ${actionLabel}`,
       message: action === "ctech_reference" ? `CTech PO number saved as ${po.ctechId}. The CTech reference confirms buyer approval and supplier submission.` : action === "approve" ? "Buyer approval completed. This PO remains in Ready to Send until submitted." : action === "reject" ? `${String(body.note || "Buyer approval was rejected.").trim()} The PO was placed on hold.` : action === "acknowledge" ? `Supplier acknowledged the PO${po.supplierOrderNumber ? ` as ${po.supplierOrderNumber}` : ""}${po.expectedAt ? `; expected ${po.expectedAt}` : ""}. It is awaiting tracking.` : action === "supplier_reference" ? `Supplier order/reference saved as ${po.supplierOrderNumber}. PO status remains ${po.status}.` : `Status changed from ${previousStatus} to ${po.status}.`,
@@ -85494,7 +85721,7 @@ async function handleApi(req, res) {
       markPurchaseOrderLinkedRoutesPlaced((db.orders || []).filter((order) => orderIds.has(String(order.id || ""))), po);
     }
     await writeDb(db);
-    return sendJson(res, 200, { purchaseOrder: po, state: publicState(db), message: action === "mark_inbound" ? `${po.poNumber || "Purchase order"} moved to Incoming${po.expectedAt ? ` for expected delivery ${po.expectedAt}` : ""}.` : undefined });
+    return sendJson(res, 200, { purchaseOrder: po, state: publicState(db), message: actionMessage || (action === "mark_inbound" ? `${po.poNumber || "Purchase order"} moved to Incoming${po.expectedAt ? ` for expected delivery ${po.expectedAt}` : ""}.` : undefined) });
   }
 
   if (req.method === "POST" && parts[0] === "api" && parts[1] === "purchase-orders" && parts[3] === "extra-items-preview") {
@@ -85529,6 +85756,10 @@ async function handleApi(req, res) {
     const receivingUser = warehouseReceivingActor(body, authUser);
     const po = (db.purchaseOrders || []).find((row) => row.id === parts[2]);
     if (!po) return notFound(res);
+    const requestedWarehouseBackorderUnits = (Array.isArray(body.backorders) ? body.backorders : []).reduce((sum, item) => sum + Math.max(0, Number(item.qtyBackordered ?? item.backorderedQty ?? item.qty ?? 0)), 0);
+    if (String(body.sourceAuditId || "").trim() && (requestedWarehouseBackorderUnits > 0 || body.closeRemaining === true || body.allocateOpenOrders === true)) {
+      return sendJson(res, 403, { error: "Warehouse receiving records only the physical quantities in this delivery. Backorders, short shipments, and allocation decisions must be reviewed from the purchase order." });
+    }
     if (["received", "closed", "canceled", "rejected", "superseded", "deleted"].includes(String(po.status || "").toLowerCase())) {
       return sendJson(res, 409, { error: `PO ${po.poNumber || po.id} cannot receive inventory from status ${String(po.status || "unknown").replace(/_/g, " ")}.` });
     }
@@ -88669,6 +88900,8 @@ module.exports = {
   validatePurchaseOrderReceiptLines,
   validatePurchaseOrderBackorders,
   applyPurchaseOrderReceiptBackorders,
+  applyPurchaseOrderReceivingBalanceReview,
+  applyPurchaseOrderShortBalanceToLinkedOrders,
   reserveSupplierFreeItemLots,
   releaseSupplierFreeItemLotAssignments,
   consumeSupplierFreeItemLotAssignments,
