@@ -14,6 +14,7 @@
     "web:build": "npm --prefix web run build",
     "web:dev": "npm --prefix web run dev",
     "android:build": "node scripts/build-warehouse-android.cjs",
+    "android:build:signed": "node scripts/build-warehouse-android-signed.cjs",
     "android:publish": "node scripts/publish-warehouse-apk.cjs",
     "test:warehouse-apk": "node scripts/test-warehouse-apk.cjs",
     "test:warehouse-native": "node scripts/test-warehouse-native-app.cjs",
