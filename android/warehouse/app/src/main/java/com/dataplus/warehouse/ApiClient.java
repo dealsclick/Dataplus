@@ -56,6 +56,10 @@ final class ApiClient {
         request("POST", path, body == null ? new JSONObject() : body, callback);
     }
 
+    void patch(String path, JSONObject body, Callback callback) {
+        request("PATCH", path, body == null ? new JSONObject() : body, callback);
+    }
+
     void putBytes(String path, byte[] body, String contentType, Callback callback) {
         executor.execute(() -> {
             HttpURLConnection connection = null;
@@ -67,7 +71,7 @@ final class ApiClient {
                 connection.setReadTimeout(45_000);
                 connection.setInstanceFollowRedirects(false);
                 connection.setRequestProperty("Accept", "application/json");
-                connection.setRequestProperty("User-Agent", "DataPlus-Warehouse-Android/2.3.1");
+                connection.setRequestProperty("User-Agent", "DataPlus-Warehouse-Android/2.4.0");
                 connection.setRequestProperty("Content-Type", contentType);
                 String cookies = cookieManager.getCookie(BASE_URL);
                 if (cookies != null && !cookies.trim().isEmpty()) connection.setRequestProperty("Cookie", cookies);
@@ -112,7 +116,7 @@ final class ApiClient {
                 connection.setReadTimeout(35_000);
                 connection.setInstanceFollowRedirects(false);
                 connection.setRequestProperty("Accept", "application/json");
-                connection.setRequestProperty("User-Agent", "DataPlus-Warehouse-Android/2.3.1");
+                connection.setRequestProperty("User-Agent", "DataPlus-Warehouse-Android/2.4.0");
                 String cookies = cookieManager.getCookie(BASE_URL);
                 if (cookies != null && !cookies.trim().isEmpty()) connection.setRequestProperty("Cookie", cookies);
 

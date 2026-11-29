@@ -1688,9 +1688,10 @@ function defaultAuthPermissionTemplates() {
       "vendors.profiles": ["view"],
       jobs: ["view"]
     }) },
-    { id: "warehouse", name: "Warehouse", description: "Warehouse locations, inventory movement, audits, receiving, picking, and shipping.", builtIn: true, permissions: permissionMatrix({
+    { id: "warehouse", name: "Warehouse", description: "Warehouse locations, inventory movement, audits, receiving, returns, picking, and shipping.", builtIn: true, version: 2, permissions: permissionMatrix({
       overview: ["view"],
       "orders.queue": ["view"],
+      "orders.returns": ["view", "return"],
       fulfillment: "*",
       warehouse: "*",
       "catalog.products": ["view"],
@@ -6416,9 +6417,23 @@ function normalizeSystemSettings(settings = {}) {
   }));
   for (const template of templateSource) {
     const normalizedTemplate = normalizeAuthPermissionTemplate(template, templatesById.size);
-    if (normalizedTemplate.name) templatesById.set(normalizedTemplate.id, { ...templatesById.get(normalizedTemplate.id), ...normalizedTemplate });
+    const builtInBaseline = templatesById.get(normalizedTemplate.id);
+    if (normalizedTemplate.name && !(builtInBaseline?.builtIn && builtInBaseline.version > normalizedTemplate.version)) {
+      templatesById.set(normalizedTemplate.id, { ...builtInBaseline, ...normalizedTemplate });
+    }
   }
   normalized.authPermissionTemplates = Array.from(templatesById.values()).filter((template) => template.name);
+  const currentTemplates = new Map(normalized.authPermissionTemplates.map((template) => [template.id, template]));
+  normalized.systemUsers = normalized.systemUsers.map((user) => {
+    const template = currentTemplates.get(user.permissionTemplateId);
+    if (!template?.builtIn || Number(user.permissionTemplateVersion || 0) >= Number(template.version || 1)) return user;
+    return {
+      ...user,
+      permissions: normalizeAuthPermissions(template.permissions, false),
+      permissionTemplateVersion: template.version,
+      updatedAt: new Date().toISOString(),
+    };
+  });
   normalized.authPermissionAuditLog = (Array.isArray(normalized.authPermissionAuditLog) ? normalized.authPermissionAuditLog : [])
     .map(normalizeAuthPermissionAuditEvent)
     .filter((event) => event.id && event.message)
@@ -59049,6 +59064,25 @@ async function handleApi(req, res) {
     await writeAuthSessions(sessions);
     if (user) void recordUserActivity(req, user, { eventType: "security", action: "Disconnected DataPlus Chrome extension", sessionId: authSessionPublicId(token) });
     return sendJson(res, 200, { disconnected: true });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/auth/warehouse-operators") {
+    const settings = await readRuntimeSystemSettings(dbCache.data?.systemSettings || {});
+    const requester = currentAuthUser(req, settings);
+    if (!requester) return sendJson(res, 401, { error: "Sign in to DataPlus first." });
+    if (!userCanOperateWarehouse(requester)) return sendJson(res, 403, { error: "Warehouse access is required to switch operators." });
+    const operators = (settings.systemUsers || [])
+      .filter((candidate) => candidate.status === "active" && userCanOperateWarehouse(candidate))
+      .map((candidate) => ({
+        id: candidate.id,
+        name: candidate.name || candidate.displayName || candidate.username,
+        username: candidate.username,
+        jobTitle: candidate.jobTitle || "",
+        pinConfigured: Boolean(candidate.warehousePinHash && candidate.warehousePinSalt),
+        current: String(candidate.id) === String(requester.id),
+      }))
+      .sort((left, right) => Number(right.current) - Number(left.current) || String(left.name).localeCompare(String(right.name)));
+    return sendJson(res, 200, { operators });
   }
 
   if (req.method === "POST" && url.pathname === "/api/auth/login") {

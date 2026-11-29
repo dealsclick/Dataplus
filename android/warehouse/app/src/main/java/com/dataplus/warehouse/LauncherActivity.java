@@ -29,6 +29,7 @@ import android.os.Vibrator;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
+import android.util.Base64;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -69,12 +70,17 @@ public class LauncherActivity extends Activity {
     private static final String SCREEN_RECEIVING = "receiving";
     private static final String SCREEN_AUDITS = "audits";
     private static final String SCREEN_OUTBOUND = "outbound";
+    private static final String SCREEN_RETURNS = "returns";
+    private static final String SCREEN_RETURN_RECEIPT = "return_receipt";
     private static final String SCREEN_SCANNER = "scanner";
     private static final String SCREEN_OUTBOUND_SCANNER = "outbound_scanner";
     private static final String SCREEN_MORE = "more";
     private static final int OUTBOUND_PHOTO_REQUEST = 7401;
+    private static final int RETURN_PHOTO_REQUEST = 7402;
     private static final int OUTBOUND_CAMERA_PERMISSION_REQUEST = 7403;
+    private static final int RETURN_CAMERA_PERMISSION_REQUEST = 7404;
     private static final int OUTBOUND_PHOTO_MAX_BYTES = 1_500_000;
+    private static final int RETURN_PHOTO_MAX_BYTES = 900_000;
     private static final String PENDING_OUTBOUND_PHOTOS = "pending_outbound_photos";
 
     private final ApiClient api = new ApiClient();
@@ -99,6 +105,21 @@ public class LauncherActivity extends Activity {
     private JSONObject currentOutboundSession;
     private JSONArray outboundScans = new JSONArray();
     private JSONObject activeOutboundPackage;
+    private JSONArray recentReturnReceipts = new JSONArray();
+    private JSONObject activeReturnRecord;
+    private JSONObject activeReturnOrder;
+    private JSONArray activeReturnItems = new JSONArray();
+    private final List<JSONObject> activeReturnPhotos = new ArrayList<>();
+    private boolean activeReturnIsNew;
+    private String activeReturnTracking = "";
+    private String activeReturnWarehouseId = "";
+    private String activeReturnCondition = "Unknown";
+    private String activeReturnDisposition = "quarantine";
+    private String activeReturnNotes = "";
+    private String activeReturnBin = "";
+    private EditText returnNotesInput;
+    private EditText returnBinInput;
+    private String activeReturnError = "";
     private String pendingOutboundBarcode = "";
     private String pendingPhotoAuditId = "";
     private String pendingPhotoScanId = "";
@@ -181,12 +202,21 @@ public class LauncherActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (SCREEN_RETURN_RECEIPT.equals(screen)) {
+            clearReturnDraft(true);
+            showReturnsDashboard(false);
+            return;
+        }
         if (SCREEN_SCANNER.equals(screen)) {
             showDashboard(dashboardMode, false);
             return;
         }
         if (SCREEN_OUTBOUND_SCANNER.equals(screen)) {
             showOutboundDashboard(false);
+            return;
+        }
+        if (SCREEN_RETURNS.equals(screen)) {
+            showDashboard(SCREEN_RECEIVING, false);
             return;
         }
         if (!SCREEN_RECEIVING.equals(screen)) {
@@ -229,7 +259,16 @@ public class LauncherActivity extends Activity {
         backButton.setGravity(Gravity.CENTER);
         backButton.setBackground(Ui.rounded(0x0D000000, 99, this));
         backButton.setVisibility(View.GONE);
-        backButton.setOnClickListener(view -> showDashboard(dashboardMode, false));
+        backButton.setOnClickListener(view -> {
+            if (SCREEN_RETURN_RECEIPT.equals(screen)) {
+                clearReturnDraft(true);
+                showReturnsDashboard(false);
+            } else if (SCREEN_OUTBOUND_SCANNER.equals(screen)) {
+                showOutboundDashboard(false);
+            } else {
+                showDashboard(dashboardMode, false);
+            }
+        });
         toolbar.addView(backButton, new LinearLayout.LayoutParams(Ui.dp(this, 44), Ui.dp(this, 44)));
 
         TextView logo = Ui.text(this, "DP", 12, Color.WHITE, true);
@@ -261,6 +300,7 @@ public class LauncherActivity extends Activity {
         bottomNav.addView(navItem("▣\nReceive", SCREEN_RECEIVING), new LinearLayout.LayoutParams(0, Ui.dp(this, 64), 1));
         bottomNav.addView(navItem("✓\nAudits", SCREEN_AUDITS), new LinearLayout.LayoutParams(0, Ui.dp(this, 64), 1));
         bottomNav.addView(navItem("⇥\nOutbound", SCREEN_OUTBOUND), new LinearLayout.LayoutParams(0, Ui.dp(this, 64), 1));
+        bottomNav.addView(navItem("↩\nReturns", SCREEN_RETURNS), new LinearLayout.LayoutParams(0, Ui.dp(this, 64), 1));
         bottomNav.addView(navItem("☰\nMore", SCREEN_MORE), new LinearLayout.LayoutParams(0, Ui.dp(this, 64), 1));
         bottomNav.setVisibility(View.GONE);
         root.addView(bottomNav, Ui.matchWrap());
@@ -274,6 +314,7 @@ public class LauncherActivity extends Activity {
         item.setOnClickListener(view -> {
             if (SCREEN_MORE.equals(target)) showMore();
             else if (SCREEN_OUTBOUND.equals(target)) showOutboundDashboard(false);
+            else if (SCREEN_RETURNS.equals(target)) showReturnsDashboard(false);
             else showDashboard(target, false);
         });
         return item;
@@ -1228,6 +1269,997 @@ public class LauncherActivity extends Activity {
         sizeBottomDialog(dialog);
     }
 
+    private void showReturnsDashboard(boolean refresh) {
+        screen = SCREEN_RETURNS;
+        activeReturnRecord = null;
+        activeReturnOrder = null;
+        activeReturnIsNew = false;
+        modalOpen = false;
+        busy = false;
+        resetScanBuffer();
+        bottomNav.setVisibility(View.VISIBLE);
+        backButton.setVisibility(View.GONE);
+        accountButton.setVisibility(View.VISIBLE);
+        toolbarTitle.setText("Returns");
+        updateNavSelection(SCREEN_RETURNS);
+        if (refresh || recentReturnReceipts.length() == 0 || warehouses.length() == 0) loadReturnsDashboard();
+        else renderReturnsDashboard();
+    }
+
+    private void loadReturnsDashboard() {
+        if (!isOnline()) {
+            renderReturnsDashboard();
+            return;
+        }
+        showLoading("Loading recent returns…");
+        api.get("/api/returns/workspace?receivedOnly=1&page=1&pageSize=10", new ApiClient.Callback() {
+            @Override public void onSuccess(JSONObject response) {
+                recentReturnReceipts = response.optJSONArray("returns");
+                if (recentReturnReceipts == null) recentReturnReceipts = new JSONArray();
+                api.get("/api/app/references?include=warehouses", new ApiClient.Callback() {
+                    @Override public void onSuccess(JSONObject referenceResponse) {
+                        warehouses = referenceResponse.optJSONArray("warehouses");
+                        if (warehouses == null) warehouses = new JSONArray();
+                        renderReturnsDashboard();
+                    }
+                    @Override public void onError(ApiClient.ApiException error) { renderReturnsDashboard(); }
+                });
+            }
+            @Override public void onError(ApiClient.ApiException error) {
+                if (error.isUnauthorized()) showLogin();
+                else showRetry("Unable to load returns", error.getMessage(), LauncherActivity.this::loadReturnsDashboard);
+            }
+        });
+    }
+
+    private void renderReturnsDashboard() {
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout page = Ui.column(this, 0);
+        page.setPadding(Ui.dp(this, 14), Ui.dp(this, 16), Ui.dp(this, 14), Ui.dp(this, 28));
+        page.addView(Ui.text(this, "Receive customer returns", 24, Ui.TEXT, true));
+        TextView subtitle = Ui.text(this, "Scan the carrier tracking label, confirm the returned items, take optional photos, and record the condition.", 14, Ui.MUTED, false);
+        Ui.margin(subtitle, 0, 5, 0, 16);
+        page.addView(subtitle);
+
+        LinearLayout scannerCard = Ui.card(this);
+        scannerCard.setBackground(Ui.bordered(Ui.SURFACE, 0xFFC4B5FD, 18, this));
+        scannerCard.addView(Ui.text(this, "Return scanner ready", 18, Ui.TEXT, true));
+        TextView scannerHelp = Ui.text(this, "Press either G47 trigger and scan the package tracking barcode.", 13, Ui.MUTED, false);
+        Ui.margin(scannerHelp, 0, 4, 0, 0);
+        scannerCard.addView(scannerHelp);
+        scannerCapture = scannerCaptureField("Waiting for return tracking barcode");
+        LinearLayout.LayoutParams captureParams = Ui.matchWrap();
+        captureParams.height = Ui.dp(this, 52);
+        captureParams.setMargins(0, Ui.dp(this, 14), 0, 0);
+        scannerCard.addView(scannerCapture, captureParams);
+        scannerStatus = Ui.text(this, "Scanner input active · press either G47 trigger", 12, Ui.SUCCESS, true);
+        Ui.margin(scannerStatus, 0, 8, 0, 0);
+        scannerCard.addView(scannerStatus);
+        Button type = Ui.button(this, "Type tracking", false);
+        type.setOnClickListener(view -> showReturnManualTrackingDialog());
+        Ui.margin(type, 0, 12, 0, 0);
+        scannerCard.addView(type, Ui.matchWrap());
+        page.addView(scannerCard, Ui.matchWrap());
+
+        LinearLayout recentHeading = Ui.row(this);
+        TextView recentTitle = Ui.text(this, "Recently received", 20, Ui.TEXT, true);
+        recentHeading.addView(recentTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        Button refresh = Ui.button(this, "Refresh", false);
+        refresh.setOnClickListener(view -> loadReturnsDashboard());
+        recentHeading.addView(refresh, new LinearLayout.LayoutParams(Ui.dp(this, 104), Ui.dp(this, 46)));
+        Ui.margin(recentHeading, 0, 20, 0, 8);
+        page.addView(recentHeading);
+
+        if (recentReturnReceipts.length() == 0) {
+            LinearLayout empty = Ui.card(this);
+            empty.addView(Ui.text(this, "No return receipts yet", 16, Ui.TEXT, true));
+            TextView detail = Ui.text(this, "Completed return receipts will appear here with the operator, condition, disposition, and photo count.", 13, Ui.MUTED, false);
+            Ui.margin(detail, 0, 5, 0, 0);
+            empty.addView(detail);
+            page.addView(empty, Ui.matchWrap());
+        } else {
+            for (int index = 0; index < recentReturnReceipts.length(); index++) {
+                JSONObject record = recentReturnReceipts.optJSONObject(index);
+                if (record == null) continue;
+                LinearLayout card = recentReturnCard(record);
+                LinearLayout.LayoutParams params = Ui.matchWrap();
+                params.setMargins(0, index == 0 ? 0 : Ui.dp(this, 9), 0, 0);
+                page.addView(card, params);
+            }
+        }
+        scroll.addView(page);
+        setScreen(scroll);
+        focusScanner();
+    }
+
+    private LinearLayout recentReturnCard(JSONObject record) {
+        LinearLayout card = Ui.card(this);
+        LinearLayout heading = Ui.row(this);
+        String reference = record.optString("returnNumber", record.optString("id", "Return"));
+        heading.addView(Ui.text(this, reference, 16, Ui.TEXT, true), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        heading.addView(Ui.chip(this, "Received", Ui.SUCCESS, Ui.SUCCESS_SOFT));
+        card.addView(heading);
+        String order = record.optString("orderNumber", record.optString("orderId"));
+        TextView orderLabel = Ui.text(this, order.isEmpty() ? "Order not linked" : "Order " + order, 13, Ui.MUTED, false);
+        Ui.margin(orderLabel, 0, 7, 0, 0);
+        card.addView(orderLabel);
+        String detail = record.optString("condition", "Unknown") + " · " + returnDispositionLabel(record.optString("disposition", "quarantine"));
+        if (!record.optString("receivedBy").isEmpty()) detail += "\nReceived by " + record.optString("receivedBy");
+        JSONArray attachments = record.optJSONArray("attachments");
+        int photoCount = 0;
+        if (attachments != null) {
+            for (int index = 0; index < attachments.length(); index++) {
+                JSONObject attachment = attachments.optJSONObject(index);
+                if (attachment != null && attachment.optString("mimeType").startsWith("image/")) photoCount++;
+            }
+        }
+        detail += "\nPhotos: " + photoCount;
+        TextView details = Ui.text(this, detail, 12, Ui.MUTED, false);
+        Ui.margin(details, 0, 6, 0, 0);
+        card.addView(details);
+        return card;
+    }
+
+    private void showReturnManualTrackingDialog() {
+        modalOpen = true;
+        EditText value = input("Carrier tracking number", false);
+        value.setInputType(InputType.TYPE_CLASS_TEXT);
+        LinearLayout wrapper = Ui.column(this, 0);
+        wrapper.setPadding(Ui.dp(this, 20), Ui.dp(this, 4), Ui.dp(this, 20), 0);
+        wrapper.addView(value, Ui.matchWrap());
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("Type return tracking")
+            .setView(wrapper)
+            .setPositiveButton("Find order", (selected, which) -> {
+                modalOpen = false;
+                String tracking = value.getText().toString().trim();
+                if (!tracking.isEmpty()) lookupReturnTracking(tracking, true);
+            })
+            .setNegativeButton("Cancel", null)
+            .create();
+        dialog.setOnDismissListener(selected -> { modalOpen = false; focusScanner(); });
+        dialog.setOnShowListener(selected -> {
+            value.requestFocus();
+            dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        });
+        dialog.show();
+    }
+
+    private void lookupReturnTracking(String rawTracking, boolean allowManualValue) {
+        String tracking = normalizedScannerValue(rawTracking);
+        if (tracking.isEmpty() || busy) return;
+        if (!allowManualValue && !isLikelyOutboundTracking(tracking)) {
+            rejectNonTrackingBarcode(tracking);
+            return;
+        }
+        if (!isOnline()) {
+            scannerMessage("Offline — reconnect before receiving this return.", false);
+            feedback(false);
+            return;
+        }
+        busy = true;
+        activeReturnTracking = tracking;
+        scannerMessage("Matching return " + tracking + "…", true);
+        api.get("/api/orders/tracking-lookup?q=" + Uri.encode(tracking) + "&scope=all", new ApiClient.Callback() {
+            @Override public void onSuccess(JSONObject response) {
+                busy = false;
+                JSONArray returns = response.optJSONArray("returns");
+                JSONArray orders = response.optJSONArray("orders");
+                if (returns == null) returns = new JSONArray();
+                if (orders == null) orders = new JSONArray();
+                if (returns.length() > 0) chooseReturnMatch(returns);
+                else if (orders.length() > 0) chooseReturnOrderMatch(orders);
+                else showReturnNoMatch(tracking);
+            }
+            @Override public void onError(ApiClient.ApiException error) {
+                busy = false;
+                if (error.isUnauthorized()) showLogin();
+                else {
+                    scannerMessage(error.getMessage(), false);
+                    feedback(false);
+                    focusScanner();
+                }
+            }
+        });
+    }
+
+    private void chooseReturnMatch(JSONArray matches) {
+        if (matches.length() == 1) {
+            JSONObject match = matches.optJSONObject(0);
+            if (match != null) openReturnRecord(match.optString("id"));
+            return;
+        }
+        List<JSONObject> choices = jsonObjects(matches);
+        String[] labels = new String[choices.size()];
+        for (int index = 0; index < choices.size(); index++) {
+            JSONObject record = choices.get(index);
+            labels[index] = record.optString("returnNumber", "Return") + " · Order " + record.optString("orderNumber", record.optString("orderId", "unknown"));
+        }
+        showReturnChoice("Choose the matching return", labels, which -> openReturnRecord(choices.get(which).optString("id")));
+    }
+
+    private void chooseReturnOrderMatch(JSONArray matches) {
+        if (matches.length() == 1) {
+            JSONObject match = matches.optJSONObject(0);
+            if (match != null) openReturnOrder(match.optString("id"));
+            return;
+        }
+        List<JSONObject> choices = jsonObjects(matches);
+        String[] labels = new String[choices.size()];
+        for (int index = 0; index < choices.size(); index++) {
+            JSONObject order = choices.get(index);
+            String label = "Order " + order.optString("orderNumber", order.optString("id"));
+            if (!order.optString("buyer").isEmpty()) label += " · " + order.optString("buyer");
+            labels[index] = label;
+        }
+        showReturnChoice("Choose the matching order", labels, which -> openReturnOrder(choices.get(which).optString("id")));
+    }
+
+    private interface ReturnChoice { void select(int which); }
+
+    private void showReturnChoice(String title, String[] labels, ReturnChoice choice) {
+        modalOpen = true;
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle(title)
+            .setItems(labels, (value, which) -> {
+                modalOpen = false;
+                choice.select(which);
+            })
+            .setNegativeButton("Cancel", null)
+            .create();
+        dialog.setOnDismissListener(value -> { modalOpen = false; focusScanner(); });
+        dialog.show();
+    }
+
+    private List<JSONObject> jsonObjects(JSONArray values) {
+        List<JSONObject> result = new ArrayList<>();
+        for (int index = 0; index < values.length(); index++) {
+            JSONObject value = values.optJSONObject(index);
+            if (value != null) result.add(value);
+        }
+        return result;
+    }
+
+    private void showReturnNoMatch(String tracking) {
+        scannerMessage("No order or return matched " + tracking, false);
+        feedback(false);
+        modalOpen = true;
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("No matching order")
+            .setMessage("DataPlus did not find a saved return or shipped order for " + tracking + ". Nothing was received. Check that the carrier tracking barcode was scanned.")
+            .setPositiveButton("Scan again", null)
+            .create();
+        dialog.setOnDismissListener(value -> { modalOpen = false; focusScanner(); });
+        dialog.show();
+    }
+
+    private void openReturnRecord(String id) {
+        if (id == null || id.trim().isEmpty()) return;
+        showLoading("Opening return receipt…");
+        api.get("/api/returns/" + Uri.encode(id), new ApiClient.Callback() {
+            @Override public void onSuccess(JSONObject response) {
+                JSONObject record = response.optJSONObject("return");
+                if (record == null) {
+                    showRetry("Return not found", "DataPlus did not return this record.", () -> showReturnsDashboard(false));
+                    return;
+                }
+                JSONArray returnedWarehouses = response.optJSONArray("warehouses");
+                if (returnedWarehouses != null && returnedWarehouses.length() > 0) warehouses = returnedWarehouses;
+                if (returnAlreadyReceived(record)) {
+                    showAlreadyReceivedReturn(record);
+                    return;
+                }
+                startReturnDraft(record, response.optJSONObject("order"), false);
+            }
+            @Override public void onError(ApiClient.ApiException error) {
+                if (error.isUnauthorized()) showLogin();
+                else showRetry("Unable to open return", error.getMessage(), () -> openReturnRecord(id));
+            }
+        });
+    }
+
+    private void openReturnOrder(String id) {
+        if (id == null || id.trim().isEmpty()) return;
+        showLoading("Opening matching order…");
+        api.get("/api/orders/" + Uri.encode(id), new ApiClient.Callback() {
+            @Override public void onSuccess(JSONObject response) {
+                JSONObject order = response.optJSONObject("order");
+                if (order == null) {
+                    showRetry("Order not found", "DataPlus did not return this order.", () -> showReturnsDashboard(false));
+                    return;
+                }
+                JSONArray returnedWarehouses = response.optJSONArray("warehouses");
+                if (returnedWarehouses != null && returnedWarehouses.length() > 0) warehouses = returnedWarehouses;
+                startReturnDraft(null, order, true);
+            }
+            @Override public void onError(ApiClient.ApiException error) {
+                if (error.isUnauthorized()) showLogin();
+                else showRetry("Unable to open order", error.getMessage(), () -> openReturnOrder(id));
+            }
+        });
+    }
+
+    private boolean returnAlreadyReceived(JSONObject record) {
+        String status = record.optString("receivingStatus", record.optString("status")).toLowerCase(Locale.US);
+        return !record.optString("receivedAt").isEmpty() || !record.optString("restockedAt").isEmpty() || "received".equals(status) || "done".equals(status) || "resolved".equals(status);
+    }
+
+    private void showAlreadyReceivedReturn(JSONObject record) {
+        feedback(false);
+        modalOpen = true;
+        String reference = record.optString("returnNumber", record.optString("id", "This return"));
+        String receivedBy = record.optString("receivedBy");
+        String message = reference + " was already received" + (record.optString("receivedAt").isEmpty() ? "." : " on " + record.optString("receivedAt") + ".");
+        if (!receivedBy.isEmpty()) message += " Recorded by " + receivedBy + ".";
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("Return already received")
+            .setMessage(message)
+            .setPositiveButton("Next package", null)
+            .create();
+        dialog.setOnDismissListener(value -> {
+            modalOpen = false;
+            showReturnsDashboard(true);
+        });
+        dialog.show();
+    }
+
+    private void startReturnDraft(JSONObject record, JSONObject order, boolean unscheduled) {
+        String scannedTracking = activeReturnTracking;
+        clearReturnDraft(true);
+        activeReturnTracking = scannedTracking;
+        activeReturnRecord = record;
+        activeReturnOrder = order;
+        activeReturnIsNew = unscheduled;
+        activeReturnCondition = record == null ? "Unknown" : record.optString("condition", "Unknown");
+        activeReturnDisposition = record == null ? "quarantine" : normalizedReturnDisposition(record.optString("disposition"));
+        activeReturnNotes = record == null ? "" : record.optString("inspectionNotes");
+        activeReturnBin = record == null ? "" : record.optString("binLocation");
+        activeReturnWarehouseId = record == null ? "" : record.optString("warehouseId");
+        if (activeReturnWarehouseId.isEmpty()) activeReturnWarehouseId = defaultReturnWarehouseId();
+        if (activeReturnBin.isEmpty()) activeReturnBin = defaultReturnBin(activeReturnWarehouseId);
+        JSONArray sourceItems = record == null ? orderItems(order) : record.optJSONArray("items");
+        if (sourceItems == null) sourceItems = new JSONArray();
+        activeReturnItems = new JSONArray();
+        for (int index = 0; index < sourceItems.length(); index++) {
+            JSONObject source = sourceItems.optJSONObject(index);
+            if (source == null) continue;
+            JSONObject item = copyJson(source);
+            int expected = Math.max(1, item.optInt("qty", item.optInt("qtySelected", 1)));
+            int received = unscheduled ? (sourceItems.length() == 1 ? 1 : 0) : item.optInt("receivedQty", expected);
+            try {
+                item.put("qty", expected);
+                item.put("draftReceivedQty", Math.max(0, Math.min(expected, received)));
+                item.put("lineIndex", item.optInt("lineIndex", index));
+            } catch (Exception ignored) {}
+            activeReturnItems.put(item);
+        }
+        activeReturnError = "";
+        showReturnReceipt();
+    }
+
+    private JSONArray orderItems(JSONObject order) {
+        JSONArray items = order == null ? null : order.optJSONArray("items");
+        if (items != null && items.length() > 0) return items;
+        JSONArray fallback = new JSONArray();
+        if (order != null && !order.optString("sku").isEmpty()) {
+            JSONObject item = new JSONObject();
+            try {
+                item.put("sku", order.optString("sku"));
+                item.put("title", order.optString("title", order.optString("sku")));
+                item.put("qty", Math.max(1, order.optInt("qty", 1)));
+                item.put("price", order.optDouble("total", 0));
+                item.put("lineIndex", 0);
+                fallback.put(item);
+            } catch (Exception ignored) {}
+        }
+        return fallback;
+    }
+
+    private JSONObject copyJson(JSONObject source) {
+        try { return new JSONObject(source.toString()); }
+        catch (Exception ignored) { return new JSONObject(); }
+    }
+
+    private String defaultReturnWarehouseId() {
+        List<JSONObject> physical = physicalWarehouses();
+        for (JSONObject warehouse : physical) if (warehouse.optBoolean("isDefaultReturns")) return warehouse.optString("id");
+        for (JSONObject warehouse : physical) if (warehouse.optBoolean("isDefaultReceiving")) return warehouse.optString("id");
+        return physical.isEmpty() ? "" : physical.get(0).optString("id");
+    }
+
+    private void showReturnReceipt() {
+        captureReturnDraftFields();
+        screen = SCREEN_RETURN_RECEIPT;
+        modalOpen = false;
+        bottomNav.setVisibility(View.GONE);
+        backButton.setVisibility(View.VISIBLE);
+        accountButton.setVisibility(View.VISIBLE);
+        toolbarTitle.setText(activeReturnIsNew ? "New return receipt" : "Receive return");
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout page = Ui.column(this, 0);
+        page.setPadding(Ui.dp(this, 14), Ui.dp(this, 14), Ui.dp(this, 14), Ui.dp(this, 30));
+
+        LinearLayout summary = Ui.card(this);
+        String reference = activeReturnIsNew ? "Unscheduled return" : activeReturnRecord.optString("returnNumber", "Return");
+        summary.addView(Ui.text(this, reference, 20, Ui.TEXT, true));
+        String orderNumber = activeReturnOrder == null ? activeReturnRecord.optString("orderNumber", activeReturnRecord.optString("orderId")) : activeReturnOrder.optString("orderNumber", activeReturnOrder.optString("id"));
+        TextView order = Ui.text(this, "DataPlus order " + (orderNumber.isEmpty() ? "unknown" : orderNumber), 14, Ui.TEXT, true);
+        Ui.margin(order, 0, 8, 0, 0);
+        summary.addView(order);
+        String tracking = activeReturnTracking.isEmpty() ? returnTrackingLabel(activeReturnRecord) : activeReturnTracking;
+        if (!tracking.isEmpty()) {
+            TextView code = Ui.text(this, tracking, 13, Ui.MUTED, false);
+            code.setTypeface(Typeface.MONOSPACE);
+            Ui.margin(code, 0, 4, 0, 0);
+            summary.addView(code);
+        }
+        TextView safety = Ui.text(this, "Receipt only · stock stays unavailable until inspection and restock approval.", 12, Ui.WARNING, true);
+        safety.setPadding(Ui.dp(this, 10), Ui.dp(this, 9), Ui.dp(this, 10), Ui.dp(this, 9));
+        safety.setBackground(Ui.rounded(Ui.WARNING_SOFT, 11, this));
+        Ui.margin(safety, 0, 12, 0, 0);
+        summary.addView(safety);
+        JSONObject eligibility = activeReturnRecord == null ? null : activeReturnRecord.optJSONObject("vendorReturnEligibility");
+        if (eligibility != null && eligibility.optBoolean("qualifies")) {
+            String message = eligibility.optString("message", "This order qualifies for vendor return review.");
+            if (!eligibility.optString("supplier").isEmpty()) message += " Supplier: " + eligibility.optString("supplier") + ".";
+            TextView vendor = Ui.text(this, "Vendor return eligible\n" + message, 12, Ui.SUCCESS, true);
+            vendor.setPadding(Ui.dp(this, 10), Ui.dp(this, 9), Ui.dp(this, 10), Ui.dp(this, 9));
+            vendor.setBackground(Ui.rounded(Ui.SUCCESS_SOFT, 11, this));
+            Ui.margin(vendor, 0, 9, 0, 0);
+            summary.addView(vendor);
+        }
+        page.addView(summary, Ui.matchWrap());
+
+        if (!activeReturnError.isEmpty()) {
+            TextView error = Ui.text(this, activeReturnError, 13, Ui.ERROR, true);
+            error.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10));
+            error.setBackground(Ui.bordered(0xFFFEF2F2, 0xFFFCA5A5, 12, this));
+            LinearLayout.LayoutParams errorParams = Ui.matchWrap();
+            errorParams.setMargins(0, Ui.dp(this, 10), 0, 0);
+            page.addView(error, errorParams);
+        }
+
+        TextView itemsTitle = Ui.text(this, "Returned items", 18, Ui.TEXT, true);
+        Ui.margin(itemsTitle, 0, 18, 0, 8);
+        page.addView(itemsTitle);
+        for (int index = 0; index < activeReturnItems.length(); index++) {
+            JSONObject item = activeReturnItems.optJSONObject(index);
+            if (item == null) continue;
+            LinearLayout card = returnItemCard(item, index);
+            LinearLayout.LayoutParams params = Ui.matchWrap();
+            params.setMargins(0, index == 0 ? 0 : Ui.dp(this, 8), 0, 0);
+            page.addView(card, params);
+        }
+
+        TextView detailsTitle = Ui.text(this, "Receipt details", 18, Ui.TEXT, true);
+        Ui.margin(detailsTitle, 0, 18, 0, 8);
+        page.addView(detailsTitle);
+        LinearLayout details = Ui.card(this);
+        details.addView(Ui.text(this, "Receiving warehouse", 12, Ui.MUTED, true));
+        Button warehouse = Ui.button(this, selectedReturnWarehouseName(), false);
+        warehouse.setOnClickListener(view -> chooseReturnWarehouse());
+        Ui.margin(warehouse, 0, 6, 0, 12);
+        details.addView(warehouse, Ui.matchWrap());
+        LinearLayout selectors = Ui.row(this);
+        Button condition = Ui.button(this, "Condition\n" + activeReturnCondition, false);
+        condition.setOnClickListener(view -> chooseReturnCondition());
+        selectors.addView(condition, new LinearLayout.LayoutParams(0, Ui.dp(this, 62), 1));
+        Button disposition = Ui.button(this, "Disposition\n" + returnDispositionLabel(activeReturnDisposition), false);
+        disposition.setOnClickListener(view -> chooseReturnDisposition());
+        LinearLayout.LayoutParams dispositionParams = new LinearLayout.LayoutParams(0, Ui.dp(this, 62), 1);
+        dispositionParams.setMargins(Ui.dp(this, 8), 0, 0, 0);
+        selectors.addView(disposition, dispositionParams);
+        details.addView(selectors, Ui.matchWrap());
+        returnBinInput = input(returnWarehouseRequiresBin() ? "Bin or receiving location (required)" : "Optional bin or receiving location", false);
+        returnBinInput.setText(activeReturnBin);
+        Ui.margin(returnBinInput, 0, 12, 0, 0);
+        details.addView(returnBinInput, Ui.matchWrap());
+        returnNotesInput = new EditText(this);
+        returnNotesInput.setHint("Inspection notes (optional)");
+        returnNotesInput.setText(activeReturnNotes);
+        returnNotesInput.setTextSize(15);
+        returnNotesInput.setTextColor(Ui.TEXT);
+        returnNotesInput.setHintTextColor(Ui.MUTED);
+        returnNotesInput.setGravity(Gravity.TOP | Gravity.START);
+        returnNotesInput.setPadding(Ui.dp(this, 13), Ui.dp(this, 12), Ui.dp(this, 13), Ui.dp(this, 12));
+        returnNotesInput.setBackground(Ui.bordered(Ui.SURFACE, Ui.BORDER, 12, this));
+        returnNotesInput.setMinHeight(Ui.dp(this, 88));
+        Ui.margin(returnNotesInput, 0, 10, 0, 0);
+        details.addView(returnNotesInput, Ui.matchWrap());
+        page.addView(details, Ui.matchWrap());
+
+        LinearLayout photos = Ui.card(this);
+        LinearLayout photoHeading = Ui.row(this);
+        photoHeading.addView(Ui.text(this, "Receipt photos", 17, Ui.TEXT, true), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        photoHeading.addView(Ui.chip(this, activeReturnPhotos.size() + "/3", activeReturnPhotos.isEmpty() ? Ui.MUTED : Ui.SUCCESS, activeReturnPhotos.isEmpty() ? 0xFFF3F4F6 : Ui.SUCCESS_SOFT));
+        photos.addView(photoHeading);
+        TextView photoHelp = Ui.text(this, "Optional unless a New item is proposed for restock. Photos stay in the native app and save with the receipt.", 12, Ui.MUTED, false);
+        Ui.margin(photoHelp, 0, 5, 0, 10);
+        photos.addView(photoHelp);
+        Button photo = Ui.button(this, activeReturnPhotos.isEmpty() ? "Take optional photo" : "Take another photo", false);
+        photo.setEnabled(activeReturnPhotos.size() < 3 && !busy);
+        photo.setOnClickListener(view -> takeReturnPhoto());
+        photos.addView(photo, Ui.matchWrap());
+        if (!activeReturnPhotos.isEmpty()) {
+            Button remove = Ui.button(this, "Remove last photo", false);
+            remove.setTextColor(Ui.ERROR);
+            remove.setOnClickListener(view -> removeLastReturnPhoto());
+            Ui.margin(remove, 0, 8, 0, 0);
+            photos.addView(remove, Ui.matchWrap());
+        }
+        LinearLayout.LayoutParams photoParams = Ui.matchWrap();
+        photoParams.setMargins(0, Ui.dp(this, 12), 0, 0);
+        page.addView(photos, photoParams);
+
+        Button finish = Ui.button(this, "Finish return" + (activeReturnPhotos.isEmpty() ? "" : " + " + activeReturnPhotos.size() + " photo" + (activeReturnPhotos.size() == 1 ? "" : "s")), true);
+        finish.setEnabled(!busy);
+        finish.setOnClickListener(view -> finishReturnReceipt());
+        LinearLayout.LayoutParams finishParams = Ui.matchWrap();
+        finishParams.height = Ui.dp(this, 56);
+        finishParams.setMargins(0, Ui.dp(this, 16), 0, 0);
+        page.addView(finish, finishParams);
+        scroll.addView(page);
+        setScreen(scroll);
+    }
+
+    private LinearLayout returnItemCard(JSONObject item, int index) {
+        LinearLayout card = Ui.card(this);
+        TextView sku = Ui.text(this, item.optString("sku", "Unmatched item"), 15, Ui.TEXT, true);
+        sku.setTypeface(Typeface.MONOSPACE);
+        card.addView(sku);
+        if (!item.optString("title").isEmpty()) card.addView(Ui.text(this, item.optString("title"), 12, Ui.MUTED, false));
+        int expected = Math.max(1, item.optInt("qty", 1));
+        int received = item.optInt("draftReceivedQty", 0);
+        LinearLayout controls = Ui.row(this);
+        TextView label = Ui.text(this, "Physically received", 13, Ui.MUTED, true);
+        controls.addView(label, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        Button minus = Ui.button(this, "−", false);
+        minus.setEnabled(received > 0);
+        minus.setOnClickListener(view -> updateReturnItemQuantity(index, -1));
+        controls.addView(minus, new LinearLayout.LayoutParams(Ui.dp(this, 48), Ui.dp(this, 46)));
+        TextView quantity = Ui.text(this, received + " / " + expected, 16, Ui.TEXT, true);
+        quantity.setGravity(Gravity.CENTER);
+        controls.addView(quantity, new LinearLayout.LayoutParams(Ui.dp(this, 72), Ui.dp(this, 46)));
+        Button plus = Ui.button(this, "+", false);
+        plus.setEnabled(received < expected);
+        plus.setOnClickListener(view -> updateReturnItemQuantity(index, 1));
+        controls.addView(plus, new LinearLayout.LayoutParams(Ui.dp(this, 48), Ui.dp(this, 46)));
+        Ui.margin(controls, 0, 10, 0, 0);
+        card.addView(controls);
+        return card;
+    }
+
+    private void updateReturnItemQuantity(int index, int change) {
+        captureReturnDraftFields();
+        JSONObject item = activeReturnItems.optJSONObject(index);
+        if (item == null) return;
+        int max = Math.max(1, item.optInt("qty", 1));
+        int next = Math.max(0, Math.min(max, item.optInt("draftReceivedQty", 0) + change));
+        try { item.put("draftReceivedQty", next); }
+        catch (Exception ignored) {}
+        showReturnReceipt();
+    }
+
+    private void captureReturnDraftFields() {
+        if (returnNotesInput != null) activeReturnNotes = returnNotesInput.getText().toString().trim();
+        if (returnBinInput != null) activeReturnBin = returnBinInput.getText().toString().trim();
+        returnNotesInput = null;
+        returnBinInput = null;
+    }
+
+    private String selectedReturnWarehouseName() {
+        for (JSONObject warehouse : physicalWarehouses()) {
+            if (activeReturnWarehouseId.equals(warehouse.optString("id"))) return warehouseName(warehouse);
+        }
+        return "Choose physical warehouse";
+    }
+
+    private JSONObject selectedReturnWarehouse() {
+        for (JSONObject warehouse : physicalWarehouses()) if (activeReturnWarehouseId.equals(warehouse.optString("id"))) return warehouse;
+        return null;
+    }
+
+    private boolean returnWarehouseRequiresBin() {
+        JSONObject warehouse = selectedReturnWarehouse();
+        return warehouse != null && warehouse.optBoolean("requireBinValidation");
+    }
+
+    private String defaultReturnBin(String warehouseId) {
+        for (JSONObject warehouse : physicalWarehouses()) {
+            if (!warehouseId.equals(warehouse.optString("id"))) continue;
+            JSONArray bins = warehouse.optJSONArray("bins");
+            if (bins == null) return "";
+            String first = "";
+            for (int index = 0; index < bins.length(); index++) {
+                JSONObject bin = bins.optJSONObject(index);
+                if (bin == null || !bin.optBoolean("active", true)) continue;
+                String code = bin.optString("code", bin.optString("id"));
+                if (code.isEmpty()) continue;
+                if (first.isEmpty()) first = code;
+                if (bin.optBoolean("isDefault")) return code;
+            }
+            return first;
+        }
+        return "";
+    }
+
+    private void chooseReturnWarehouse() {
+        captureReturnDraftFields();
+        List<JSONObject> physical = physicalWarehouses();
+        if (physical.isEmpty()) {
+            activeReturnError = "No active physical warehouse is configured for returns.";
+            showReturnReceipt();
+            return;
+        }
+        String[] labels = new String[physical.size()];
+        for (int index = 0; index < physical.size(); index++) labels[index] = warehouseName(physical.get(index));
+        modalOpen = true;
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("Receiving warehouse")
+            .setItems(labels, (value, which) -> {
+                modalOpen = false;
+                activeReturnWarehouseId = physical.get(which).optString("id");
+                activeReturnBin = defaultReturnBin(activeReturnWarehouseId);
+                showReturnReceipt();
+            })
+            .setNegativeButton("Cancel", null)
+            .create();
+        dialog.setOnDismissListener(value -> { modalOpen = false; });
+        dialog.show();
+    }
+
+    private void chooseReturnCondition() {
+        captureReturnDraftFields();
+        String[] values = new String[]{"Unknown", "New", "Opened", "Damaged"};
+        modalOpen = true;
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("Package condition")
+            .setItems(values, (value, which) -> {
+                modalOpen = false;
+                activeReturnCondition = values[which];
+                showReturnReceipt();
+            })
+            .setNegativeButton("Cancel", null)
+            .create();
+        dialog.setOnDismissListener(value -> { modalOpen = false; });
+        dialog.show();
+    }
+
+    private void chooseReturnDisposition() {
+        captureReturnDraftFields();
+        String[] labels = new String[]{"Quarantine", "Restock after inspection", "Damaged / dispose after inspection", "Return to vendor"};
+        String[] values = new String[]{"quarantine", "restock", "dispose", "return_to_vendor"};
+        modalOpen = true;
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("Proposed disposition")
+            .setItems(labels, (value, which) -> {
+                modalOpen = false;
+                activeReturnDisposition = values[which];
+                showReturnReceipt();
+            })
+            .setNegativeButton("Cancel", null)
+            .create();
+        dialog.setOnDismissListener(value -> { modalOpen = false; });
+        dialog.show();
+    }
+
+    private String normalizedReturnDisposition(String value) {
+        String normalized = value == null ? "" : value.trim().toLowerCase(Locale.US);
+        return "restock".equals(normalized) || "dispose".equals(normalized) || "return_to_vendor".equals(normalized) ? normalized : "quarantine";
+    }
+
+    private String returnDispositionLabel(String value) {
+        if ("restock".equals(value)) return "Restock after inspection";
+        if ("dispose".equals(value)) return "Dispose after inspection";
+        if ("return_to_vendor".equals(value)) return "Return to vendor";
+        return "Quarantine";
+    }
+
+    private String returnTrackingLabel(JSONObject record) {
+        if (record == null) return "";
+        JSONArray values = record.optJSONArray("returnTracking");
+        if (values != null && values.length() > 0) {
+            JSONObject first = values.optJSONObject(0);
+            if (first != null) {
+                String tracking = first.optString("trackingNumber", first.optString("trackingNo", first.optString("trackingCode")));
+                if (!tracking.isEmpty()) return tracking;
+            }
+        }
+        return record.optString("trackingNumber");
+    }
+
+    private void takeReturnPhoto() {
+        captureReturnDraftFields();
+        if (activeReturnPhotos.size() >= 3 || busy) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.CAMERA}, RETURN_CAMERA_PERMISSION_REQUEST);
+            return;
+        }
+        launchReturnPhotoCapture();
+    }
+
+    private void launchReturnPhotoCapture() {
+        Intent intent = new Intent(this, PhotoCaptureActivity.class);
+        startActivityForResult(intent, RETURN_PHOTO_REQUEST);
+    }
+
+    private void handleReturnPhotoResult(int resultCode, Intent data) {
+        if (resultCode != RESULT_OK || data == null) {
+            String error = data == null ? "" : data.getStringExtra(PhotoCaptureActivity.EXTRA_ERROR);
+            if (error != null && !error.trim().isEmpty()) {
+                activeReturnError = error;
+                feedback(false);
+            }
+            showReturnReceipt();
+            return;
+        }
+        String path = data.getStringExtra(PhotoCaptureActivity.EXTRA_PHOTO_PATH);
+        File photo = path == null ? null : new File(path);
+        if (photo == null || !photo.isFile() || photo.length() <= 0) {
+            activeReturnError = "The camera did not return a usable receipt photo.";
+            feedback(false);
+            showReturnReceipt();
+            return;
+        }
+        busy = true;
+        showLoading("Preparing return photo…");
+        new Thread(() -> {
+            try {
+                PhotoPayload payload = prepareReturnPhoto(photo);
+                JSONObject saved = persistReturnPhoto(photo, payload);
+                runOnUiThread(() -> {
+                    busy = false;
+                    activeReturnPhotos.add(saved);
+                    activeReturnError = "";
+                    feedback(true);
+                    showReturnReceipt();
+                    Toast.makeText(LauncherActivity.this, "Return photo ready to save.", Toast.LENGTH_SHORT).show();
+                });
+            } catch (Exception error) {
+                if (photo.exists()) photo.delete();
+                runOnUiThread(() -> {
+                    busy = false;
+                    activeReturnError = error.getMessage() == null ? "Unable to prepare the return photo." : error.getMessage();
+                    feedback(false);
+                    showReturnReceipt();
+                });
+            }
+        }, "DataPlusReturnPhotoPrepare").start();
+    }
+
+    private JSONObject persistReturnPhoto(File sourcePhoto, PhotoPayload payload) throws Exception {
+        String id = UUID.randomUUID().toString();
+        File directory = new File(getFilesDir(), "return-receipt-drafts");
+        if (!directory.exists() && !directory.mkdirs()) throw new IllegalStateException("The app could not create its return photo folder.");
+        File saved = new File(directory, id + ".jpg");
+        try (FileOutputStream output = new FileOutputStream(saved)) { output.write(payload.bytes); }
+        if (sourcePhoto.exists()) sourcePhoto.delete();
+        JSONObject result = new JSONObject();
+        result.put("id", id);
+        result.put("path", saved.getAbsolutePath());
+        result.put("byteSize", payload.bytes.length);
+        result.put("width", payload.width);
+        result.put("height", payload.height);
+        return result;
+    }
+
+    private void removeLastReturnPhoto() {
+        captureReturnDraftFields();
+        if (activeReturnPhotos.isEmpty()) return;
+        JSONObject removed = activeReturnPhotos.remove(activeReturnPhotos.size() - 1);
+        File file = new File(removed.optString("path"));
+        if (file.isFile()) file.delete();
+        showReturnReceipt();
+    }
+
+    private void finishReturnReceipt() {
+        if (busy) return;
+        captureReturnDraftFields();
+        activeReturnError = "";
+        if (activeReturnWarehouseId.isEmpty()) {
+            activeReturnError = "Choose the physical warehouse receiving this package.";
+            showReturnReceipt();
+            return;
+        }
+        if (returnWarehouseRequiresBin() && activeReturnBin.isEmpty()) {
+            activeReturnError = "This warehouse requires a configured bin or receiving location.";
+            showReturnReceipt();
+            return;
+        }
+        int selectedCount = 0;
+        for (int index = 0; index < activeReturnItems.length(); index++) {
+            JSONObject item = activeReturnItems.optJSONObject(index);
+            if (item != null) selectedCount += Math.max(0, item.optInt("draftReceivedQty", 0));
+        }
+        if (selectedCount <= 0) {
+            activeReturnError = "Enter the quantities physically received.";
+            showReturnReceipt();
+            return;
+        }
+        if ("New".equals(activeReturnCondition) && "restock".equals(activeReturnDisposition) && activeReturnPhotos.isEmpty()) {
+            activeReturnError = "Take one photo before receiving a New item for restock.";
+            showReturnReceipt();
+            return;
+        }
+        busy = true;
+        showLoading("Saving return receipt…");
+        new Thread(() -> {
+            try {
+                JSONArray attachments = buildReturnAttachments();
+                JSONArray items = buildReturnReceiptItems(activeReturnIsNew);
+                runOnUiThread(() -> submitReturnReceipt(items, attachments));
+            } catch (Exception error) {
+                runOnUiThread(() -> returnSaveFailed(error.getMessage()));
+            }
+        }, "DataPlusReturnSavePrepare").start();
+    }
+
+    private JSONArray buildReturnAttachments() throws Exception {
+        JSONArray attachments = new JSONArray();
+        for (int index = 0; index < activeReturnPhotos.size(); index++) {
+            JSONObject saved = activeReturnPhotos.get(index);
+            File file = new File(saved.optString("path"));
+            byte[] bytes = readQueuedPhoto(file);
+            if (bytes.length > RETURN_PHOTO_MAX_BYTES) throw new IllegalStateException("Return photo " + (index + 1) + " is too large. Remove it and take it again.");
+            JSONObject attachment = new JSONObject();
+            attachment.put("id", saved.optString("id", UUID.randomUUID().toString()));
+            attachment.put("name", "return-receipt-" + (index + 1) + ".jpg");
+            attachment.put("size", bytes.length);
+            attachment.put("mimeType", "image/jpeg");
+            attachment.put("dataUrl", "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP));
+            attachment.put("stage", "received");
+            attachments.put(attachment);
+        }
+        return attachments;
+    }
+
+    private JSONArray buildReturnReceiptItems(boolean selectedOnly) {
+        JSONArray items = new JSONArray();
+        for (int index = 0; index < activeReturnItems.length(); index++) {
+            JSONObject source = activeReturnItems.optJSONObject(index);
+            if (source == null) continue;
+            int received = Math.max(0, source.optInt("draftReceivedQty", 0));
+            if (selectedOnly && received <= 0) continue;
+            JSONObject item = copyJson(source);
+            try {
+                item.remove("draftReceivedQty");
+                item.put("qty", selectedOnly ? received : Math.max(1, source.optInt("qty", 1)));
+                item.put("receivedQty", received);
+                item.put("lineIndex", source.optInt("lineIndex", index));
+            } catch (Exception ignored) {}
+            items.put(item);
+        }
+        return items;
+    }
+
+    private void submitReturnReceipt(JSONArray items, JSONArray attachments) {
+        if (!activeReturnIsNew) {
+            patchReturnReceipt(activeReturnRecord, items, attachments);
+            return;
+        }
+        if (activeReturnOrder == null || activeReturnOrder.optString("id").isEmpty()) {
+            returnSaveFailed("The matching order is no longer available.");
+            return;
+        }
+        JSONObject body = new JSONObject();
+        try {
+            body.put("warehouseId", activeReturnWarehouseId);
+            body.put("items", items);
+            body.put("condition", activeReturnCondition);
+            body.put("reason", "Unscheduled warehouse return matched from carrier tracking.");
+            body.put("note", activeReturnNotes);
+            body.put("attachments", attachments);
+            body.put("returnLabelPolicy", "customer_provided");
+        } catch (Exception ignored) {}
+        api.post("/api/orders/" + Uri.encode(activeReturnOrder.optString("id")) + "/returns", body, new ApiClient.Callback() {
+            @Override public void onSuccess(JSONObject response) {
+                JSONObject created = response.optJSONObject("return");
+                if (created == null) {
+                    returnSaveFailed("DataPlus created the return but did not return its receipt record. Refresh Returns before scanning again.");
+                    return;
+                }
+                activeReturnRecord = created;
+                activeReturnIsNew = false;
+                patchReturnReceipt(created, items, attachments);
+            }
+            @Override public void onError(ApiClient.ApiException error) {
+                if (error.isUnauthorized()) showLogin();
+                else returnSaveFailed(error.getMessage());
+            }
+        });
+    }
+
+    private void patchReturnReceipt(JSONObject record, JSONArray items, JSONArray attachments) {
+        if (record == null || record.optString("id").isEmpty()) {
+            returnSaveFailed("The return record is missing. Refresh Returns and try again.");
+            return;
+        }
+        JSONObject body = new JSONObject();
+        try {
+            body.put("status", "received");
+            body.put("inspectionStatus", "pending");
+            body.put("receiptOnly", true);
+            body.put("expectedUpdatedAt", record.optString("updatedAt"));
+            body.put("warehouseId", activeReturnWarehouseId);
+            body.put("binLocation", activeReturnBin);
+            body.put("condition", activeReturnCondition);
+            body.put("disposition", activeReturnDisposition);
+            body.put("inspectionNotes", activeReturnNotes);
+            body.put("items", items);
+            body.put("attachments", attachments);
+        } catch (Exception ignored) {}
+        api.patch("/api/returns/" + Uri.encode(record.optString("id")), body, new ApiClient.Callback() {
+            @Override public void onSuccess(JSONObject response) {
+                JSONObject saved = response.optJSONObject("return");
+                if (!returnPhotosSaved(saved, attachments)) {
+                    returnSaveFailed("The receipt was recorded, but one or more photos were not confirmed as saved. Reopen this return before continuing.");
+                    return;
+                }
+                busy = false;
+                int photoCount = attachments.length();
+                cleanupReturnPhotoFiles();
+                clearReturnDraft(false);
+                feedback(true);
+                Toast.makeText(LauncherActivity.this, "Return received" + (photoCount > 0 ? " with " + photoCount + " photo" + (photoCount == 1 ? "" : "s") : "") + ". Stock is pending inspection.", Toast.LENGTH_LONG).show();
+                showReturnsDashboard(true);
+            }
+            @Override public void onError(ApiClient.ApiException error) {
+                if (error.isUnauthorized()) showLogin();
+                else returnSaveFailed(error.getMessage());
+            }
+        });
+    }
+
+    private boolean returnPhotosSaved(JSONObject saved, JSONArray submitted) {
+        if (submitted.length() == 0) return true;
+        if (saved == null) return false;
+        JSONArray attachments = saved.optJSONArray("attachments");
+        if (attachments == null) return false;
+        Set<String> ids = new HashSet<>();
+        for (int index = 0; index < attachments.length(); index++) {
+            JSONObject attachment = attachments.optJSONObject(index);
+            if (attachment != null) ids.add(attachment.optString("id"));
+        }
+        for (int index = 0; index < submitted.length(); index++) {
+            JSONObject attachment = submitted.optJSONObject(index);
+            if (attachment != null && !ids.contains(attachment.optString("id"))) return false;
+        }
+        return true;
+    }
+
+    private void returnSaveFailed(String message) {
+        busy = false;
+        activeReturnError = message == null || message.trim().isEmpty() ? "Unable to save this return receipt." : message;
+        feedback(false);
+        showReturnReceipt();
+        Toast.makeText(this, activeReturnError, Toast.LENGTH_LONG).show();
+    }
+
+    private void cleanupReturnPhotoFiles() {
+        for (JSONObject photo : activeReturnPhotos) {
+            File file = new File(photo.optString("path"));
+            if (file.isFile()) file.delete();
+        }
+    }
+
+    private void clearReturnDraft(boolean deletePhotos) {
+        captureReturnDraftFields();
+        if (deletePhotos) cleanupReturnPhotoFiles();
+        activeReturnRecord = null;
+        activeReturnOrder = null;
+        activeReturnItems = new JSONArray();
+        activeReturnPhotos.clear();
+        activeReturnIsNew = false;
+        activeReturnTracking = "";
+        activeReturnWarehouseId = "";
+        activeReturnCondition = "Unknown";
+        activeReturnDisposition = "quarantine";
+        activeReturnNotes = "";
+        activeReturnBin = "";
+        activeReturnError = "";
+    }
+
     private void showOutboundDashboard(boolean refresh) {
         screen = SCREEN_OUTBOUND;
         dashboardMode = SCREEN_OUTBOUND;
@@ -1809,6 +2841,8 @@ public class LauncherActivity extends Activity {
     private void handleHardwareScan(String barcode) {
         if (SCREEN_OUTBOUND.equals(screen)) {
             routeOutboundDashboardScan(barcode);
+        } else if (SCREEN_RETURNS.equals(screen)) {
+            lookupReturnTracking(barcode, false);
         } else if (SCREEN_OUTBOUND_SCANNER.equals(screen)) {
             if (activeOutboundPackage == null) recordOutboundPackage(barcode);
             else recordOutboundItem(barcode);
@@ -2000,6 +3034,10 @@ public class LauncherActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == RETURN_PHOTO_REQUEST) {
+            handleReturnPhotoResult(resultCode, data);
+            return;
+        }
         if (requestCode != OUTBOUND_PHOTO_REQUEST) return;
         if (resultCode != RESULT_OK || data == null) {
             String error = data == null ? "" : data.getStringExtra(PhotoCaptureActivity.EXTRA_ERROR);
@@ -2049,6 +3087,15 @@ public class LauncherActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == RETURN_CAMERA_PERMISSION_REQUEST) {
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) launchReturnPhotoCapture();
+            else {
+                activeReturnError = "Camera permission is required to take a return receipt photo.";
+                feedback(false);
+                showReturnReceipt();
+            }
+            return;
+        }
         if (requestCode != OUTBOUND_CAMERA_PERMISSION_REQUEST) return;
         if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) launchNativePhotoCapture();
         else {
@@ -2215,6 +3262,14 @@ public class LauncherActivity extends Activity {
     }
 
     private static PhotoPayload prepareOutboundPhoto(File file) throws Exception {
+        return preparePhoto(file, OUTBOUND_PHOTO_MAX_BYTES);
+    }
+
+    private static PhotoPayload prepareReturnPhoto(File file) throws Exception {
+        return preparePhoto(file, RETURN_PHOTO_MAX_BYTES);
+    }
+
+    private static PhotoPayload preparePhoto(File file, int maxBytes) throws Exception {
         Bitmap bitmap = BitmapFactory.decodeFile(file.getAbsolutePath());
         if (bitmap == null) throw new IllegalStateException("The package photo could not be decoded.");
         Bitmap working = orientPhoto(bitmap, file);
@@ -2227,17 +3282,17 @@ public class LauncherActivity extends Activity {
         }
         int quality = 86;
         byte[] bytes = compressJpeg(working, quality);
-        while (bytes.length > OUTBOUND_PHOTO_MAX_BYTES && quality > 46) {
+        while (bytes.length > maxBytes && quality > 46) {
             quality -= 10;
             bytes = compressJpeg(working, quality);
         }
-        while (bytes.length > OUTBOUND_PHOTO_MAX_BYTES && Math.max(working.getWidth(), working.getHeight()) > 900) {
+        while (bytes.length > maxBytes && Math.max(working.getWidth(), working.getHeight()) > 900) {
             Bitmap scaled = Bitmap.createScaledBitmap(working, Math.round(working.getWidth() * 0.8f), Math.round(working.getHeight() * 0.8f), true);
             if (scaled != working) working.recycle();
             working = scaled;
             bytes = compressJpeg(working, 70);
         }
-        if (bytes.length > OUTBOUND_PHOTO_MAX_BYTES) {
+        if (bytes.length > maxBytes) {
             working.recycle();
             throw new IllegalStateException("The package photo is too large. Move closer and take it again.");
         }
@@ -2616,7 +3671,7 @@ public class LauncherActivity extends Activity {
         page.addView(subtitle);
 
         LinearLayout card = Ui.card(this);
-        card.addView(Ui.text(this, "DataPlus Warehouse 2.2.0", 17, Ui.TEXT, true));
+        card.addView(Ui.text(this, "DataPlus Warehouse 2.4.0", 17, Ui.TEXT, true));
         TextView device = Ui.text(this, "Optimized for G47 · Android " + Build.VERSION.RELEASE, 13, Ui.MUTED, false);
         Ui.margin(device, 0, 5, 0, 15);
         card.addView(device);
@@ -2635,8 +3690,10 @@ public class LauncherActivity extends Activity {
 
     private void showAccountMenu(View anchor) {
         if (user == null) return;
+        if (SCREEN_RETURN_RECEIPT.equals(screen)) captureReturnDraftFields();
         PopupMenu menu = new PopupMenu(this, anchor);
         menu.getMenu().add("Refresh");
+        menu.getMenu().add("Switch operator");
         menu.getMenu().add("Open full DataPlus");
         menu.getMenu().add("Sign out");
         menu.setOnMenuItemClickListener(item -> {
@@ -2644,13 +3701,146 @@ public class LauncherActivity extends Activity {
             if ("Refresh".equals(title)) {
                 if (SCREEN_OUTBOUND_SCANNER.equals(screen) && currentOutboundSession != null) openOutboundAudit(currentOutboundSession.optString("id"));
                 else if (SCREEN_OUTBOUND.equals(screen)) showOutboundDashboard(true);
+                else if (SCREEN_RETURN_RECEIPT.equals(screen)) showReturnReceipt();
+                else if (SCREEN_RETURNS.equals(screen)) showReturnsDashboard(true);
                 else if (SCREEN_SCANNER.equals(screen) && currentAudit != null) openAudit(currentAudit.optString("id"));
                 else showDashboard(dashboardMode, true);
-            } else if ("Open full DataPlus".equals(title)) openWeb("/warehouse/mobile");
+            } else if ("Switch operator".equals(title)) showOperatorSwitcher();
+            else if ("Open full DataPlus".equals(title)) openWeb("/warehouse/mobile");
             else if ("Sign out".equals(title)) signOut();
             return true;
         });
         menu.show();
+    }
+
+    private void showOperatorSwitcher() {
+        if (busy) return;
+        busy = true;
+        Toast.makeText(this, "Loading warehouse operators…", Toast.LENGTH_SHORT).show();
+        api.get("/api/auth/warehouse-operators", new ApiClient.Callback() {
+            @Override public void onSuccess(JSONObject response) {
+                busy = false;
+                JSONArray operators = response.optJSONArray("operators");
+                if (operators == null || operators.length() == 0) {
+                    Toast.makeText(LauncherActivity.this, "No warehouse operators are available.", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                showOperatorList(operators);
+            }
+            @Override public void onError(ApiClient.ApiException error) {
+                busy = false;
+                if (error.isUnauthorized()) showLogin();
+                else Toast.makeText(LauncherActivity.this, error.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private void showOperatorList(JSONArray values) {
+        List<JSONObject> operators = jsonObjects(values);
+        String[] labels = new String[operators.size()];
+        for (int index = 0; index < operators.size(); index++) {
+            JSONObject operator = operators.get(index);
+            String label = operator.optString("name", operator.optString("username")) + "  ·  " + operator.optString("username");
+            if (operator.optBoolean("current")) label += "  (current)";
+            else if (!operator.optBoolean("pinConfigured")) label += "  (PIN not set)";
+            labels[index] = label;
+        }
+        modalOpen = true;
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("Switch warehouse operator")
+            .setItems(labels, (value, which) -> {
+                modalOpen = false;
+                JSONObject operator = operators.get(which);
+                if (operator.optBoolean("current")) {
+                    Toast.makeText(this, operator.optString("name") + " is already signed in.", Toast.LENGTH_SHORT).show();
+                } else if (!operator.optBoolean("pinConfigured")) {
+                    new AlertDialog.Builder(this)
+                        .setTitle("Warehouse PIN not set")
+                        .setMessage(operator.optString("name", operator.optString("username")) + " needs a warehouse PIN in System Settings before using fast switch.")
+                        .setPositiveButton("Close", null)
+                        .show();
+                } else showOperatorPinDialog(operator);
+            })
+            .setNegativeButton("Cancel", null)
+            .create();
+        dialog.setOnDismissListener(value -> { modalOpen = false; focusScanner(); });
+        dialog.show();
+    }
+
+    private void showOperatorPinDialog(JSONObject operator) {
+        modalOpen = true;
+        EditText pin = input("4 to 8 digit warehouse PIN", true);
+        pin.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        LinearLayout wrapper = Ui.column(this, 0);
+        wrapper.setPadding(Ui.dp(this, 20), Ui.dp(this, 4), Ui.dp(this, 20), 0);
+        wrapper.addView(Ui.text(this, "Username: " + operator.optString("username"), 13, Ui.MUTED, false));
+        Ui.margin(pin, 0, 10, 0, 0);
+        wrapper.addView(pin, Ui.matchWrap());
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("Switch to " + operator.optString("name", operator.optString("username")))
+            .setMessage("Enter the same warehouse PIN used at the desktop packing station.")
+            .setView(wrapper)
+            .setPositiveButton("Switch", null)
+            .setNegativeButton("Cancel", null)
+            .create();
+        dialog.setOnShowListener(value -> {
+            Button confirm = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            confirm.setOnClickListener(view -> {
+                String credential = pin.getText().toString();
+                if (!credential.matches("\\d{4,8}")) {
+                    pin.setError("Enter the 4 to 8 digit warehouse PIN.");
+                    return;
+                }
+                confirm.setEnabled(false);
+                confirm.setText("Switching…");
+                hideKeyboard(pin);
+                switchWarehouseOperator(operator, credential, pin, dialog, confirm);
+            });
+            pin.requestFocus();
+            dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        });
+        dialog.setOnDismissListener(value -> { modalOpen = false; focusScanner(); });
+        dialog.show();
+    }
+
+    private void switchWarehouseOperator(JSONObject operator, String credential, EditText pinInput, AlertDialog dialog, Button confirm) {
+        busy = true;
+        JSONObject body = new JSONObject();
+        try {
+            body.put("username", operator.optString("username"));
+            body.put("credentialType", "pin");
+            body.put("warehouseLogin", true);
+            body.put("pin", credential);
+        } catch (Exception ignored) {}
+        api.post("/api/auth/login", body, new ApiClient.Callback() {
+            @Override public void onSuccess(JSONObject response) {
+                busy = false;
+                JSONObject nextUser = response.optJSONObject("user");
+                if (nextUser != null) user = nextUser;
+                preferences.edit().putString("last_username", operator.optString("username")).apply();
+                updateAccountLabel();
+                dialog.dismiss();
+                Toast.makeText(LauncherActivity.this, "Switched to " + operator.optString("name", operator.optString("username")) + ".", Toast.LENGTH_SHORT).show();
+                refreshAfterOperatorSwitch();
+            }
+            @Override public void onError(ApiClient.ApiException error) {
+                busy = false;
+                confirm.setEnabled(true);
+                confirm.setText("Switch");
+                pinInput.setError(error.getMessage());
+                feedback(false);
+            }
+        });
+    }
+
+    private void refreshAfterOperatorSwitch() {
+        if (SCREEN_RETURN_RECEIPT.equals(screen)) showReturnReceipt();
+        else if (SCREEN_RETURNS.equals(screen)) showReturnsDashboard(false);
+        else if (SCREEN_OUTBOUND_SCANNER.equals(screen)) showOutboundScanner();
+        else if (SCREEN_OUTBOUND.equals(screen)) showOutboundDashboard(false);
+        else if (SCREEN_SCANNER.equals(screen) && currentAudit != null) showScanner();
+        else if (SCREEN_AUDITS.equals(screen) || SCREEN_RECEIVING.equals(screen)) showDashboard(screen, false);
+        else showMore();
     }
 
     private void signOut() {
@@ -2671,6 +3861,8 @@ public class LauncherActivity extends Activity {
             currentOutboundSession = null;
             outboundScans = new JSONArray();
             activeOutboundPackage = null;
+            clearReturnDraft(true);
+            recentReturnReceipts = new JSONArray();
             showLogin();
         });
     }
@@ -2774,7 +3966,7 @@ public class LauncherActivity extends Activity {
         scanBuffer.setLength(0);
         lastScanKeyAt = 0;
         setScannerCaptureText("");
-        if (scannerCapture != null && isHardwareScannerScreen()) scannerCapture.setHint(SCREEN_OUTBOUND.equals(screen) || (SCREEN_OUTBOUND_SCANNER.equals(screen) && activeOutboundPackage == null) ? "Waiting for tracking barcode" : "Waiting for barcode");
+        if (scannerCapture != null && isHardwareScannerScreen()) scannerCapture.setHint(SCREEN_RETURNS.equals(screen) ? "Waiting for return tracking barcode" : SCREEN_OUTBOUND.equals(screen) || (SCREEN_OUTBOUND_SCANNER.equals(screen) && activeOutboundPackage == null) ? "Waiting for tracking barcode" : "Waiting for barcode");
         if (scannerStatus != null && isHardwareScannerScreen()) {
             scannerStatus.setText("Scanner input active · press either G47 trigger");
             scannerStatus.setTextColor(Ui.SUCCESS);
@@ -2922,7 +4114,7 @@ public class LauncherActivity extends Activity {
     }
 
     private boolean isHardwareScannerScreen() {
-        return SCREEN_SCANNER.equals(screen) || SCREEN_OUTBOUND.equals(screen) || SCREEN_OUTBOUND_SCANNER.equals(screen);
+        return SCREEN_SCANNER.equals(screen) || SCREEN_OUTBOUND.equals(screen) || SCREEN_OUTBOUND_SCANNER.equals(screen) || SCREEN_RETURNS.equals(screen);
     }
 
     private void feedback(boolean success) {
