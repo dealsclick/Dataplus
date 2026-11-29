@@ -6107,7 +6107,7 @@ async function recoverStalledTikTokOperationJobs() {
       and updated_at <= now() - case
         when coalesce(raw ->> 'workerTask', '') = 'tiktok-webhook' then interval '2 minutes'
         when coalesce(raw ->> 'workerTask', '') = 'tiktok-order-identity-repair' then interval '10 minutes'
-        else interval '3 minutes'
+        else interval '20 minutes'
       end
     returning job_id, raw ->> 'workerTask' as worker_task
   `);

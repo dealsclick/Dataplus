@@ -226,6 +226,7 @@ async function main() {
   assert.match(activeJobDatabaseSource, /tiktok-orders', 'tiktok-returns', 'tiktok-webhook/, 'TikTok queue compaction must cover orders, returns, and webhook reconciliation');
   assert.match(activeJobDatabaseSource, /operations_jobs_tiktok_active_singleton_v2_idx/, 'PostgreSQL must enforce one active TikTok operational sync per account and task');
   assert.match(activeJobDatabaseSource, /async function recoverStalledTikTokOperationJobs/, 'Stalled TikTok intake must request an automatic retry');
+  assert.match(activeJobDatabaseSource, /tiktok-order-identity-repair'[\s\S]*interval '10 minutes'[\s\S]*else interval '20 minutes'/, 'Operational TikTok order intake must allow long package hydration work before requesting stall recovery.');
   assert.match(activeJobDatabaseSource, /tiktok-order-identity-repair/, 'TikTok identity repair must retain restart and stall recovery safeguards.');
   assert.match(activeJobDatabaseSource, /channelAccountId/, 'TikTok repair queries must support seller-account isolation.');
   assert.match(activeJobDatabaseSource, /historicalBackfill = null/, 'Historical TikTok backfills must not block live operational imports');
@@ -248,6 +249,7 @@ async function main() {
   assert.equal(tiktokChannelSource.includes('Shop setup submitted'), true, 'TikTok setup must display the submitted steps and job evidence.');
   assert.equal(tiktokChannelSource.includes('Setup running'), true, 'TikTok setup must make active setup work visible and prevent an ambiguous duplicate submission.');
   const tiktokMarketplaceSource = fs.readFileSync(path.join(__dirname, '..', 'lib', 'tiktok-marketplace.js'), 'utf8');
+  assert.match(tiktokMarketplaceSource, /latest\?\.autoRecoveryRequested === true\) throw error/, 'Watchdog-controlled TikTok stops must reach the worker retry handler instead of being finalized as stopped.');
   assert.match(tiktokMarketplaceSource, /data->>'state' = 'pending'[\s\S]*limit 500/, 'Webhook reconciliation must read pending events directly in bounded database batches.');
   assert.match(tiktokMarketplaceSource, /queue\('webhook', \{ accountId, actor:/, 'Webhook receipt must queue one account-level catch-up job instead of one job per event.');
   assert.equal(tiktokMarketplaceSource.includes('launchOverrides:'), true, 'TikTok launch jobs must retain live-session merchant SKU and quantity overrides.');
