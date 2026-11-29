@@ -35,6 +35,7 @@ const POLL_MS = Math.max(1000, Number(process.env.DATAPLUS_WORKER_POLL_MS || 500
 const HEARTBEAT_MS = Math.max(1000, Number(process.env.DATAPLUS_WORKER_HEARTBEAT_MS || POLL_MS) || POLL_MS);
 const RUN_ONCE = ["1", "true", "yes"].includes(String(process.env.DATAPLUS_WORKER_ONCE || "").toLowerCase());
 const EXIT_AFTER_JOB = ["1", "true", "yes"].includes(String(process.env.DATAPLUS_WORKER_EXIT_AFTER_JOB || "").toLowerCase());
+const SUPERVISED = ["1", "true", "yes"].includes(String(process.env.DATAPLUS_WORKER_SUPERVISED || "").toLowerCase());
 const WORKER_RECYCLE_RSS_BYTES = Math.max(0, Number(
   process.env.DATAPLUS_WORKER_RECYCLE_RSS_MB || (WORKER_LANE === "background" ? 384 : 0)
 ) || 0) * 1024 * 1024;
@@ -2952,7 +2953,10 @@ main()
   })
   .finally(async () => {
     if (RUN_ONCE || EXIT_AFTER_JOB) {
-      await writeHeartbeat("stopped", null, true).catch(() => {});
+      // The supervisor immediately replaces disposable children after each job.
+      // Keep the lane online during that handoff so health checks do not report a
+      // false outage between the old child's exit and the new child's startup.
+      await writeHeartbeat(EXIT_AFTER_JOB && SUPERVISED ? "restarting" : "stopped", null, true).catch(() => {});
       laneOwnership?.release(true);
       await postgres.closePool();
     }

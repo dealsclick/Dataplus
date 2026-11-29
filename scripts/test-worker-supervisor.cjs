@@ -39,6 +39,11 @@ assert.match(serverSource, /const background = body\.background === true \|\| di
 assert.match(serverSource, /queueProductDumpPipeline[\s\S]+importType: "sku-creation"[\s\S]+importType: "commercial-refresh"/, "datadump pipelines persist separate SKU creation and commercial refresh jobs");
 assert.match(workerSource, /importType === "sku-creation"[\s\S]+discoverySummary\.scanned/, "creation-only completion uses discovery progress instead of the commercial summary");
 assert.match(workerSource, /requeueProductDumpAfterTransientFailure/, "transient datadump interruptions are requeued automatically");
+assert.match(
+  workerSource,
+  /EXIT_AFTER_JOB\s*&&\s*SUPERVISED\s*\?\s*["']restarting["']\s*:\s*["']stopped["']/,
+  "supervised child recycling must keep the worker lane online during handoff"
+);
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "dataplus-worker-proc-"));
 function fakeProcess(pid, rssKb, children = []) {
