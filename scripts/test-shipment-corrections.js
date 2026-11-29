@@ -301,3 +301,18 @@ test("unship endpoint preserves a second shipped line, cost and actual operator"
   assert.equal(saved.shipments[0].reopenedBy, "Taylor");
   assert.equal(saved.shipmentCorrection.active, true);
 });
+
+test("unship endpoint rejects TikTok source-managed packages", async () => {
+  const order = { id: "tiktok-order", source: "TikTok Shop", shipments: [{ id: "package", status: "shipped" }] };
+  const marker = serverSource.indexOf('parts[5] === "unship"');
+  const start = serverSource.lastIndexOf('\n  if (req.method', marker);
+  const end = serverSource.indexOf('\n  if (req.method', marker);
+  const result = await vm.runInNewContext(`(async () => { ${serverSource.slice(start, end)} })()`, {
+    req: { method: "POST" }, res: {}, parts: ["api", "orders", "tiktok-order", "shipments", "package", "unship"],
+    postgres: { isPostgresEnabled: () => true, readOrderByKey: async () => order },
+    parseBody: async () => ({ reason: "Incorrect shipment" }), authUser: { name: "Taylor" },
+    sendJson: (_res, status, body) => ({ status, body })
+  });
+  assert.equal(result.status, 409);
+  assert.match(result.body.error, /source-managed/);
+});

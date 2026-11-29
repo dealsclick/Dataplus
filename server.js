@@ -25473,8 +25473,8 @@ function getTikTokMarketplace() {
       if (shipmentStateCorrected) addOrderWorkflowEvent(merged, {
         step: 'tiktok_shipment_state_corrected',
         status: 'warning',
-        title: 'TikTok shipment state corrected',
-        message: 'TikTok still reports this order awaiting shipment. DataPlus reopened fulfillment because the package ID had no tracking, ship time, or carrier-collection evidence.',
+        title: 'TikTok CBT state synchronized',
+        message: 'TikTok still reports this order awaiting shipment. DataPlus synchronized fulfillment to TikTok because the CBT package ID had no tracking, ship time, or carrier-collection evidence.',
         user: 'TikTok Shop order import'
       });
       if (!existing && postgres.isPostgresEnabled()) {
@@ -76685,6 +76685,9 @@ async function handleApi(req, res) {
     body.user = authUser?.name || authUser?.username || "System";
     const order = await postgres.readOrderByKey(parts[2]);
     if (!order) return notFound(res);
+    if (["tiktok", "tiktok shop"].includes(String(order.source || order.channelSource || "").trim().toLowerCase())) {
+      return sendJson(res, 409, { error: "TikTok Shipping and Collection by TikTok states are source-managed. Refresh the order from TikTok instead of unshipping it locally." });
+    }
     order.shipments = Array.isArray(order.shipments) ? order.shipments : [];
     order.fulfillmentLines = Array.isArray(order.fulfillmentLines) ? order.fulfillmentLines : [];
     const shipment = order.shipments.find((row) => String(row.id || "") === parts[4]);

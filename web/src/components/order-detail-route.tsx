@@ -316,6 +316,26 @@ function OrderDetailWorkspace() {
     return () => { cancelled = true; window.clearTimeout(timer) }
   }, [skuEditValue, skuEditLine])
   async function refreshOrder() {
+    if (isTikTokOrder) {
+      const orderExternal = (order?.external || {}) as Record<string, unknown>
+      const marketplaceOrderId = String(order?.marketplaceOrderId || orderExternal.orderId || "").trim()
+      const accountId = String(order?.channelAccountId || "").trim()
+      if (!marketplaceOrderId || !accountId) return load()
+      setLoading(true)
+      try {
+        const result = await api<{ message?: string }>("/api/tiktok/jobs/orders", {
+          method: "POST",
+          body: JSON.stringify({ accountId, orderIds: [marketplaceOrderId], reconcileExisting: true })
+        })
+        await load()
+        toast.success(result.message || "TikTok order status refresh queued. CBT package and carrier-handoff status will be synchronized from TikTok.")
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Unable to refresh this order from TikTok.")
+      } finally {
+        setLoading(false)
+      }
+      return
+    }
     if (!isWalmartOrder) return load()
     setLoading(true)
     try {
@@ -735,7 +755,7 @@ function OrderDetailWorkspace() {
   const walmartCancellationRequest = (walmartExternal.walmartCancellationRequest || {}) as Record<string, unknown>
   const walmartCancellationStatus = String(walmartCancellationRequest.status || "").toLowerCase()
   const walmartCancellationEvent = String(walmartCancellationRequest.subEventType || walmartCancellationRequest.eventType || "").toUpperCase()
-  const unshippableShipments = shipments.filter((shipment) => ["fulfilled", "shipped", "delivered"].includes(String(shipment.status || "").toLowerCase()))
+  const unshippableShipments = isTikTokOrder ? [] : shipments.filter((shipment) => ["fulfilled", "shipped", "delivered"].includes(String(shipment.status || "").toLowerCase()))
   const activeTrackedShipments = shipments.filter((shipment) => {
     const status = String(shipment.status || "").toLowerCase()
     const voidStatus = String(shipment.voidStatus || "").toLowerCase()

@@ -184,6 +184,7 @@ async function main() {
   assert.equal(recoverTikTokAuthorizationState({ state: '', recoveryState: 'production', appKey: 'production-key', configured: configuredAppKeys }), '');
   assert.equal(recoverTikTokAuthorizationState({ state: '', recoveryState: 'production.legacy-state', appKey: 'production-key', configured: configuredAppKeys }), '');
   const tiktokChannelSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'src', 'components', 'tiktok-channel.tsx'), 'utf8');
+  const orderDetailSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'src', 'components', 'order-detail-route.tsx'), 'utf8');
   assert.equal(tiktokChannelSource.includes('onSave(channel.id, { settings:'), false, 'TikTok channel settings must use the flat PATCH /api/channels/:id contract.');
   assert.equal(tiktokChannelSource.includes('Add another TikTok account'), true, 'TikTok settings must expose a clear multi-account authorization action.');
   assert.equal(tiktokChannelSource.includes('Use account'), true, 'TikTok settings must expose explicit seller-account selection.');
@@ -282,6 +283,9 @@ async function main() {
   assert.equal(tiktokMarketplaceSource.includes("const canAdvance = failed === 0"), true, 'TikTok order checkpoints must not advance past failed order rows.');
   assert.equal(tiktokMarketplaceSource.includes("'/order/202507/orders'"), true, 'TikTok order imports must hydrate current full order details.');
   assert.equal(tiktokMarketplaceSource.includes('const targetedOrderIds = [...new Set(array(payload.orderIds).map(text).filter(Boolean))]'), true, 'Targeted TikTok reconciliation must hydrate requested order IDs without scanning a date range.');
+  assert.equal(serverSource.includes('TikTok Shipping and Collection by TikTok states are source-managed.'), true, 'TikTok source-managed packages must not be locally unshipped.');
+  assert.equal(orderDetailSource.includes('orderIds: [marketplaceOrderId]'), true, 'Refreshing a TikTok order must request an exact channel reconciliation.');
+  assert.equal(orderDetailSource.includes('const unshippableShipments = isTikTokOrder ? []'), true, 'TikTok source-managed packages must not expose the local unship action.');
   assert.equal(tiktokMarketplaceSource.includes("await importOrderDetails(targetedOrderIds.map(id => ({ id })), 'Targeted reconciliation')"), true, 'Targeted TikTok reconciliation must use the normal order persistence and package-evidence path.');
   assert.equal(tiktokMarketplaceSource.includes('/fulfillment/202309/packages/'), true, 'TikTok combined orders must hydrate package membership from Get Package Detail.');
   assert.match(tiktokMarketplaceSource, /retryable: false,\s+timeoutMs: 10_000/, 'Optional combined-package evidence must not stall order intake behind upstream retries');
@@ -324,7 +328,6 @@ async function main() {
   assert.equal(tiktokLabelDialogSource.includes('Shipping label + packing slip'), true, 'TikTok package documents must default to a warehouse-ready combined packet.');
   assert.equal(tiktokLabelDialogSource.includes('Combined TikTok shipment'), true, 'TikTok label generation must identify a platform-approved combined shipment.');
   assert.equal(tiktokLabelDialogSource.includes('Arrange and purchase shared label'), true, 'Combined TikTok orders must use one explicit shared-label action.');
-  const orderDetailSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'src', 'components', 'order-detail-route.tsx'), 'utf8');
   assert.equal(orderDetailSource.includes('TikTokShippingLabelDialog'), true, 'TikTok orders must open the TikTok shipping label workflow.');
   assert.equal(orderDetailSource.includes('onClick={openShippingLabelWorkflow}'), true, 'The primary order label button must use the TikTok-aware shipping workflow.');
   assert.equal(orderDetailSource.includes('usesTikTokShipping ? "Print TikTok label" : "Print shipping label"'), true, 'TikTok Shipping orders must label the primary action clearly.');
