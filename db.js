@@ -13327,6 +13327,55 @@ async function readOrdersByIds(orderIds = []) {
   return orders.rows.map((row) => orderRowToState(row, byOrder.get(row.order_id) || []));
 }
 
+async function readOrdersByLiveEventIds(eventIds = [], options = {}) {
+  const client = getPool();
+  const normalizedEventIds = [...new Set((Array.isArray(eventIds) ? eventIds : [eventIds])
+    .map((value) => nullableString(value)?.toLowerCase())
+    .filter(Boolean))];
+  if (!client || !normalizedEventIds.length) return [];
+  await initRelationalSchema();
+  const limit = Math.max(1, Math.min(50000, Number(options.limit || 5000) || 5000));
+  const dateFrom = nullableString(options.dateFrom);
+  const params = [normalizedEventIds];
+  const candidateWhere = ["lower(coalesce(status, '')) <> 'deleted'"];
+  if (dateFrom) {
+    params.push(dateFrom);
+    candidateWhere.push(`(order_date >= $${params.length}::date
+      or (order_date is null and coalesce(created_at, updated_at) >= $${params.length}::date))`);
+  }
+  params.push(limit);
+  const limitParameter = params.length;
+  const result = await client.query(`
+    with candidate_orders as materialized (
+      select order_id, raw, order_date, created_at
+      from order_records
+      where ${candidateWhere.join(" and ")}
+    ), matched_orders as (
+      select candidate.order_id
+      from candidate_orders candidate
+      where (
+        (case when jsonb_typeof(candidate.raw #> '{tiktokLive,contentIds}') = 'array' then candidate.raw #> '{tiktokLive,contentIds}' else '[]'::jsonb end) ?| $1::text[]
+        or (case when jsonb_typeof(candidate.raw #> '{external,tiktokLive,contentIds}') = 'array' then candidate.raw #> '{external,tiktokLive,contentIds}' else '[]'::jsonb end) ?| $1::text[]
+        or (case when jsonb_typeof(candidate.raw #> '{ebayLive,eventIds}') = 'array' then candidate.raw #> '{ebayLive,eventIds}' else '[]'::jsonb end) ?| $1::text[]
+        or (case when jsonb_typeof(candidate.raw #> '{external,ebayLive,eventIds}') = 'array' then candidate.raw #> '{external,ebayLive,eventIds}' else '[]'::jsonb end) ?| $1::text[]
+      )
+      union
+      select candidate.order_id
+      from candidate_orders candidate
+      join order_line_items live_event_line on live_event_line.order_id = candidate.order_id
+      where lower(coalesce(live_event_line.raw->>'tiktokLiveContentId', '')) = any($1::text[])
+        or lower(coalesce(live_event_line.raw->>'channelEventId', '')) = any($1::text[])
+        or lower(coalesce(live_event_line.raw->>'ebayLiveEventId', '')) = any($1::text[])
+    )
+    select candidate.order_id
+    from candidate_orders candidate
+    join matched_orders using (order_id)
+    order by candidate.order_date desc nulls last, candidate.created_at desc, candidate.order_id
+    limit $${limitParameter}
+  `, params);
+  return readOrdersByIds(result.rows.map((row) => row.order_id));
+}
+
 async function readOpenPurchaseRequirementOrders(orderIds = []) {
   const client = getPool();
   const ids = [...new Set((Array.isArray(orderIds) ? orderIds : [])
@@ -23820,6 +23869,7 @@ module.exports = {
   readOrderLinesBySkus,
   findOrderLineCostReconciliationCandidates,
   readOrdersByIds,
+  readOrdersByLiveEventIds,
   readOpenPurchaseRequirementOrders,
   readOrdersByFulfillmentRouteIds,
   readOrdersByShipmentGroupId,

@@ -13951,11 +13951,8 @@ async function relatedLiveSessionOrders(session = {}, options = {}) {
   let recentOrders;
   if (eventIds.size) {
     const [eventOrders, explicitlyLinkedOrders] = await Promise.all([
-      postgres.listOrders({
-        channel,
+      postgres.readOrdersByLiveEventIds([...eventIds], {
         dateFrom,
-        liveEventIds: [...eventIds],
-        includeOpenWork: false,
         limit: readLimit
       }),
       linkedOrderIds.size
@@ -63668,7 +63665,6 @@ async function handleApi(req, res) {
         const eventSummary = tiktokLiveEventSummary(event, scopedSessions);
         if (eventSummary.status !== "ended") return sendJson(res, 409, { error: "Automatic order allocation is available after the TikTok LIVE event ends." });
         const eventOrders = await tiktokLiveEventOrders(event, null, { readLimit: 50000 });
-        await enrichLiveOrderCatalogIdentities(eventOrders, "tiktok_live");
         const receivedSourceItems = sourceItems.map((item) => ({
           ...item,
           incomingQty: 0,
@@ -64597,7 +64593,6 @@ async function handleApi(req, res) {
         const eventSummary = tiktokLiveEventSummary(postEvent, []);
         if (eventSummary.status !== "ended") return sendJson(res, 409, { error: "Automatic PO allocation is available after the TikTok LIVE event ends." });
         postEventOrders = await tiktokLiveEventOrders(postEvent, null, { readLimit: 50000 });
-        await enrichLiveOrderCatalogIdentities(postEventOrders, "tiktok_live");
         sourceItems = sourceItems.map((item) => ({
           ...item,
           incomingQty: 0,
