@@ -13945,6 +13945,43 @@ function liveSessionOrderSummary(order = {}, session = {}) {
   };
 }
 
+function liveSessionOrderRevenue(orders = []) {
+  let revenue = 0;
+  let pricedUnits = 0;
+  for (const order of Array.isArray(orders) ? orders : []) {
+    const status = String(order.status || order.fulfillmentStatus || order.orderStatus || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+    if (["canceled", "cancelled", "rejected", "void", "voided", "refunded", "fully_refunded"].includes(status)) continue;
+    for (const line of Array.isArray(order.items) ? order.items : Array.isArray(order.lineItems) ? order.lineItems : []) {
+      const units = Math.max(0, Number(line.quantity ?? line.qty ?? 0)) * Math.max(1, Number(line.inventoryMultiplier || 1));
+      const rawPrice = line.price ?? line.unitPrice ?? line.salePrice ?? line.itemPrice;
+      if (!units || rawPrice === null || rawPrice === undefined || rawPrice === "" || !Number.isFinite(Number(rawPrice))) continue;
+      revenue += units * Math.max(0, Number(rawPrice));
+      pricedUnits += units;
+    }
+  }
+  return {
+    revenue: pricedUnits > 0 ? Math.round(revenue * 100) / 100 : null,
+    pricedUnits: Math.round(pricedUnits * 1000) / 1000
+  };
+}
+
+function liveSessionRevenueContext(tiktokRecord = {}, orders = []) {
+  const metricRevenue = tiktokRecord?.metrics?.gmv ?? tiktokRecord?.gmv;
+  if (metricRevenue !== null && metricRevenue !== undefined && metricRevenue !== "" && Number.isFinite(Number(metricRevenue))) {
+    return {
+      revenue: Math.max(0, Number(metricRevenue)),
+      revenueSource: "tiktok_live_gmv",
+      currency: String(tiktokRecord?.metrics?.currency || tiktokRecord?.currency || "USD")
+    };
+  }
+  const imported = liveSessionOrderRevenue(orders);
+  return {
+    revenue: imported.revenue,
+    revenueSource: imported.revenue === null ? "" : "imported_order_lines",
+    currency: String(tiktokRecord?.metrics?.currency || tiktokRecord?.currency || "USD")
+  };
+}
+
 async function relatedLiveSessionOrders(session = {}, options = {}) {
   const channel = normalizeLiveInventoryChannel(session.channel);
   if (!channel) return [];
@@ -14148,6 +14185,9 @@ function liveSessionItemFromPurchaseOrderLine(po = {}, line = {}, index = 0, req
   const orderedQty = Math.max(0, Number(line.qty ?? line.quantity ?? 0) - Number(line.canceledQty || 0) - Number(line.reSourcedQty || 0));
   const receivedQty = Math.max(0, Number(line.receivedQty || 0));
   const availableQty = Math.max(orderedQty, receivedQty);
+  const rawUnitCost = line.unitCost ?? line.estimatedUnitCost ?? line.cost;
+  const isFreeItem = line.isFreeItem === true;
+  const unitCostKnown = isFreeItem || (rawUnitCost !== null && rawUnitCost !== undefined && rawUnitCost !== "" && Number.isFinite(Number(rawUnitCost)));
   return {
     id: `${po.id}:${sourceLineId}`,
     sourceType: "purchase_order",
@@ -14170,7 +14210,11 @@ function liveSessionItemFromPurchaseOrderLine(po = {}, line = {}, index = 0, req
     incomingQty: Math.max(0, orderedQty - receivedQty),
     sourceAvailableQty: availableQty,
     requestedQty: requestedLiveSessionQuantity(requested, [sourceLineId, line.id, line.productId, line.sku], availableQty),
-    unitCost: Number(line.unitCost ?? line.cost ?? 0)
+    unitCost: unitCostKnown ? Math.max(0, Number(rawUnitCost || 0)) : 0,
+    unitCostKnown,
+    costSource: "purchase_order",
+    isFreeItem,
+    freeItemReason: String(line.freeItemReason || "")
   };
 }
 
@@ -63727,11 +63771,15 @@ async function handleApi(req, res) {
     const eventAccountId = String(url.searchParams.get("accountId") || "").trim();
     const eventLiveId = String(url.searchParams.get("liveId") || "").trim();
     const postEventAllocation = allocationMode === "post_event_orders";
+    const liveEventSource = allocationMode === "live_event_source";
     if (!["purchase_order", "warehouse_audit", "previous_session"].includes(sourceType) || !sourceId) {
       return sendJson(res, 400, { error: "Choose a purchase order, warehouse audit, or previous live session." });
     }
     if (postEventAllocation && (sourceType !== "purchase_order" || !eventAccountId || !eventLiveId)) {
       return sendJson(res, 400, { error: "Choose a purchase order for the ended TikTok LIVE event." });
+    }
+    if (liveEventSource && (sourceType !== "purchase_order" || !eventAccountId || !eventLiveId)) {
+      return sendJson(res, 400, { error: "Choose a purchase order for the active TikTok LIVE event." });
     }
     const scope = liveSessionScope(req);
     if (!scope.legacy) return sendJson(res, 409, { error: "Live inventory operations remain available only for LINQ while company isolation is completed." });
@@ -63830,10 +63878,13 @@ async function handleApi(req, res) {
         ? liveSessionWithAudit(session, availabilityAudit)
         : session
     )) : scopedSessions;
-    const previewItems = smartAllocation?.items || (sourceType === "previous_session"
+    const availabilityItems = sourceType === "previous_session"
       ? sourceItems
-      : liveSessionLedger.sourceAvailabilityItems(sourceItems, availabilitySessions));
-    const total = (field) => previewItems.reduce((sum, item) => sum + Math.max(0, Number(item[field] || 0)), 0);
+      : liveSessionLedger.sourceAvailabilityItems(sourceItems, availabilitySessions);
+    const previewItems = liveEventSource ? [] : smartAllocation?.items || availabilityItems;
+    const summaryItems = liveEventSource ? availabilityItems : previewItems;
+    const total = (field) => summaryItems.reduce((sum, item) => sum + Math.max(0, Number(item[field] || 0)), 0);
+    const sourceCost = liveSessionLedger.inventoryCostSummary(summaryItems, "allocatableQty");
     return sendJson(res, 200, {
       source,
       items: previewItems,
@@ -63846,8 +63897,11 @@ async function handleApi(req, res) {
         sourceUnits: total("sourceAvailableQty"),
         committedUnits: total("sourceCommittedQty"),
         availableUnits: total("allocatableQty"),
-        availableItems: previewItems.filter((item) => Number(item.allocatableQty || 0) > 0).length,
-        exhaustedItems: previewItems.filter((item) => Number(item.sourceAvailableQty || 0) > 0 && Number(item.allocatableQty || 0) <= 0).length,
+        availableCost: sourceCost.cost,
+        costedUnits: sourceCost.costedUnits,
+        missingCostUnits: sourceCost.missingCostUnits,
+        availableItems: summaryItems.filter((item) => Number(item.allocatableQty || 0) > 0).length,
+        exhaustedItems: summaryItems.filter((item) => Number(item.sourceAvailableQty || 0) > 0 && Number(item.allocatableQty || 0) <= 0).length,
         ...(smartAllocation?.summary || {})
       }
     });
@@ -64165,19 +64219,76 @@ async function handleApi(req, res) {
     if (meaningfulChange) {
       const now = new Date().toISOString();
       let liveOrders = [];
+      let liveSourceInput = null;
       if (shouldFinalize) {
         const createdAt = new Date(target.startedAt || target.createdAt || Date.now());
         liveOrders = await postgres.listOrders({ channel: "tiktok_live", dateFrom: new Date(createdAt.getTime() - 86_400_000).toISOString().slice(0, 10), includeOpenWork: true, limit: 50000 });
+        if (String(target.sourceReconciliation?.mode || "") === "live_event_source") {
+          const purchaseOrderKey = String(target.sourcePurchaseOrderId || target.sourceId || target.sourcePurchaseOrderNumber || "").trim();
+          const purchaseOrder = purchaseOrderKey ? await postgres.readPurchaseOrderByKey(purchaseOrderKey) : null;
+          if (!purchaseOrder) return sendJson(res, 409, { error: "The source purchase order for this TikTok LIVE session could not be found." });
+          const eventOrders = await relatedLiveSessionOrders(target, { readLimit: 50000 });
+          liveSourceInput = {
+            items: (purchaseOrder.items || []).map((line, index) => liveSessionItemFromPurchaseOrderLine(purchaseOrder, line, index, new Map())).map((item) => ({
+              ...item,
+              incomingQty: 0,
+              sourceAvailableQty: Math.max(0, Number(item.receivedQty || 0)),
+              requestedQty: 0
+            })),
+            orders: eventOrders
+          };
+        }
       }
       const mutation = await postgres.mutateLiveSessionsAtomically((sessions) => {
         let nextTarget = target;
         let workingSessions = sessions;
+        if (liveSourceInput) {
+          const scopedForAllocation = liveSessionRowsForScope(workingSessions, scope);
+          const availableSourceItems = liveSessionLedger.sourceAvailabilityItems(liveSourceInput.items, scopedForAllocation, { excludeSessionId: target.id });
+          const sourceAvailableUnits = availableSourceItems.reduce((sum, item) => sum + Math.max(0, Number(item.allocatableQty || 0)), 0);
+          const plan = liveSessionLedger.smartPurchaseOrderAllocation(liveSourceInput.items, liveSourceInput.orders, scopedForAllocation, { excludeSessionId: target.id });
+          const allocatedItems = liveSessionLedger.allocateRequestedItems(plan.items, workingSessions, { excludeSessionId: target.id });
+          const sourceAllocatedUnits = allocatedItems.reduce((sum, item) => sum + Math.max(0, Number(item.reservedQty || 0)), 0);
+          nextTarget = liveSessionLedger.sessionTotals({
+            ...nextTarget,
+            items: allocatedItems,
+            sourceReconciliation: {
+              ...(nextTarget.sourceReconciliation || {}),
+              mode: "post_event_orders",
+              previousMode: "live_event_source",
+              status: "matched",
+              matchedAt: now,
+              matchedBy: "DataPlus Studio",
+              sourceAvailableUnits,
+              sourceAllocatedUnits,
+              sourceRemainingUnits: Math.max(0, sourceAvailableUnits - sourceAllocatedUnits),
+              ...plan.summary,
+              unmatched: plan.unmatched,
+              ambiguous: plan.ambiguous
+            }
+          });
+          workingSessions = workingSessions.map((row) => String(row.id) === String(target.id) ? nextTarget : row);
+        }
         if (shouldFinalize) {
-          const scoped = liveSessionRowsForScope(sessions, scope);
+          const scoped = liveSessionRowsForScope(workingSessions, scope);
           const reconciled = liveSessionLedger.reconcileLiveSessions(scoped, liveOrders);
           const reconciledById = new Map(reconciled.map((row) => [String(row.id), row]));
-          workingSessions = sessions.map((row) => reconciledById.get(String(row.id)) || row);
-          nextTarget = reconciledById.get(String(target.id)) || target;
+          workingSessions = workingSessions.map((row) => reconciledById.get(String(row.id)) || row);
+          nextTarget = reconciledById.get(String(target.id)) || nextTarget;
+          if (liveSourceInput) {
+            const financials = liveSessionLedger.sessionProfitAndLoss(
+              nextTarget,
+              { ...liveSessionRevenueContext(studio, liveSourceInput.orders), calculatedAt: now }
+            );
+            nextTarget = {
+              ...nextTarget,
+              sourceReconciliation: {
+                ...(nextTarget.sourceReconciliation || {}),
+                financials
+              }
+            };
+            workingSessions = workingSessions.map((row) => String(row.id) === String(target.id) ? nextTarget : row);
+          }
         }
         const repairedItems = shouldRepairStaleClosure ? (nextTarget.items || []).map((item) => {
           const measured = liveSessionLedger.itemMetrics(item);
@@ -64660,12 +64771,17 @@ async function handleApi(req, res) {
   if (req.method === "POST" && url.pathname === "/api/live-sessions" && postgres.isPostgresEnabled()) {
     const body = await parseBody(req);
     const sourceType = String(body.sourceType || "extra_items").trim().toLowerCase();
-    const postEventAllocation = String(body.allocationMode || "").trim().toLowerCase() === "post_event_orders";
+    const allocationMode = String(body.allocationMode || "").trim().toLowerCase();
+    const postEventAllocation = allocationMode === "post_event_orders";
+    const liveEventSource = allocationMode === "live_event_source";
     if (!["extra_items", "purchase_order", "warehouse_audit", "previous_session", "manual_skus"].includes(sourceType)) {
       return sendJson(res, 400, { error: "Choose a purchase order, warehouse audit, previous session, manual SKUs, or an extra-items scan." });
     }
     if (postEventAllocation && sourceType !== "purchase_order") {
       return sendJson(res, 400, { error: "Ended-event order reconciliation requires a purchase order source." });
+    }
+    if (liveEventSource && sourceType !== "purchase_order") {
+      return sendJson(res, 400, { error: "An active TikTok LIVE can be source-linked only to a purchase order." });
     }
     const scope = liveSessionScope(req);
     if (!scope.legacy) return sendJson(res, 409, { error: "Live inventory operations remain available only for LINQ while company isolation is completed." });
@@ -64756,6 +64872,7 @@ async function handleApi(req, res) {
     let linkedSourceAudit = null;
     let postEvent = null;
     let postEventOrders = [];
+    let activeSourceEvent = null;
 
     if (sourceType === "purchase_order") {
       const po = await postgres.readPurchaseOrderByKey(sourceId);
@@ -64782,6 +64899,14 @@ async function handleApi(req, res) {
           sourceAvailableQty: Math.max(0, Number(item.receivedQty || 0)),
           requestedQty: 0
         }));
+      } else if (liveEventSource) {
+        if (channel !== "tiktok_live" || !schedule.channelEventId || !requestedAccountId) {
+          return sendJson(res, 400, { error: "Choose the TikTok shop and active LIVE event before linking its source PO." });
+        }
+        activeSourceEvent = await getTikTokMarketplace().liveEvent(requestedAccountId, schedule.channelEventId);
+        if (!activeSourceEvent) return sendJson(res, 404, { error: "TikTok LIVE event not found." });
+        const eventSummary = tiktokLiveEventSummary(activeSourceEvent, []);
+        if (eventSummary.status !== "live") return sendJson(res, 409, { error: "This TikTok LIVE is no longer active. Refresh the event and use post-event PO reconciliation." });
       }
     } else if (sourceType === "warehouse_audit") {
       const audit = await postgres.readWarehouseAudit(sourceId);
@@ -64801,7 +64926,7 @@ async function handleApi(req, res) {
       sourceNumber = String(warehouse.name || warehouse.id || "Warehouse");
       sourceLabel = `Manual selection · ${sourceNumber}`;
     }
-    if (explicitSelection && sourceType !== "manual_skus" && !postEventAllocation) {
+    if (explicitSelection && sourceType !== "manual_skus" && !postEventAllocation && !liveEventSource) {
       sourceItems = sourceItems.map((item) => ({
         ...item,
         requestedQty: requestedLiveSessionQuantity(requestedQuantities, [item.sourceLineId, item.id, item.productId, item.sku], 0),
@@ -64827,6 +64952,11 @@ async function handleApi(req, res) {
       let resolvedItems = sourceItems;
       let parentSession = null;
       let postEventPlan = null;
+      if (liveEventSource) {
+        const alreadyAssigned = dataPlusSessionForTikTokLiveEvent(activeSourceEvent, scoped);
+        if (alreadyAssigned) throw Object.assign(new Error(`${alreadyAssigned.sessionNumber || "A DataPlus session"} is already assigned to this TikTok LIVE event.`), { statusCode: 409 });
+        resolvedItems = [];
+      }
       if (postEventAllocation) {
         const alreadyAssigned = dataPlusSessionForTikTokLiveEvent(postEvent, scoped);
         if (alreadyAssigned) throw Object.assign(new Error(`${alreadyAssigned.sessionNumber || "A DataPlus session"} is already assigned to this TikTok LIVE event.`), { statusCode: 409 });
@@ -64870,19 +65000,24 @@ async function handleApi(req, res) {
         sourceNumber = String(parentSession.sessionNumber || parentSession.id || "");
         sourceLabel = `Previous session ${sourceNumber}`;
       }
-      const allocatedItems = liveSessionLedger.allocateRequestedItems(resolvedItems, allocationRows);
+      const allocatedItems = liveEventSource ? [] : liveSessionLedger.allocateRequestedItems(resolvedItems, allocationRows);
       if (postEventAllocation && !allocatedItems.some((item) => Number(item.reservedQty || 0) > 0)) {
         throw Object.assign(new Error("The matched PO items do not have received, unreserved physical inventory available for this event."), { statusCode: 409 });
       }
-      if (!allocatedItems.some((item) => Number(item.reservedQty || 0) > 0) && !allocatedItems.some((item) => Number(item.shortageQty || 0) > 0)) {
+      if (!liveEventSource && !allocatedItems.some((item) => Number(item.reservedQty || 0) > 0) && !allocatedItems.some((item) => Number(item.shortageQty || 0) > 0)) {
         throw Object.assign(new Error("No source inventory is available for this session."), { statusCode: 409 });
       }
+      const liveSourceAvailability = liveEventSource
+        ? liveSessionLedger.sourceAvailabilityItems(sourceItems, allocationRows)
+        : [];
+      const liveSourceAvailableUnits = liveSourceAvailability.reduce((sum, item) => sum + Math.max(0, Number(item.allocatableQty || 0)), 0);
+      const liveSourceCost = liveSessionLedger.inventoryCostSummary(liveSourceAvailability, "allocatableQty");
       const highestSession = Math.max(100, ...allSessions.map((session) => Number(String(session.sessionNumber || "").replace(/\D/g, "")) || 0));
       const sessionNumber = `LS-${highestSession + 1}`;
       let session = liveSessionLedger.sessionTotals({
         id: crypto.randomUUID(), sessionNumber,
         title: String(body.title || "").trim().slice(0, 160) || `${sessionNumber} ${sourceLabel}`,
-        status: postEventAllocation ? "completed" : "draft", sourceType, sourceId: sourceType === "previous_session" ? String(parentSession?.id || "") : sourceId,
+        status: postEventAllocation ? "completed" : liveEventSource ? "live" : "draft", sourceType, sourceId: sourceType === "previous_session" ? String(parentSession?.id || "") : sourceId,
         sourceNumber, sourceLabel, sourcePurchaseOrderId, sourcePurchaseOrderNumber,
         linkedAuditId: sourceType === "warehouse_audit" ? String(linkedSourceAudit?.id || "") : "",
         linkedAuditNumber: sourceType === "warehouse_audit" ? String(linkedSourceAudit?.auditNumber || linkedSourceAudit?.id || "") : "",
@@ -64894,7 +65029,13 @@ async function handleApi(req, res) {
         ...schedule,
         tiktokStudio: channel === "tiktok_live" && schedule.channelEventId ? {
           liveId: schedule.channelEventId,
-          assignmentMode: "manual",
+          status: liveEventSource ? String(activeSourceEvent?.status || activeSourceEvent?.remoteStatus || "LIVE").toUpperCase() : "",
+          startTime: liveEventSource ? String(activeSourceEvent?.startTime || schedule.scheduledStartAt || now) : "",
+          creatorId: requestedCreatorId,
+          creatorName: selectedCreator?.username || selectedCreator?.label || "",
+          trackingStartedAt: liveEventSource ? now : "",
+          lastSeenAt: liveEventSource ? now : "",
+          assignmentMode: liveEventSource ? "live_event_source" : "manual",
           matchMode: "manual",
           detectedFrom: "session_creation",
           assignedAt: now,
@@ -64913,7 +65054,20 @@ async function handleApi(req, res) {
           ...postEventPlan.summary,
           unmatched: postEventPlan.unmatched,
           ambiguous: postEventPlan.ambiguous
+        } : liveEventSource ? {
+          mode: "live_event_source",
+          purchaseOrderId: sourcePurchaseOrderId,
+          purchaseOrderNumber: sourcePurchaseOrderNumber,
+          liveId: schedule.channelEventId,
+          linkedAt: now,
+          linkedBy: actor,
+          sourceAvailableUnits: liveSourceAvailableUnits,
+          sourceAvailableCost: liveSourceCost.cost,
+          sourceCostedUnits: liveSourceCost.costedUnits,
+          sourceMissingCostUnits: liveSourceCost.missingCostUnits,
+          status: "awaiting_event_orders"
         } : null,
+        startedAt: liveEventSource ? (activeSourceEvent?.startTime || schedule.scheduledStartAt || now) : "",
         completedAt: postEventAllocation ? (postEvent?.endTime || now) : "",
         closedBy: postEventAllocation ? actor : "",
         closeReason: postEventAllocation ? "Ended TikTok LIVE event linked after the broadcast; DataPlus matched attributed orders to received PO inventory." : "",
@@ -64921,7 +65075,17 @@ async function handleApi(req, res) {
       });
       if (postEventAllocation) {
         session = liveSessionLedger.reconcileLiveSessions([session], postEventOrders)[0] || session;
-        session = liveSessionLedger.sessionTotals({ ...session, status: "completed", completedAt: postEvent?.endTime || now, updatedAt: now });
+        const financials = liveSessionLedger.sessionProfitAndLoss(
+          session,
+          { ...liveSessionRevenueContext(postEvent, postEventOrders), calculatedAt: now }
+        );
+        session = liveSessionLedger.sessionTotals({
+          ...session,
+          status: "completed",
+          completedAt: postEvent?.endTime || now,
+          sourceReconciliation: { ...(session.sourceReconciliation || {}), financials },
+          updatedAt: now
+        });
       }
       const warehouseAudit = linkedSourceAudit ? {
         ...linkedSourceAudit,
@@ -64937,26 +65101,28 @@ async function handleApi(req, res) {
       return { sessions: [...allocationRows, session], orders: postEventAllocation ? postEventOrders : [], result: { session }, warehouseAudit };
     });
     const created = mutation?.result?.session;
-    if (postEventAllocation && created) {
+    if ((postEventAllocation || liveEventSource) && created) {
       try {
         await getTikTokMarketplace().mergeLiveEvent(requestedAccountId, {
-          ...postEvent,
+          ...(postEvent || activeSourceEvent),
           dataPlusSessionId: created.id,
           dataPlusSessionNumber: created.sessionNumber,
-          assignmentMode: "post_event_orders",
+          assignmentMode: liveEventSource ? "live_event_source" : "post_event_orders",
           assignedAt: now,
           assignedBy: actor
         });
       } catch (eventError) {
-        console.warn("Post-event PO allocation was saved but TikTok LIVE history could not be updated:", eventError.message || eventError);
+        console.warn(`${liveEventSource ? "Active-event PO link" : "Post-event PO allocation"} was saved but TikTok LIVE history could not be updated:`, eventError.message || eventError);
       }
     }
-    void recordUserActivity(req, authUser, { eventType: "warehouse", action: postEventAllocation ? "Linked ended TikTok LIVE event to purchase order" : `Created live session from ${sourceType.replace(/_/g, " ")}`, entityType: "live_session", entityId: created?.id || "", path: `/live-sessions/${created?.sessionNumber || ""}`, metadata: postEventAllocation ? { liveId: schedule.channelEventId, purchaseOrderId: sourcePurchaseOrderId, purchaseOrderNumber: sourcePurchaseOrderNumber, soldUnits: Number(created?.soldUnits || 0), shortageUnits: Number(created?.shortageUnits || 0) } : undefined });
+    void recordUserActivity(req, authUser, { eventType: "warehouse", action: postEventAllocation ? "Linked ended TikTok LIVE event to purchase order" : liveEventSource ? "Linked active TikTok LIVE event to source purchase order" : `Created live session from ${sourceType.replace(/_/g, " ")}`, entityType: "live_session", entityId: created?.id || "", path: `/live-sessions/${created?.sessionNumber || ""}`, metadata: postEventAllocation || liveEventSource ? { liveId: schedule.channelEventId, purchaseOrderId: sourcePurchaseOrderId, purchaseOrderNumber: sourcePurchaseOrderNumber, soldUnits: Number(created?.soldUnits || 0), shortageUnits: Number(created?.shortageUnits || 0) } : undefined });
     return sendJson(res, 201, {
       session: created,
       sessionUrl: `/live-sessions/${encodeURIComponent(String(created?.sessionNumber || created?.id || ""))}`,
       message: postEventAllocation
         ? `${created?.sessionNumber || "Live session"} linked to ${sourcePurchaseOrderNumber}. ${Number(created?.soldUnits || 0)} sold unit(s) were matched to received PO inventory${Number(created?.shortageUnits || 0) ? `; ${Number(created.shortageUnits)} unit(s) need review` : ""}.`
+        : liveEventSource
+          ? `${created?.sessionNumber || "Live session"} linked room ${schedule.channelEventId} to ${sourcePurchaseOrderNumber}. SKU quantities will be allocated from attributed TikTok orders after the LIVE ends.`
         : `${created?.sessionNumber || "Live session"} created with ${Number(created?.reservedUnits || 0)} reserved unit(s)${Number(created?.shortageUnits || 0) ? ` and ${Number(created.shortageUnits)} shortage unit(s)` : ""}.`
     });
   }
@@ -65455,6 +65621,9 @@ async function handleApi(req, res) {
     const existing = liveSessionRowsForScope(existingRows, scope).find((session) => String(session.id || "").toLowerCase() === key.toLowerCase()
       || canonicalLiveSessionReference(session.sessionNumber, session.id).toLowerCase() === canonicalKey);
     if (!existing) return notFound(res);
+    if (action === "complete" && String(existing.sourceReconciliation?.mode || "") === "live_event_source") {
+      return sendJson(res, 409, { error: "This session is linked to an active TikTok LIVE source PO. End the broadcast, then use DataPlus Studio final sync so actual event orders are allocated before closing." });
+    }
     const linkedAudit = existing.linkedAuditId ? await postgres.readWarehouseAudit(existing.linkedAuditId) : null;
     let liveOrders = [];
     if (["reconcile", "complete"].includes(action)) {

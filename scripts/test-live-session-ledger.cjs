@@ -12,10 +12,35 @@ const {
   matchSessionItemToOrderLine,
   reconcileLiveSessions,
   relinkSessionToPurchaseOrder,
+  sessionProfitAndLoss,
   sessionTotals,
   smartPurchaseOrderAllocation,
   sourceAvailabilityItems,
 } = require("../lib/live-sessions");
+
+test("session P&L uses inherited PO cost and distinguishes free items from missing cost", () => {
+  const complete = sessionProfitAndLoss({
+    items: [
+      { soldQty: 2, unitCost: 15, unitCostKnown: true },
+      { soldQty: 1, unitCost: 0, unitCostKnown: true, isFreeItem: true },
+    ],
+  }, { revenue: 60, revenueSource: "tiktok_live_gmv", currency: "USD", calculatedAt: "2026-11-29T12:00:00.000Z" });
+
+  assert.equal(complete.revenue, 60);
+  assert.equal(complete.costOfGoods, 30);
+  assert.equal(complete.grossProfit, 30);
+  assert.equal(complete.grossMarginPercent, 50);
+  assert.equal(complete.complete, true);
+  assert.equal(complete.missingCostUnits, 0);
+
+  const pending = sessionProfitAndLoss({
+    items: [{ soldQty: 2, unitCost: 0, unitCostKnown: false }],
+  }, { revenue: 40 });
+  assert.equal(pending.costOfGoods, 0);
+  assert.equal(pending.missingCostUnits, 2);
+  assert.equal(pending.grossProfit, null);
+  assert.equal(pending.complete, false);
+});
 
 test("TikTok active rooms match an explicitly linked DataPlus session", () => {
   const sessions = [
@@ -24,6 +49,23 @@ test("TikTok active rooms match an explicitly linked DataPlus session", () => {
   ];
   const match = liveRoomSessionMatch(sessions, { accountId: "shop-1", creatorId: "creator-1" }, { liveId: "room-101", status: "LIVE" });
   assert.equal(match.session.id, "session-1");
+  assert.equal(match.matchMode, "explicit_room");
+});
+
+test("a source-only active event remains an explicit TikTok room assignment", () => {
+  const match = liveRoomSessionMatch([{
+    id: "session-source-link",
+    sessionNumber: "LS-104",
+    status: "live",
+    channel: "tiktok_live",
+    channelAccountId: "shop-1",
+    tiktokCreatorId: "creator-1",
+    channelEventId: "room-source-link",
+    tiktokStudio: { liveId: "room-source-link", assignmentMode: "live_event_source" },
+    sourceReconciliation: { mode: "live_event_source", purchaseOrderNumber: "PO#141088" },
+    items: []
+  }], { accountId: "shop-1", creatorId: "creator-1" }, { liveId: "room-source-link", status: "LIVE" });
+  assert.equal(match.session.id, "session-source-link");
   assert.equal(match.matchMode, "explicit_room");
 });
 
