@@ -281,6 +281,8 @@ async function main() {
   assert.equal(tiktokMarketplaceSource.includes("checkpointTime - 3_600_000"), true, 'TikTok scheduled order sync must retain a safety overlap.');
   assert.equal(tiktokMarketplaceSource.includes("const canAdvance = failed === 0"), true, 'TikTok order checkpoints must not advance past failed order rows.');
   assert.equal(tiktokMarketplaceSource.includes("'/order/202507/orders'"), true, 'TikTok order imports must hydrate current full order details.');
+  assert.equal(tiktokMarketplaceSource.includes('const targetedOrderIds = [...new Set(array(payload.orderIds).map(text).filter(Boolean))]'), true, 'Targeted TikTok reconciliation must hydrate requested order IDs without scanning a date range.');
+  assert.equal(tiktokMarketplaceSource.includes("await importOrderDetails(targetedOrderIds.map(id => ({ id })), 'Targeted reconciliation')"), true, 'Targeted TikTok reconciliation must use the normal order persistence and package-evidence path.');
   assert.equal(tiktokMarketplaceSource.includes('/fulfillment/202309/packages/'), true, 'TikTok combined orders must hydrate package membership from Get Package Detail.');
   assert.match(tiktokMarketplaceSource, /retryable: false,\s+timeoutMs: 10_000/, 'Optional combined-package evidence must not stall order intake behind upstream retries');
   assert.match(tiktokMarketplaceSource, /mapOrderWithLiveEvidence\(raw\)[\s\S]*deps\.saveOrder\(mapped[\s\S]*loadTikTokPackageGroups\(savedDetails/, 'Orders must be saved before optional package enrichment');
