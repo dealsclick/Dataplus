@@ -13706,6 +13706,56 @@ function liveSessionOrderLinkSignature(order = {}) {
   });
 }
 
+function dataPlusSessionForTikTokLiveEvent(event = {}, sessions = []) {
+  const liveId = String(event.liveId || "").trim();
+  const accountId = String(event.accountId || "").trim();
+  if (!liveId) return null;
+  return (sessions || []).find((session) => {
+    if (normalizeLiveInventoryChannel(session.channel) !== "tiktok_live") return false;
+    if (!liveSessionLedger.sessionHasExplicitLiveRoom(session, { liveId })) return false;
+    return !accountId || !String(session.channelAccountId || "").trim() || String(session.channelAccountId || "").trim() === accountId;
+  }) || null;
+}
+
+function tiktokLiveEventSummary(event = {}, sessions = []) {
+  const assignedSession = dataPlusSessionForTikTokLiveEvent(event, sessions);
+  const remoteStatus = String(event.status || "").trim().toUpperCase();
+  const status = liveSessionLedger.remoteLiveRoomIsActive({ status: remoteStatus })
+    ? "live"
+    : event.endTime || ["ENDED", "FINISHED", "COMPLETED", "CLOSED"].includes(remoteStatus)
+      ? "ended"
+      : "unknown";
+  return {
+    ...event,
+    status,
+    remoteStatus: remoteStatus || (status === "ended" ? "ENDED" : "UNKNOWN"),
+    accountName: event.accountName || event.shopName || "TikTok Shop",
+    creatorName: event.creatorName || event.creatorUsername || "Official LIVE account",
+    assigned: Boolean(assignedSession),
+    dataPlusSessionId: assignedSession?.id || "",
+    dataPlusSessionNumber: assignedSession?.sessionNumber || "",
+    dataPlusSessionTitle: assignedSession?.title || "",
+    updatedAt: event.updatedAt || event.syncedAt || event.lastSeenAt || event.documentUpdatedAt || ""
+  };
+}
+
+async function tiktokLiveEventOrderFeed(event = {}, assignedSession = null, options = {}) {
+  const syntheticSession = assignedSession || {
+    id: `tiktok-live-${String(event.liveId || "")}`,
+    sessionNumber: "",
+    channel: "tiktok_live",
+    channelAccountId: event.accountId || "",
+    channelEventId: event.liveId || "",
+    startedAt: event.startTime || event.firstSeenAt || event.updatedAt || "",
+    tiktokStudio: {
+      liveId: event.liveId || "",
+      assignmentMode: "manual"
+    },
+    items: []
+  };
+  return liveSessionOrderFeed(syntheticSession, options);
+}
+
 function liveSessionOrderSummary(order = {}, session = {}) {
   const sessionKeys = new Set([session.id, session.sessionNumber].map((value) => String(value || "")).filter(Boolean));
   const sourceItems = new Map((session.items || []).map((item) => [String(item.id || ""), item]));
@@ -63512,6 +63562,52 @@ async function handleApi(req, res) {
       });
     }
 
+    for (const check of checks) {
+      if (check.error) continue;
+      const rooms = Array.isArray(check.studio?.rooms) ? check.studio.rooms : [];
+      const selectedRoom = check.studio?.room || null;
+      const activeRooms = rooms.filter((room) => liveSessionLedger.remoteLiveRoomIsActive(room));
+      const roomsToRecord = [...new Map([selectedRoom, ...activeRooms]
+        .filter((room) => String(room?.liveId || "").trim())
+        .map((room) => [String(room.liveId), room])).values()];
+      try {
+        for (const room of roomsToRecord) {
+          const assignedSession = dataPlusSessionForTikTokLiveEvent({ accountId: check.accountId, liveId: room.liveId }, scopedSessions);
+          const selected = String(selectedRoom?.liveId || "") === String(room.liveId || "");
+          const metrics = selected && check.studio?.metrics && typeof check.studio.metrics === "object" ? check.studio.metrics : {};
+          const productPerformance = selected && Array.isArray(check.studio?.productPerformance) ? check.studio.productPerformance : [];
+          const trayProducts = selected && Array.isArray(check.studio?.products) ? check.studio.products : [];
+          await getTikTokMarketplace().mergeLiveEvent(check.accountId, {
+            ...metrics,
+            liveId: String(room.liveId || ""),
+            title: String(room.title || metrics.title || "TikTok LIVE"),
+            status: String(room.status || "UNKNOWN").toUpperCase(),
+            startTime: room.startTime || metrics.startTime || "",
+            endTime: room.endTime || metrics.endTime || "",
+            accountName: check.accountName || assignedSession?.channelAccountName || "TikTok Shop",
+            creatorId: check.creatorId,
+            creatorName: check.studio?.creator?.username || check.creatorName || assignedSession?.tiktokCreatorName || "Official LIVE account",
+            creatorUsername: check.studio?.creator?.username || metrics.creatorUsername || "",
+            openUrl: check.studio?.openUrl || "",
+            lastSeenAt: check.studio?.fetchedAt || checkedAt,
+            detectedFrom: "live_sessions_workspace",
+            dataPlusSessionId: assignedSession?.id || "",
+            dataPlusSessionNumber: assignedSession?.sessionNumber || "",
+            ...(productPerformance.length ? { products: productPerformance } : {}),
+            ...(trayProducts.length ? { trayProducts } : {})
+          });
+        }
+        await getTikTokMarketplace().endMissingCreatorLiveEvents({
+          accountId: check.accountId,
+          creatorId: check.creatorId,
+          activeLiveIds: activeRooms.map((room) => room.liveId),
+          endedAt: check.studio?.fetchedAt || checkedAt
+        });
+      } catch (eventError) {
+        warnings.push(`${check.accountName || "TikTok Shop"}: LIVE history could not be saved (${eventError.message || "unknown error"}).`);
+      }
+    }
+
     let staleLiveOrders = [];
     if (staleAutomaticLinks.size) {
       const staleSessions = scopedSessions.filter((session) => staleAutomaticLinks.has(String(session.id || "")));
@@ -63593,8 +63689,16 @@ async function handleApi(req, res) {
       const { items, audit, ...summary } = liveSessionLedger.sessionTotals(session);
       return summary;
     }).sort((left, right) => new Date(String(right.updatedAt || right.createdAt || 0)).getTime() - new Date(String(left.updatedAt || left.createdAt || 0)).getTime());
+    let liveEvents = [];
+    try {
+      liveEvents = (await getTikTokMarketplace().listLiveEvents({ limit: 500 }))
+        .map((event) => tiktokLiveEventSummary(event, finalScopedSessions));
+    } catch (eventError) {
+      warnings.push(`TikTok LIVE history could not load (${eventError.message || "unknown error"}).`);
+    }
     return sendJson(res, 200, {
       sessions: summaries,
+      events: liveEvents,
       activeBroadcasts,
       checkedAt,
       warnings: [...new Set(warnings)],
@@ -63700,10 +63804,50 @@ async function handleApi(req, res) {
       path: `/live-sessions/${mutation?.result?.session?.sessionNumber || target.sessionNumber || target.id}`,
       metadata: { liveId, accountId, creatorId, ordersChecked: mutation?.result?.ordersChecked || 0 }
     });
+    try {
+      await getTikTokMarketplace().mergeLiveEvent(accountId, {
+        liveId,
+        title: String(room.title || "TikTok LIVE"),
+        status: String(room.status || "LIVE").toUpperCase(),
+        startTime: room.startTime || "",
+        endTime: room.endTime || "",
+        accountName: account.name || "TikTok Shop",
+        creatorId,
+        creatorName: studio.creator?.username || creator.username || creator.label || "Official LIVE account",
+        openUrl: studio.openUrl || "",
+        lastSeenAt: studio.fetchedAt || now,
+        dataPlusSessionId: mutation?.result?.session?.id || target.id,
+        dataPlusSessionNumber: mutation?.result?.session?.sessionNumber || target.sessionNumber || "",
+        assignmentMode: "manual",
+        assignedAt: now,
+        assignedBy
+      });
+    } catch (eventError) {
+      console.warn("TikTok LIVE assignment was saved but event history could not be updated:", eventError.message || eventError);
+    }
     return sendJson(res, 200, {
       session: mutation?.result?.session,
       ordersChecked: mutation?.result?.ordersChecked || 0,
       message: `${mutation?.result?.session?.sessionNumber || "Live session"} is now assigned to the active TikTok LIVE broadcast.`
+    });
+  }
+
+  if (req.method === "GET" && parts[0] === "api" && parts[1] === "live-sessions" && parts[2] === "events" && parts[3] && parts[4] && postgres.isPostgresEnabled()) {
+    const scope = liveSessionScope(req);
+    if (!scope.legacy) return sendJson(res, 409, { error: "Live inventory operations remain available only for LINQ while company isolation is completed." });
+    const accountId = decodeURIComponent(String(parts[3] || "")).trim();
+    const liveId = decodeURIComponent(String(parts[4] || "")).trim();
+    const event = await getTikTokMarketplace().liveEvent(accountId, liveId);
+    if (!event) return notFound(res);
+    const sessions = liveSessionRowsForScope(await postgres.readEntityDocumentCollectionFast("liveSessions"), scope);
+    const assignedSession = dataPlusSessionForTikTokLiveEvent(event, sessions);
+    const summary = tiktokLiveEventSummary(event, sessions);
+    const related = await tiktokLiveEventOrderFeed(event, assignedSession, { limit: 250, readLimit: 10000 });
+    return sendJson(res, 200, {
+      event: summary,
+      dataPlusSession: assignedSession ? liveSessionLedger.sessionTotals(assignedSession) : null,
+      orderFeed: related.orders,
+      orderFeedTotal: related.total
     });
   }
 
@@ -63730,7 +63874,14 @@ async function handleApi(req, res) {
       const { items, audit, ...summary } = liveSessionLedger.sessionTotals(session);
       return summary;
     }).sort((left, right) => new Date(String(right.updatedAt || right.createdAt || 0)).getTime() - new Date(String(left.updatedAt || left.createdAt || 0)).getTime());
-    return sendJson(res, 200, { sessions: summaries });
+    let liveEvents = [];
+    try {
+      liveEvents = (await getTikTokMarketplace().listLiveEvents({ limit: 500 }))
+        .map((event) => tiktokLiveEventSummary(event, scopedSessions));
+    } catch (eventError) {
+      console.warn("TikTok LIVE history could not load:", eventError.message || eventError);
+    }
+    return sendJson(res, 200, { sessions: summaries, events: liveEvents });
   }
 
   if (req.method === "POST" && url.pathname === "/api/live-sessions" && postgres.isPostgresEnabled()) {

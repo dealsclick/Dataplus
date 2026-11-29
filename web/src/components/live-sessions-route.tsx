@@ -79,6 +79,13 @@ type ActiveBroadcast = {
   checkedAt?: string; openUrl?: string; matched?: boolean; matchMode?: string; sessionId?: string; sessionNumber?: string; candidateSessionNumbers?: string[]
 }
 type LiveDetection = { activeBroadcasts: ActiveBroadcast[]; checkedAt?: string; warnings: string[]; message?: string }
+type TikTokLiveEvent = {
+  accountId?: string; accountName?: string; creatorId?: string; creatorName?: string; creatorUsername?: string; liveId?: string; title?: string
+  status?: string; remoteStatus?: string; startTime?: string; endTime?: string; firstSeenAt?: string; lastSeenAt?: string; updatedAt?: string; openUrl?: string
+  assigned?: boolean; dataPlusSessionId?: string; dataPlusSessionNumber?: string; dataPlusSessionTitle?: string
+  gmv?: number; currency?: string; skuOrders?: number; mainOrders?: number; itemsSold?: number; customers?: number; productsAdded?: number; differentProductsSold?: number
+  views?: number; viewers?: number; productClicks?: number; comments?: number; likes?: number; shares?: number; products?: StudioPerformance[]; trayProducts?: StudioProduct[]
+}
 
 const destinations = [
   { value: "unassigned", label: "Not assigned yet" },
@@ -160,6 +167,15 @@ function detailKeyFromPath() {
   return match ? decodeURIComponent(match[1]) : ""
 }
 
+function eventDetailFromPath() {
+  const match = window.location.pathname.match(/^\/live-sessions\/events\/([^/]+)\/([^/]+)\/?$/)
+  return match ? { accountId: decodeURIComponent(match[1]), liveId: decodeURIComponent(match[2]) } : null
+}
+
+function liveEventUrl(event: Pick<TikTokLiveEvent, "accountId" | "liveId">) {
+  return `/live-sessions/events/${encodeURIComponent(String(event.accountId || ""))}/${encodeURIComponent(String(event.liveId || ""))}`
+}
+
 function defaultsFromUrl() {
   const params = new URLSearchParams(window.location.search)
   const sourceType = String(params.get("sourceType") || "extra_items")
@@ -234,6 +250,7 @@ function ItemIdentity({ item }: { item: LiveSessionItem }) {
 
 function ActiveBroadcastCard({ broadcast, onAssign, onCreate }: { broadcast: ActiveBroadcast; onAssign: (broadcast: ActiveBroadcast) => void; onCreate: (broadcast: ActiveBroadcast) => void }) {
   const sessionUrl = broadcast.sessionNumber || broadcast.sessionId ? `/live-sessions/${encodeURIComponent(String(broadcast.sessionNumber || broadcast.sessionId))}` : ""
+  const eventUrl = liveEventUrl(broadcast)
   return <Card className="border-emerald-500/50 bg-emerald-500/5">
     <CardContent className="flex flex-wrap items-center justify-between gap-4 p-4">
       <div className="flex min-w-0 items-start gap-3">
@@ -245,13 +262,29 @@ function ActiveBroadcastCard({ broadcast, onAssign, onCreate }: { broadcast: Act
         </div>
       </div>
       <div className="flex flex-wrap gap-2">
-        {sessionUrl && <Button asChild size="sm"><a href={sessionUrl}>Open {broadcast.sessionNumber || "session"}</a></Button>}
+        <Button asChild size="sm"><a href={eventUrl}>Open LIVE event</a></Button>
+        {sessionUrl && <Button asChild size="sm" variant="outline"><a href={sessionUrl}>Open {broadcast.sessionNumber || "session"}</a></Button>}
         {!broadcast.matched && <Button size="sm" onClick={() => onAssign(broadcast)}><Link2 className="size-4" /> Assign session</Button>}
         {!broadcast.matched && <Button size="sm" variant="outline" onClick={() => onCreate(broadcast)}><PackagePlus className="size-4" /> Create session</Button>}
         {broadcast.openUrl && <Button asChild size="sm" variant="outline"><a href={broadcast.openUrl} target="_blank" rel="noreferrer">Open TikTok<ExternalLink className="size-3.5" /></a></Button>}
       </div>
     </CardContent>
   </Card>
+}
+
+function TikTokLiveEventDetail({ event, dataPlusSession, orders, orderTotal, loading, error }: { event: TikTokLiveEvent | null; dataPlusSession: LiveSession | null; orders: StudioOrder[]; orderTotal: number; loading: boolean; error: string }) {
+  if (loading) return <div className="flex min-h-72 items-center justify-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Loading TikTok LIVE event...</div>
+  if (error || !event) return <div className="grid gap-4"><Button asChild variant="outline" className="w-fit"><a href="/live-sessions"><ArrowLeft className="size-4" /> Live sessions</a></Button><Alert variant="destructive"><AlertCircle className="size-4" /><AlertTitle>TikTok LIVE event could not load</AlertTitle><AlertDescription>{error || "The saved LIVE event was not found."}</AlertDescription></Alert></div>
+  const liveNow = event.status === "live"
+  const products = event.products || []
+  return <div className="grid gap-5">
+    <PageHeader eyebrow="Live Sessions / TikTok event" title={event.title || "TikTok LIVE"} description={`${event.accountName || "TikTok Shop"} · @${event.creatorName || "official account"} · Room ${event.liveId || "-"}`} action={<div className="flex flex-wrap gap-2"><Button asChild variant="outline"><a href="/live-sessions"><ArrowLeft className="size-4" /> Sessions</a></Button>{event.openUrl && <Button asChild variant="outline"><a href={event.openUrl} target="_blank" rel="noreferrer">Open TikTok<ExternalLink className="size-3.5" /></a></Button>}</div>} />
+    <div className="flex flex-wrap items-center gap-2">{liveNow ? <Badge variant="success"><RadioTower className="mr-1 size-3 animate-pulse" /> LIVE now</Badge> : event.status === "ended" ? <Badge variant="outline"><History className="mr-1 size-3" /> Ended</Badge> : <Badge variant="outline">Status pending</Badge>}<Badge variant="outline">TikTok room {event.liveId || "-"}</Badge>{event.startTime && <Badge variant="outline">Started {dateLabel(event.startTime)}</Badge>}{event.endTime && <Badge variant="outline">Ended {dateLabel(event.endTime)}</Badge>}</div>
+    {event.assigned && dataPlusSession ? <Alert className="border-blue-500/30 bg-blue-500/5"><Link2 className="size-4" /><AlertTitle>Assigned to {event.dataPlusSessionNumber || dataPlusSession.sessionNumber || "DataPlus session"}</AlertTitle><AlertDescription className="flex flex-wrap items-center justify-between gap-3"><span>{event.dataPlusSessionTitle || dataPlusSession.title || "Reserved inventory session"}. Orders are reconciled against that session by this exact TikTok room ID.</span><Button asChild size="sm" variant="outline"><a href={`/live-sessions/${encodeURIComponent(String(event.dataPlusSessionNumber || dataPlusSession.sessionNumber || dataPlusSession.id))}`}>Open DataPlus session</a></Button></AlertDescription></Alert> : <Alert className="border-amber-500/40 bg-amber-500/5"><AlertTriangle className="size-4" /><AlertTitle>No DataPlus session assigned</AlertTitle><AlertDescription>This TikTok LIVE event and its orders remain visible for history and reporting. No reserved inventory is claimed until an operator explicitly assigns or creates a DataPlus session.</AlertDescription></Alert>}
+    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-6"><MetricCard label="GMV" value={moneyLabel(Number(event.gmv || 0))} icon={ShoppingBag} /><MetricCard label="Orders" value={numberLabel(event.mainOrders || orderTotal)} icon={ClipboardCheck} /><MetricCard label="Items sold" value={numberLabel(event.itemsSold)} icon={Boxes} /><MetricCard label="Viewers" value={numberLabel(event.viewers)} icon={RadioTower} /><MetricCard label="Views" value={numberLabel(event.views)} icon={Play} /><MetricCard label="Product clicks" value={numberLabel(event.productClicks)} icon={Rocket} /></div>
+    <Card><CardHeader className="border-b"><div className="flex flex-wrap items-start justify-between gap-3"><div><CardTitle className="text-base">Event orders</CardTitle><CardDescription>Orders are grouped by TikTok's exact LIVE room attribution, whether or not a DataPlus inventory session is assigned.</CardDescription></div><Badge variant="outline">{numberLabel(orderTotal)} order{orderTotal === 1 ? "" : "s"}</Badge></div></CardHeader><CardContent className="p-0">{orders.length ? <MobileTables><Table><TableHeader><TableRow><TableHead>DataPlus</TableHead><TableHead>TikTok order</TableHead><TableHead>Status</TableHead><TableHead>Items</TableHead><TableHead>Created</TableHead></TableRow></TableHeader><TableBody>{orders.map((order) => <TableRow key={String(order.id || order.orderNumber || order.marketplaceOrderId)}><TableCell><a className="font-medium text-primary hover:underline" href={`/orders/${encodeURIComponent(String(order.id || order.orderNumber || ""))}`}>{order.orderNumber || order.id || "Order"}</a></TableCell><TableCell className="font-mono text-xs">{order.marketplaceOrderId || "-"}</TableCell><TableCell><Badge variant="outline" className="capitalize">{String(order.status || "unknown").replace(/_/g, " ")}</Badge></TableCell><TableCell><div className="grid gap-1">{(order.items || []).map((item, index) => <p key={`${item.sku || item.importedSku}-${index}`} className="text-sm"><span className="font-mono text-xs text-primary">{item.catalogSku || item.sku || item.importedSku || "Unknown SKU"}</span> ×{numberLabel(item.quantity)}{item.title ? <span className="ml-2 text-muted-foreground">{item.title}</span> : null}</p>)}</div></TableCell><TableCell>{dateLabel(order.createdAt)}</TableCell></TableRow>)}</TableBody></Table></MobileTables> : <div className="flex min-h-40 flex-col items-center justify-center gap-2 px-5 py-8 text-center"><ShoppingBag className="size-7 text-muted-foreground" /><p className="font-medium">No attributed orders yet</p><p className="max-w-lg text-sm text-muted-foreground">Orders will appear after TikTok returns LIVE attribution for this room and the order import saves it in DataPlus.</p></div>}</CardContent></Card>
+    <Card><CardHeader className="border-b"><div className="flex flex-wrap items-start justify-between gap-3"><div><CardTitle className="text-base">Product performance</CardTitle><CardDescription>TikTok analytics retained for this LIVE event.</CardDescription></div><Badge variant="outline">{numberLabel(products.length)} product{products.length === 1 ? "" : "s"}</Badge></div></CardHeader><CardContent className="p-0">{products.length ? <MobileTables><Table><TableHeader><TableRow><TableHead>Product</TableHead><TableHead className="text-right">GMV</TableHead><TableHead className="text-right">Orders</TableHead><TableHead className="text-right">Sold</TableHead><TableHead className="text-right">Clicks</TableHead></TableRow></TableHeader><TableBody>{products.map((product, index) => <TableRow key={String(product.productId || index)}><TableCell><p className="font-medium">{product.name || "TikTok product"}</p><p className="font-mono text-xs text-muted-foreground">{product.productId || "No product ID"}</p></TableCell><TableCell className="text-right">{moneyLabel(Number(product.gmv || 0))}</TableCell><TableCell className="text-right">{numberLabel(product.mainOrders || product.skuOrders)}</TableCell><TableCell className="text-right">{numberLabel(product.itemsSold)}</TableCell><TableCell className="text-right">{numberLabel(product.productClicks)}</TableCell></TableRow>)}</TableBody></Table></MobileTables> : <div className="flex min-h-32 flex-col items-center justify-center gap-2 px-5 py-8 text-center"><Boxes className="size-7 text-muted-foreground" /><p className="font-medium">Product analytics not available yet</p><p className="text-sm text-muted-foreground">The event remains in history even when TikTok has not returned per-product analytics.</p></div>}</CardContent></Card>
+  </div>
 }
 
 function SessionDetail({ session, loading, error, references, initialOrders, initialOrderTotal, onReload }: { session: LiveSession | null; loading: boolean; error: string; references: ReferenceData; initialOrders: StudioOrder[]; initialOrderTotal: number; onReload: () => Promise<void> }) {
@@ -733,9 +766,13 @@ function SessionDetail({ session, loading, error, references, initialOrders, ini
 
 export function LiveSessionsRoute({ warehouses = [], operatorName = "Warehouse user" }: { warehouses?: WarehouseReference[]; operatorName?: string }) {
   const detailKey = detailKeyFromPath()
+  const eventDetail = useMemo(eventDetailFromPath, [])
   const urlDefaults = useMemo(defaultsFromUrl, [])
   const [sessions, setSessions] = useState<LiveSession[]>([])
+  const [events, setEvents] = useState<TikTokLiveEvent[]>([])
   const [selectedSession, setSelectedSession] = useState<LiveSession | null>(null)
+  const [selectedEvent, setSelectedEvent] = useState<TikTokLiveEvent | null>(null)
+  const [selectedEventSession, setSelectedEventSession] = useState<LiveSession | null>(null)
   const [selectedOrders, setSelectedOrders] = useState<StudioOrder[]>([])
   const [selectedOrderTotal, setSelectedOrderTotal] = useState(0)
   const [references, setReferences] = useState<ReferenceData>({})
@@ -778,25 +815,33 @@ export function LiveSessionsRoute({ warehouses = [], operatorName = "Warehouse u
   const load = async () => {
     setLoading(true); setError("")
     try {
-      if (detailKey) {
+      if (eventDetail) {
+        const result = await api<{ event?: TikTokLiveEvent; dataPlusSession?: LiveSession | null; orderFeed?: StudioOrder[]; orderFeedTotal?: number }>(`/api/live-sessions/events/${encodeURIComponent(eventDetail.accountId)}/${encodeURIComponent(eventDetail.liveId)}`)
+        setSelectedEvent(result.event || null)
+        setSelectedEventSession(result.dataPlusSession || null)
+        setSelectedOrders(result.orderFeed || [])
+        setSelectedOrderTotal(Number(result.orderFeedTotal || 0))
+      } else if (detailKey) {
         const result = await api<{ session?: LiveSession; orderFeed?: StudioOrder[]; orderFeedTotal?: number }>(`/api/live-sessions/${encodeURIComponent(detailKey)}`)
         setSelectedSession(result.session || null)
         setSelectedOrders(result.orderFeed || [])
         setSelectedOrderTotal(Number(result.orderFeedTotal || 0))
       } else {
-        const result = await api<{ sessions?: LiveSession[] }>("/api/live-sessions")
+        const result = await api<{ sessions?: LiveSession[]; events?: TikTokLiveEvent[] }>("/api/live-sessions")
         setSessions(result.sessions || [])
+        setEvents(result.events || [])
       }
     } catch (loadError) { setError(loadError instanceof Error ? loadError.message : "Unable to load live sessions.") }
     finally { setLoading(false) }
   }
 
   const checkActiveBroadcasts = useCallback(async (refresh = false, quiet = false) => {
-    if (detailKey) return
+    if (detailKey || eventDetail) return
     if (!quiet) setCheckingLive(true)
     try {
-      const result = await api<{ sessions?: LiveSession[]; activeBroadcasts?: ActiveBroadcast[]; checkedAt?: string; warnings?: string[]; message?: string }>(`/api/live-sessions/detect-active${refresh ? "?refresh=1" : ""}`, { method: "POST", body: "{}" })
+      const result = await api<{ sessions?: LiveSession[]; events?: TikTokLiveEvent[]; activeBroadcasts?: ActiveBroadcast[]; checkedAt?: string; warnings?: string[]; message?: string }>(`/api/live-sessions/detect-active${refresh ? "?refresh=1" : ""}`, { method: "POST", body: "{}" })
       setSessions(result.sessions || [])
+      setEvents(result.events || [])
       setLiveDetection({ activeBroadcasts: result.activeBroadcasts || [], checkedAt: result.checkedAt, warnings: result.warnings || [], message: result.message })
       if (!quiet) toast.success(result.message || "TikTok LIVE status checked.")
     } catch (liveError) {
@@ -804,7 +849,7 @@ export function LiveSessionsRoute({ warehouses = [], operatorName = "Warehouse u
     } finally {
       if (!quiet) setCheckingLive(false)
     }
-  }, [detailKey])
+  }, [detailKey, eventDetail])
 
   const openBroadcastAssignment = (broadcast: ActiveBroadcast) => {
     setAssignBroadcast(broadcast)
@@ -853,9 +898,9 @@ export function LiveSessionsRoute({ warehouses = [], operatorName = "Warehouse u
     } finally { setAssigningBroadcast(false) }
   }
 
-  useEffect(() => { void load() }, [detailKey])
+  useEffect(() => { void load() }, [detailKey, eventDetail?.accountId, eventDetail?.liveId])
   useEffect(() => {
-    if (detailKey || loading) return
+    if (detailKey || eventDetail || loading) return
     let stopped = false
     let inFlight = false
     const poll = async () => {
@@ -872,8 +917,8 @@ export function LiveSessionsRoute({ warehouses = [], operatorName = "Warehouse u
       window.clearInterval(timer)
       document.removeEventListener("visibilitychange", visibility)
     }
-  }, [checkActiveBroadcasts, detailKey, loading])
-  useEffect(() => { if (detailKey || createOpen) void loadReferences() }, [detailKey, createOpen, referencesLoaded])
+  }, [checkActiveBroadcasts, detailKey, eventDetail, loading])
+  useEffect(() => { if (detailKey || eventDetail || createOpen) void loadReferences() }, [detailKey, eventDetail, createOpen, referencesLoaded])
   useEffect(() => { if (!draft.warehouseId && physicalWarehouses[0]?.id) setDraft((current) => ({ ...current, warehouseId: String(physicalWarehouses[0]?.id || "") })) }, [physicalWarehouses, draft.warehouseId])
   useEffect(() => { setSourceSummary(null) }, [draft.sourceType])
 
@@ -949,6 +994,7 @@ export function LiveSessionsRoute({ warehouses = [], operatorName = "Warehouse u
     finally { setCreating(false) }
   }
 
+  if (eventDetail) return <TikTokLiveEventDetail event={selectedEvent} dataPlusSession={selectedEventSession} orders={selectedOrders} orderTotal={selectedOrderTotal} loading={loading} error={error} />
   if (detailKey) return <SessionDetail session={selectedSession} loading={loading} error={error} references={references} initialOrders={selectedOrders} initialOrderTotal={selectedOrderTotal} onReload={load} />
   const openSessions = sessions.filter((session) => !["completed", "canceled"].includes(String(session.status))).length
   const activeBroadcasts = liveDetection.activeBroadcasts || []
@@ -967,12 +1013,29 @@ export function LiveSessionsRoute({ warehouses = [], operatorName = "Warehouse u
 
   return <div className="grid gap-5">
     <PageHeader eyebrow="Warehouse / Live sessions" title="Live Sessions" description="Reserve inventory once, split a PO across multiple launches, and reconcile sold and shipped quantities without deducting physical stock twice." action={<div className="flex flex-wrap gap-2"><Button variant="outline" disabled={checkingLive} onClick={() => void checkActiveBroadcasts(true)}>{checkingLive ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />} Check live</Button><Button onClick={() => setCreateOpen(true)}><PackagePlus className="size-4" /> Create session</Button></div>} />
-    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5"><MetricCard label="Open sessions" value={openSessions} icon={RadioTower} /><MetricCard label="Live now" value={activeBroadcasts.length} icon={RadioTower} /><MetricCard label="Reserved units" value={reserved} icon={Boxes} /><MetricCard label="Sold units" value={sold} icon={ShoppingBag} /><MetricCard label="Shortage units" value={shortages} icon={AlertTriangle} /></div>
+    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-6"><MetricCard label="Open sessions" value={openSessions} icon={RadioTower} /><MetricCard label="Live now" value={activeBroadcasts.length} icon={RadioTower} /><MetricCard label="LIVE history" value={events.length} icon={History} /><MetricCard label="Reserved units" value={reserved} icon={Boxes} /><MetricCard label="Sold units" value={sold} icon={ShoppingBag} /><MetricCard label="Shortage units" value={shortages} icon={AlertTriangle} /></div>
     {activeBroadcasts.map((broadcast) => <ActiveBroadcastCard key={`${broadcast.accountId}-${broadcast.creatorId}-${broadcast.liveId}`} broadcast={broadcast} onAssign={openBroadcastAssignment} onCreate={createFromBroadcast} />)}
     {liveDetection.warnings.length > 0 && <Alert className="border-amber-500/40 bg-amber-500/5"><AlertTriangle className="size-4" /><AlertTitle>TikTok LIVE detection needs attention</AlertTitle><AlertDescription>{liveDetection.warnings.join(" ")}</AlertDescription></Alert>}
     {error && <Alert variant="destructive"><AlertCircle className="size-4" /><AlertTitle>Live sessions could not load</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>}
     <Card>
-      <CardHeader className="border-b"><CardTitle className="text-base">Sessions</CardTitle><CardDescription>Every quantity stays traceable to the PO, audit, previous session, or warehouse stock that supplied it.</CardDescription></CardHeader>
+      <CardHeader className="border-b"><div className="flex flex-wrap items-start justify-between gap-3"><div><CardTitle className="text-base">TikTok LIVE events</CardTitle><CardDescription>Every detected broadcast remains openable after it ends. TikTok orders and analytics stay attached to the room even when no DataPlus inventory session is assigned.</CardDescription></div><Badge variant="outline">{numberLabel(events.length)} saved</Badge></div></CardHeader>
+      <CardContent className="p-0">
+        {loading ? <div className="flex min-h-40 items-center justify-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Loading TikTok LIVE history...</div> : events.length ? <MobileTables><Table>
+          <TableHeader><TableRow><TableHead>LIVE event</TableHead><TableHead>Shop / creator</TableHead><TableHead className="text-right">GMV</TableHead><TableHead className="text-right">Orders</TableHead><TableHead>DataPlus session</TableHead><TableHead>Status</TableHead><TableHead>Started</TableHead></TableRow></TableHeader>
+          <TableBody>{events.map((event) => <TableRow key={`${event.accountId}-${event.liveId}`} className={event.status === "live" ? "bg-emerald-500/5" : ""}>
+            <TableCell><a className="font-medium text-primary hover:underline" href={liveEventUrl(event)}>{event.title || "TikTok LIVE"}</a><p className="font-mono text-xs text-muted-foreground">Room {event.liveId || "-"}</p></TableCell>
+            <TableCell><p>{event.accountName || "TikTok Shop"}</p><p className="text-xs text-muted-foreground">@{event.creatorName || "official account"}</p></TableCell>
+            <TableCell className="text-right font-medium">{moneyLabel(Number(event.gmv || 0))}</TableCell>
+            <TableCell className="text-right">{numberLabel(event.mainOrders)}</TableCell>
+            <TableCell>{event.assigned ? <><a className="font-medium text-primary hover:underline" href={`/live-sessions/${encodeURIComponent(String(event.dataPlusSessionNumber || event.dataPlusSessionId))}`}>{event.dataPlusSessionNumber || "Assigned session"}</a><p className="max-w-56 truncate text-xs text-muted-foreground">{event.dataPlusSessionTitle || "Reserved inventory"}</p></> : <Badge variant="warning">No DataPlus session assigned</Badge>}</TableCell>
+            <TableCell>{event.status === "live" ? <Badge variant="success"><RadioTower className="mr-1 size-3 animate-pulse" /> LIVE now</Badge> : event.status === "ended" ? <Badge variant="outline"><History className="mr-1 size-3" /> Ended</Badge> : <Badge variant="outline">Status pending</Badge>}</TableCell>
+            <TableCell>{dateLabel(event.startTime || event.firstSeenAt || event.updatedAt)}</TableCell>
+          </TableRow>)}</TableBody>
+        </Table></MobileTables> : <div className="flex min-h-40 flex-col items-center justify-center gap-2 px-5 py-8 text-center"><History className="size-7 text-muted-foreground" /><p className="font-medium">No TikTok LIVE history yet</p><p className="max-w-lg text-sm text-muted-foreground">Use Check live while a broadcast is running, or run TikTok LIVE analytics sync, and DataPlus will retain the event here.</p></div>}
+      </CardContent>
+    </Card>
+    <Card>
+      <CardHeader className="border-b"><CardTitle className="text-base">DataPlus inventory sessions</CardTitle><CardDescription>Every reserved quantity stays traceable to the PO, audit, previous session, or warehouse stock that supplied it.</CardDescription></CardHeader>
       <CardContent className="p-0">
         {loading ? <div className="flex min-h-52 items-center justify-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Loading live sessions...</div> : sessions.length ? <MobileTables><Table>
           <TableHeader><TableRow><TableHead>Session</TableHead><TableHead>Source</TableHead><TableHead>Destination</TableHead><TableHead className="text-right">Reserved</TableHead><TableHead className="text-right">Sold</TableHead><TableHead className="text-right">Shipped</TableHead><TableHead className="text-right">Remaining</TableHead><TableHead>Status</TableHead><TableHead>Updated</TableHead></TableRow></TableHeader>

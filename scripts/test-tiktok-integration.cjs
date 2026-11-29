@@ -254,6 +254,13 @@ async function main() {
   assert.equal(liveSessionsSource.includes('Assign session'), true, 'An unassigned TikTok broadcast must allow explicit session assignment.');
   assert.equal(liveSessionsSource.includes('Create session'), true, 'An unassigned TikTok broadcast must allow a new linked session.');
   assert.equal(serverSource.includes('/api/live-sessions/assign-broadcast'), true, 'The server must expose explicit TikTok broadcast assignment.');
+  assert.equal(serverSource.includes('parts[2] === "events"'), true, 'Saved TikTok LIVE events must expose a detail API independently of DataPlus inventory sessions.');
+  assert.equal(serverSource.includes('tiktokLiveEventOrderFeed'), true, 'TikTok LIVE event details must load orders by the exact room ID even when inventory is unassigned.');
+  assert.equal(tiktokMarketplaceSource.includes('mergeLiveEvent'), true, 'Active detection and analytics sync must merge into one durable TikTok LIVE event record.');
+  assert.equal(tiktokMarketplaceSource.includes('endMissingCreatorLiveEvents'), true, 'A detected LIVE room must remain in history and transition to ended when TikTok no longer reports it active.');
+  assert.equal(liveSessionsSource.includes('TikTok LIVE events'), true, 'The Live Sessions workspace must show durable TikTok LIVE event history.');
+  assert.equal(liveSessionsSource.includes('Event orders'), true, 'A TikTok LIVE event detail page must show its attributed orders.');
+  assert.equal(liveSessionsSource.includes('No DataPlus session assigned'), true, 'TikTok LIVE event details must clearly show when no DataPlus inventory session is assigned.');
   assert.equal(serverSource.includes('new Set(candidateSessions.filter((session) => {'), true, 'Detection must clean up stale automatic room links even after the remote LIVE has ended.');
   assert.equal(serverSource.includes('String(session.status || "").toLowerCase() === "live" && !liveSessionLedger.explicitLiveRoomId(session)'), true, 'Detection must reset orphaned Live sessions that no longer retain a room link.');
   assert.equal(serverSource.includes('const staleSessionsWithRoom = staleSessions.filter'), true, 'Status-only cleanup must not trigger unnecessary historical order reconciliation.');
