@@ -22,6 +22,9 @@ const route = server.slice(routeStart, routeEnd);
 
 assert.match(route, /excludeStatuses: historyStatuses/, "the initial purchasing request must exclude historical POs");
 assert.match(route, /statuses: historyStatusesByScope\[scope\]/, "history tabs must request only their own PO statuses");
+assert.match(route, /compact: true/, "the active purchasing workspace must strip heavy PO history fields");
+assert.match(route, /readOpenPurchaseRequirementOrders/, "stale completed orders must be filtered before full sourcing hydration");
+assert.match(route, /suppressedRequirementCount/, "the workspace must report closed requirements excluded from active queues");
 assert.match(route, /countPurchaseOrdersByStatus/, "the light initial payload must retain accurate tab counts");
 assert.match(route, /countPurchaseOrderReturnsNeedingAttention/, "supplier-return attention must not require loading every historical PO");
 assert.match(route, /limit: pageSize, offset: \(page - 1\) \* pageSize/, "purchase-order work lists must use database paging");
@@ -52,8 +55,7 @@ assert.match(purchasing, /loadHistoryScope/, "the React purchasing workspace mus
 assert.match(purchasing, /PURCHASING_PAGE_SIZE = 25/, "every purchasing tab must default to 25 visible records");
 assert.match(purchasing, /new URLSearchParams\(\{ scope, page: String\(page\), pageSize: String\(PURCHASING_PAGE_SIZE\) \}\)/, "history tabs must fetch only the requested 25-row page");
 assert.match(purchasing, /Page \{numberLabel\(currentPage\)\} of \{numberLabel\(currentTabPages\)\}/, "purchase-order tabs must expose page navigation");
-assert.match(purchasing, /loadRemainingPurchaseOrderPages/, "the React workspace must preserve the complete visible result across paged responses");
-assert.match(purchasing, /const concurrency = 4[\s\S]*Promise\.all/, "additional PO pages should load in bounded parallel groups");
+assert.doesNotMatch(purchasing, /loadRemainingPurchaseOrderPages/, "the React workspace must not block first paint on serial active-PO page hydration");
 assert.match(purchasing, /writeWorkspaceCache\("purchasing:work", activeResult\)/, "the memory cache must store only the active PO workspace");
 assert.match(purchasing, /api\/purchase-orders\/reference-data/, "purchasing must use compact PO reference data instead of loading global state");
 assert.doesNotMatch(purchasing, /api<LiteState>\("\/api\/state\?lite=1"\)/, "purchasing must not load global lite state for PO references");

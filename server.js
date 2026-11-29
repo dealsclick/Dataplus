@@ -179,6 +179,7 @@ const { buildReturnLabelPrintPacket } = require("./lib/return-label-print");
 const { findReturnReceipts } = require("./lib/return-receiving-lookup");
 const { canonicalTrackingValue, trackingLookupCandidates } = require("./lib/tracking-barcode");
 const { normalizeSourceOrderCompletion, sourceOrderFullyShipped } = require("./lib/source-order-completion");
+const { activePurchaseRequirements, candidatePurchaseRequirements } = require("./lib/purchasing-work");
 const { importShopifyReturns } = require("./lib/shopify-return-import");
 const { importTemuReturns, temuReturnRecord, temuReturnResponse } = require("./lib/temu-return-import");
 const { indexSavedTemuReturns, linkSavedTemuReturns } = require("./lib/temu-return-linking");
@@ -68129,7 +68130,6 @@ async function handleApi(req, res) {
     const scope = String(url.searchParams.get("scope") || "active").toLowerCase();
     const page = Math.max(1, Number(url.searchParams.get("page") || 1));
     const pageSize = Math.min(500, Math.max(25, Number(url.searchParams.get("pageSize") || 25)));
-    const purchaseOrdersOnly = url.searchParams.get("purchaseOrdersOnly") === "1";
     if (historyStatusesByScope[scope]) {
       const [purchaseOrders, purchaseOrderCountsByStatus] = await Promise.all([
         postgres.listPurchaseOrders({ limit: pageSize, offset: (page - 1) * pageSize, statuses: historyStatusesByScope[scope] }),
@@ -68145,7 +68145,7 @@ async function handleApi(req, res) {
       });
     }
     const [purchaseOrders, storedRequirements, workflowSettings, vendors, purchaseOrderCountsByStatus, vendorReturnAttentionCount] = await Promise.all([
-      postgres.listPurchaseOrders({ limit: pageSize, offset: (page - 1) * pageSize, excludeStatuses: historyStatuses }),
+      postgres.listPurchaseOrders({ limit: 10000, excludeStatuses: historyStatuses, compact: true }),
       postgres.readStateField("purchaseRequirements").catch(() => []),
       readOrderWorkflowSettings(),
       postgres.readStateField("vendors").catch(() => []),
@@ -68154,17 +68154,22 @@ async function handleApi(req, res) {
     ]);
     const activeTotal = Object.entries(purchaseOrderCountsByStatus).reduce((sum, [status, count]) =>
       historyStatuses.includes(status) || status === "deleted" ? sum : sum + Number(count || 0), 0);
-    const pagination = { page, pageSize, total: activeTotal, totalPages: Math.max(1, Math.ceil(activeTotal / pageSize)) };
-    if (purchaseOrdersOnly) {
-      return sendPurchasingWork(200, { purchaseOrders: purchaseOrders || [], purchaseOrderCountsByStatus, scope, pagination, generatedAt: new Date().toISOString() });
-    }
-    const purchaseRequirements = Array.isArray(storedRequirements) ? storedRequirements : [];
-    const requirementOrderIds = [...new Set([
-      ...purchaseRequirements.map((requirement) => requirement?.orderId),
-      ...(purchaseOrders || []).filter((po) => isDropshipPurchaseOrder(po) && !["canceled", "cancelled", "closed", "completed", "deleted", "rejected", "superseded"].includes(String(po.status || "").toLowerCase()))
-        .flatMap((po) => [...(po.orderIds || []), po.orderId, ...(po.items || []).map((line) => line.orderId)])
-    ].filter(Boolean))];
-    const orders = await postgres.readOrdersByIds(requirementOrderIds);
+    const pagination = { page: 1, pageSize: Math.max(1, (purchaseOrders || []).length), total: activeTotal, totalPages: 1 };
+    const storedPurchaseRequirements = Array.isArray(storedRequirements) ? storedRequirements : [];
+    const candidateRequirements = candidatePurchaseRequirements(storedPurchaseRequirements);
+    const requirementOrderIds = [...new Set(candidateRequirements.map((requirement) => String(requirement?.orderId || "")).filter(Boolean))];
+    const purchaseOrderOrderIds = [...new Set((purchaseOrders || [])
+      .filter((po) => isDropshipPurchaseOrder(po) && !["canceled", "cancelled", "closed", "completed", "deleted", "rejected", "superseded"].includes(String(po.status || "").toLowerCase()))
+      .flatMap((po) => [...(po.orderIds || []), po.orderId, ...(po.items || []).map((line) => line.orderId)])
+      .map(String).filter(Boolean))];
+    const [requirementOrders, purchaseOrderOrders] = await Promise.all([
+      postgres.readOpenPurchaseRequirementOrders(requirementOrderIds),
+      postgres.readOrdersByIds(purchaseOrderOrderIds)
+    ]);
+    const orders = [...new Map([...(requirementOrders || []), ...(purchaseOrderOrders || [])].map((order) => [String(order.id || ""), order])).values()];
+    const requirementState = activePurchaseRequirements(candidateRequirements, requirementOrders || []);
+    const purchaseRequirements = requirementState.active;
+    const suppressedRequirementCount = requirementState.suppressedCount;
     const db = {
       orders: orders || [],
       purchaseOrders: purchaseOrders || [],
@@ -68247,7 +68252,8 @@ async function handleApi(req, res) {
         dueUnits: due.reduce((sum, requirement) => sum + Number(requirement.qty || 0), 0),
         buyerReviewRequirements: buyerReview.length,
         buyerReviewUnits: buyerReview.reduce((sum, requirement) => sum + Number(requirement.qty || 0), 0),
-        nextCutoff
+        nextCutoff,
+        suppressedRequirementCount
       },
       generatedAt: new Date().toISOString()
     });
