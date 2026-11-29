@@ -31,6 +31,9 @@ assert.equal(oneTimeTemplate.rows[0][0], 'As Seen on Screen 1');
 assert.equal(oneTimeTemplate.rows[99][0], 'As Seen on Screen 100');
 assert.equal(oneTimeTemplate.rows[0][4], '1');
 assert.equal(oneTimeTemplate.rows[0][5], '1361');
+assert.equal(oneTimeTemplate.rows[0][6], '13');
+assert.equal(oneTimeTemplate.rows[0][7], '26');
+assert.equal(oneTimeTemplate.rows[0][8], '18');
 assert.equal(oneTimeTemplate.rows[0][11], '7');
 assert.equal(oneTimeTemplate.rows[1][11], '10');
 assert.equal(oneTimeTemplate.rows[0][13], 'https://dataplusapp.duckdns.org/tiktok/as-seen-on-screen.png');
@@ -39,6 +42,7 @@ const parsedOneTimeTemplate = csvProductRows(oneTimeTemplate.csv);
 assert.equal(parsedOneTimeTemplate.headerIndex, 4);
 assert.equal(parsedOneTimeTemplate.products.length, 100);
 assert.equal(parsedOneTimeTemplate.products[0].productName, 'As Seen on Screen 1');
+assert.equal(oneTimeTemplate.rows.every(row => [row[6], row[7], row[8]].every(value => /^\d+$/.test(value) && Number(value) > 0)), true);
 
 const result = buildTikTokLiveAuctionCsv({
   session: { id: 'session-1', sessionNumber: 'LS-101' },
