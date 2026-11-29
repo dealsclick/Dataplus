@@ -6,7 +6,7 @@ DataPlus Warehouse 2 is a native Android scanner for receiving, warehouse audits
 
 - App name: DataPlus Warehouse
 - Package name: `com.dataplus.warehouse`
-- Version: `2.4.0` (`versionCode 11`)
+- Version: `2.4.1` (`versionCode 12`)
 - Minimum Android version: Android 7 / API 24
 - Target: Android API 36; the warehouse G47 runs Android 14
 - Server: `https://dataplusapp.duckdns.org`
@@ -18,7 +18,7 @@ The installed package keeps the same application ID and signing certificate as v
 
 ## Native workflow
 
-The native app owns sign-in, active receiving/audit selection, warehouse bin selection, hardware-key capture, product lookup, SKU/title/UOM/case-pack review, quantity confirmation, saving, recent counts, and sound/haptic feedback. A barcode lookup never changes inventory. The app calls the scan mutation only after the operator confirms the quantity.
+The native app owns sign-in, receiving-session creation, active receiving/audit selection, warehouse bin selection, hardware-key capture, product lookup, SKU/title/UOM/case-pack review, quantity confirmation, saving, recent counts, and sound/haptic feedback. **Start receiving** stays inside the app: the operator can search and receive an existing DataPlus PO or choose a supplier, optional external reference, and physical warehouse for a manual shipment. A barcode lookup never changes inventory. The app calls the scan mutation only after the operator confirms the quantity.
 
 Outbound is also native: the operator can start or reopen the current operating-day warehouse handoff, scan mixed-carrier tracking labels, review matched DataPlus orders, complete required or optional package-item scans, add optional native photos, recheck unmatched packages, and close the handoff.
 
@@ -26,7 +26,7 @@ Returns are native: scan carrier tracking, prefer an existing saved return, or c
 
 The account menu includes **Switch operator**. It lists active warehouse users and authenticates the selected employee with the same warehouse PIN used by desktop packing stations. The new authenticated user is then attributed to subsequent scans and receipts.
 
-Unknown barcodes are not received automatically. The operator may skip them or open the full DataPlus workflow to research or create the product. Starting a new receipt/audit, camera scanning, and administrative tools also use the explicit web fallback. That WebView permits navigation only inside the DataPlus HTTPS origin; other links open in an external app. Camera permission is requested only if the operator chooses the web camera scanner.
+Unknown barcodes are not received automatically. The operator may skip them or open the full DataPlus workflow to research or create the product. Starting a general warehouse audit, camera scanning, and administrative tools use the explicit web fallback. That WebView permits navigation only inside the DataPlus HTTPS origin; other links open in an external app. Camera permission is requested only if the operator chooses the web camera scanner.
 
 The React mobile website remains an independent fallback. Native APK changes do not require changes under `web/src/`.
 
@@ -56,7 +56,7 @@ The signed output is `android/warehouse/app-release-signed.apk`. The build align
 ## Publish the direct download
 
 ```powershell
-npm run android:publish -- android/warehouse/app-release-signed.apk 2.4.0
+npm run android:publish -- android/warehouse/app-release-signed.apk 2.4.1
 ```
 
 Publishing validates the APK container, copies it to `release-assets/warehouse/dataplus-warehouse.apk`, and records its SHA-256 checksum. Authenticated warehouse users download it from the existing **Install Warehouse APK** option in the name menu. `GET /api/mobile/warehouse-apk/status` reports availability and `GET /api/mobile/warehouse-apk` serves the installer with the Android APK MIME type.
@@ -75,7 +75,7 @@ git diff --check
 
 On the G47:
 
-1. Install version 2.1 over the existing DataPlus Warehouse app and confirm Android treats it as an update.
+1. Install version 2.4.1 over the existing DataPlus Warehouse app and confirm Android treats it as an update.
 2. Sign in, close the app, reopen it, and confirm the session persists.
 3. Open a test receipt and choose a bin.
 4. Scan with both physical triggers. Confirm one trigger press opens one native confirmation sheet.

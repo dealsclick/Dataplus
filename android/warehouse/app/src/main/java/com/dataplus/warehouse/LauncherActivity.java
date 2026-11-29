@@ -101,6 +101,7 @@ public class LauncherActivity extends Activity {
     private JSONObject currentAudit;
     private JSONArray audits = new JSONArray();
     private JSONArray warehouses = new JSONArray();
+    private JSONArray receivingVendors = new JSONArray();
     private JSONArray outboundAudits = new JSONArray();
     private JSONObject currentOutboundSession;
     private JSONArray outboundScans = new JSONArray();
@@ -542,7 +543,10 @@ public class LauncherActivity extends Activity {
 
         LinearLayout actions = Ui.row(this);
         Button start = Ui.button(this, SCREEN_RECEIVING.equals(dashboardMode) ? "Start receiving" : "Start audit", true);
-        start.setOnClickListener(view -> openWeb(SCREEN_RECEIVING.equals(dashboardMode) ? "/warehouse/mobile/receiving" : "/warehouse/mobile/audits"));
+        start.setOnClickListener(view -> {
+            if (SCREEN_RECEIVING.equals(dashboardMode)) showStartReceivingOptions();
+            else openWeb("/warehouse/mobile/audits");
+        });
         actions.addView(start, new LinearLayout.LayoutParams(0, Ui.dp(this, 50), 1));
         Button refresh = Ui.button(this, "Refresh", false);
         refresh.setOnClickListener(view -> loadDashboard());
@@ -572,7 +576,9 @@ public class LauncherActivity extends Activity {
             emptyTitle.setGravity(Gravity.CENTER);
             Ui.margin(emptyTitle, 0, 8, 0, 4);
             empty.addView(emptyTitle);
-            TextView emptyText = Ui.text(this, "Start one in DataPlus, then it will appear here for native scanning.", 13, Ui.MUTED, false);
+            TextView emptyText = Ui.text(this, SCREEN_RECEIVING.equals(dashboardMode)
+                ? "Tap Start receiving to choose a DataPlus PO or external shipment on this device."
+                : "Start one in DataPlus, then it will appear here for native scanning.", 13, Ui.MUTED, false);
             emptyText.setGravity(Gravity.CENTER);
             empty.addView(emptyText);
             LinearLayout.LayoutParams emptyParams = Ui.matchWrap();
@@ -581,6 +587,307 @@ public class LauncherActivity extends Activity {
         }
         scroll.addView(page);
         setScreen(scroll);
+    }
+
+    private void showStartReceivingOptions() {
+        if (!isOnline()) {
+            Toast.makeText(this, "Reconnect before starting a receiving session.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        showLoading("Loading receiving options…");
+        api.get("/api/app/references?include=warehouses,vendors", new ApiClient.Callback() {
+            @Override public void onSuccess(JSONObject response) {
+                warehouses = response.optJSONArray("warehouses");
+                if (warehouses == null) warehouses = new JSONArray();
+                receivingVendors = response.optJSONArray("vendors");
+                if (receivingVendors == null) receivingVendors = new JSONArray();
+                renderDashboard();
+                scannerSubmitHandler.post(LauncherActivity.this::showReceivingModeDialog);
+            }
+            @Override public void onError(ApiClient.ApiException error) {
+                if (error.isUnauthorized()) showLogin();
+                else showRetry("Unable to load receiving options", error.getMessage(), LauncherActivity.this::showStartReceivingOptions);
+            }
+        });
+    }
+
+    private void showReceivingModeDialog() {
+        String[] options = new String[]{
+            "Receive existing DataPlus PO\nFind an open PO by number, CTech ID, supplier, or reference.",
+            "Receive external or manual shipment\nChoose the supplier and add an optional PO or shipment reference."
+        };
+        modalOpen = true;
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("Start receiving")
+            .setItems(options, (value, which) -> {
+                modalOpen = false;
+                if (which == 0) showReceivingPurchaseOrderSearch();
+                else showReceivingSupplierSearch();
+            })
+            .setNegativeButton("Cancel", null)
+            .create();
+        dialog.setOnDismissListener(value -> modalOpen = false);
+        dialog.show();
+    }
+
+    private void showReceivingPurchaseOrderSearch() {
+        modalOpen = true;
+        EditText queryInput = input("PO, CTech ID, supplier, or reference", false);
+        LinearLayout wrapper = Ui.column(this, 0);
+        wrapper.setPadding(Ui.dp(this, 20), Ui.dp(this, 4), Ui.dp(this, 20), 0);
+        wrapper.addView(queryInput, Ui.matchWrap());
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("Find an open purchase order")
+            .setMessage("Search by DataPlus PO number, CTech ID, supplier, or supplier reference.")
+            .setView(wrapper)
+            .setPositiveButton("Search", null)
+            .setNegativeButton("Cancel", null)
+            .create();
+        dialog.setOnDismissListener(value -> modalOpen = false);
+        dialog.setOnShowListener(value -> {
+            Button search = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            search.setOnClickListener(view -> {
+                String query = queryInput.getText().toString().trim();
+                if (query.isEmpty()) {
+                    queryInput.setError("Enter a PO, supplier, CTech ID, or reference.");
+                    return;
+                }
+                dialog.dismiss();
+                searchReceivingPurchaseOrders(query);
+            });
+            queryInput.requestFocus();
+            dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        });
+        dialog.show();
+    }
+
+    private void searchReceivingPurchaseOrders(String query) {
+        showLoading("Searching open purchase orders…");
+        api.get("/api/purchasing/receiving-search?q=" + Uri.encode(query), new ApiClient.Callback() {
+            @Override public void onSuccess(JSONObject response) {
+                JSONArray results = response.optJSONArray("purchaseOrders");
+                renderDashboard();
+                if (results == null || results.length() == 0) {
+                    new AlertDialog.Builder(LauncherActivity.this)
+                        .setTitle("No open PO found")
+                        .setMessage("No receivable purchase order matched “" + query + "”.")
+                        .setPositiveButton("Search again", (value, which) -> showReceivingPurchaseOrderSearch())
+                        .setNegativeButton("Cancel", null)
+                        .show();
+                    return;
+                }
+                showReceivingPurchaseOrderResults(results);
+            }
+            @Override public void onError(ApiClient.ApiException error) {
+                if (error.isUnauthorized()) showLogin();
+                else showRetry("Unable to search purchase orders", error.getMessage(), () -> searchReceivingPurchaseOrders(query));
+            }
+        });
+    }
+
+    private void showReceivingPurchaseOrderResults(JSONArray results) {
+        List<JSONObject> purchaseOrders = new ArrayList<>();
+        for (int index = 0; index < results.length(); index++) {
+            JSONObject po = results.optJSONObject(index);
+            if (po != null && !po.optString("id").trim().isEmpty()) purchaseOrders.add(po);
+        }
+        if (purchaseOrders.isEmpty()) {
+            showReceivingPurchaseOrderSearch();
+            return;
+        }
+        String[] labels = new String[purchaseOrders.size()];
+        for (int index = 0; index < purchaseOrders.size(); index++) {
+            JSONObject po = purchaseOrders.get(index);
+            String number = po.optString("poNumber", po.optString("id", "Purchase order"));
+            String supplier = po.optString("supplier", "Supplier not recorded");
+            String warehouse = po.optString("warehouseName", "Warehouse not assigned");
+            String references = "";
+            if (!po.optString("ctechId").isEmpty()) references = "CTech " + po.optString("ctechId");
+            if (!po.optString("supplierOrderNumber").isEmpty()) references += (references.isEmpty() ? "" : " · ") + "Ref " + po.optString("supplierOrderNumber");
+            labels[index] = number + "\n" + supplier + " · " + warehouse + (references.isEmpty() ? "" : "\n" + references);
+        }
+        modalOpen = true;
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("Choose purchase order")
+            .setItems(labels, (value, which) -> {
+                modalOpen = false;
+                chooseNativeReceivingWarehouse(purchaseOrders.get(which), null, "");
+            })
+            .setNeutralButton("Search again", (value, which) -> showReceivingPurchaseOrderSearch())
+            .setNegativeButton("Cancel", null)
+            .create();
+        dialog.setOnDismissListener(value -> modalOpen = false);
+        dialog.show();
+    }
+
+    private List<JSONObject> receivingSuppliers(String query) {
+        List<JSONObject> matches = new ArrayList<>();
+        String needle = query == null ? "" : query.trim().toLowerCase(Locale.US);
+        for (int index = 0; index < receivingVendors.length(); index++) {
+            JSONObject vendor = receivingVendors.optJSONObject(index);
+            if (vendor == null || vendor.optString("id").trim().isEmpty()) continue;
+            String status = vendor.optString("status", "active").trim().toLowerCase(Locale.US);
+            JSONObject retirement = vendor.optJSONObject("retirement");
+            if ("retired".equals(status) || "deleted".equals(status) || (retirement != null && !retirement.optString("retiredAt").isEmpty())) continue;
+            String searchable = (vendor.optString("name") + " " + vendor.optString("code")).toLowerCase(Locale.US);
+            if (needle.isEmpty() || searchable.contains(needle)) matches.add(vendor);
+        }
+        matches.sort((left, right) -> left.optString("name").compareToIgnoreCase(right.optString("name")));
+        return matches;
+    }
+
+    private void showReceivingSupplierSearch() {
+        modalOpen = true;
+        EditText queryInput = input("Supplier name or code", false);
+        LinearLayout wrapper = Ui.column(this, 0);
+        wrapper.setPadding(Ui.dp(this, 20), Ui.dp(this, 4), Ui.dp(this, 20), 0);
+        wrapper.addView(queryInput, Ui.matchWrap());
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("Find supplier")
+            .setMessage("Search the supplier for this external or manually ordered shipment.")
+            .setView(wrapper)
+            .setPositiveButton("Search", null)
+            .setNegativeButton("Cancel", null)
+            .create();
+        dialog.setOnDismissListener(value -> modalOpen = false);
+        dialog.setOnShowListener(value -> {
+            Button search = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            search.setOnClickListener(view -> {
+                String query = queryInput.getText().toString().trim();
+                if (query.isEmpty()) {
+                    queryInput.setError("Enter a supplier name or code.");
+                    return;
+                }
+                List<JSONObject> matches = receivingSuppliers(query);
+                if (matches.isEmpty()) {
+                    queryInput.setError("No active supplier matched this search.");
+                    return;
+                }
+                dialog.dismiss();
+                showReceivingSupplierResults(matches);
+            });
+            queryInput.requestFocus();
+            dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        });
+        dialog.show();
+    }
+
+    private void showReceivingSupplierResults(List<JSONObject> matches) {
+        int limit = Math.min(50, matches.size());
+        String[] labels = new String[limit];
+        for (int index = 0; index < limit; index++) {
+            JSONObject supplier = matches.get(index);
+            labels[index] = supplier.optString("name", "Supplier") + (supplier.optString("code").isEmpty() ? "" : " (" + supplier.optString("code") + ")");
+        }
+        modalOpen = true;
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle(matches.size() > limit ? "Choose supplier (first " + limit + ")" : "Choose supplier")
+            .setItems(labels, (value, which) -> {
+                modalOpen = false;
+                showExternalReceivingReference(matches.get(which));
+            })
+            .setNeutralButton("Search again", (value, which) -> showReceivingSupplierSearch())
+            .setNegativeButton("Cancel", null)
+            .create();
+        dialog.setOnDismissListener(value -> modalOpen = false);
+        dialog.show();
+    }
+
+    private void showExternalReceivingReference(JSONObject supplier) {
+        modalOpen = true;
+        EditText referenceInput = input("Optional PO, invoice, or shipment reference", false);
+        LinearLayout wrapper = Ui.column(this, 0);
+        wrapper.setPadding(Ui.dp(this, 20), Ui.dp(this, 4), Ui.dp(this, 20), 0);
+        wrapper.addView(referenceInput, Ui.matchWrap());
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("External shipment reference")
+            .setMessage("Add a reference when one is available. It will not block receiving if left blank.")
+            .setView(wrapper)
+            .setPositiveButton("Continue", (value, which) -> chooseNativeReceivingWarehouse(null, supplier, referenceInput.getText().toString().trim()))
+            .setNegativeButton("Cancel", null)
+            .create();
+        dialog.setOnDismissListener(value -> modalOpen = false);
+        dialog.show();
+    }
+
+    private List<JSONObject> receivingWarehouses() {
+        List<JSONObject> values = new ArrayList<>();
+        for (int index = 0; index < warehouses.length(); index++) {
+            JSONObject warehouse = warehouses.optJSONObject(index);
+            if (warehouse == null || !warehouse.optBoolean("isPhysical", true) || !isPhysicalWarehouse(warehouse) || !warehouse.optBoolean("allowReceiving", true)) continue;
+            String inventoryType = warehouse.optString("inventorySourceType").toLowerCase(Locale.US);
+            if (inventoryType.contains("supplier_feed") || inventoryType.contains("supplier feed") || inventoryType.contains("dropship") || inventoryType.contains("virtual") || inventoryType.contains("transfer")) continue;
+            values.add(warehouse);
+        }
+        return values;
+    }
+
+    private void chooseNativeReceivingWarehouse(JSONObject purchaseOrder, JSONObject supplier, String externalReference) {
+        List<JSONObject> values = receivingWarehouses();
+        if (values.isEmpty()) {
+            showRetry("No receiving warehouse", "No active physical warehouse is configured to receive inventory.", LauncherActivity.this::showStartReceivingOptions);
+            return;
+        }
+        String preferredName = purchaseOrder == null ? "" : purchaseOrder.optString("warehouseName");
+        int preferredIndex = 0;
+        for (int index = 0; index < values.size(); index++) {
+            JSONObject warehouse = values.get(index);
+            if ((!preferredName.isEmpty() && preferredName.equalsIgnoreCase(warehouseName(warehouse))) || (preferredName.isEmpty() && warehouse.optBoolean("isDefaultReceiving"))) {
+                preferredIndex = index;
+                if (!preferredName.isEmpty()) break;
+            }
+        }
+        String[] labels = new String[values.size()];
+        for (int index = 0; index < values.size(); index++) labels[index] = (index == preferredIndex ? "✓ " : "") + warehouseName(values.get(index));
+        modalOpen = true;
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("Receiving warehouse")
+            .setMessage(purchaseOrder == null ? "Choose where this external shipment is being received." : "Choose the physical warehouse receiving this purchase order.")
+            .setItems(labels, (value, which) -> {
+                modalOpen = false;
+                startNativeReceiving(values.get(which), purchaseOrder, supplier, externalReference);
+            })
+            .setNegativeButton("Cancel", null)
+            .create();
+        dialog.setOnDismissListener(value -> modalOpen = false);
+        dialog.show();
+    }
+
+    private void startNativeReceiving(JSONObject warehouse, JSONObject purchaseOrder, JSONObject supplier, String externalReference) {
+        if (busy || !isOnline()) return;
+        busy = true;
+        showLoading(purchaseOrder == null ? "Starting external receiving…" : "Opening PO receiving…");
+        JSONObject body = new JSONObject();
+        try {
+            body.put("warehouseId", warehouse.optString("id"));
+            body.put("warehouseName", warehouseName(warehouse));
+            body.put("reason", purchaseOrder == null ? "external_po_receipt" : "purchase_order_receipt");
+            body.put("purchaseOrderId", purchaseOrder == null ? "" : purchaseOrder.optString("id"));
+            body.put("supplierId", supplier == null ? "" : supplier.optString("id"));
+            body.put("supplierName", supplier == null ? "" : supplier.optString("name"));
+            body.put("externalPurchaseOrderNumber", purchaseOrder == null ? externalReference : "");
+            body.put("user", user == null ? "Warehouse" : user.optString("name", user.optString("username", "Warehouse")));
+        } catch (Exception ignored) {}
+        api.post("/api/warehouse-audits", body, new ApiClient.Callback() {
+            @Override public void onSuccess(JSONObject response) {
+                busy = false;
+                JSONObject audit = response.optJSONObject("audit");
+                if (audit == null || audit.optString("id").isEmpty()) {
+                    showRetry("Receiving session unavailable", "DataPlus did not return the new receiving record.", () -> startNativeReceiving(warehouse, purchaseOrder, supplier, externalReference));
+                    return;
+                }
+                feedback(true);
+                Toast.makeText(LauncherActivity.this, response.optString("message", "Receiving started."), Toast.LENGTH_SHORT).show();
+                currentAudit = audit;
+                dashboardMode = SCREEN_RECEIVING;
+                openAudit(audit.optString("id"));
+            }
+            @Override public void onError(ApiClient.ApiException error) {
+                busy = false;
+                if (error.isUnauthorized()) showLogin();
+                else showRetry("Unable to start receiving", error.getMessage(), () -> startNativeReceiving(warehouse, purchaseOrder, supplier, externalReference));
+            }
+        });
     }
 
     private LinearLayout auditCard(JSONObject audit) {

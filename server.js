@@ -1688,10 +1688,11 @@ function defaultAuthPermissionTemplates() {
       "vendors.profiles": ["view"],
       jobs: ["view"]
     }) },
-    { id: "warehouse", name: "Warehouse", description: "Warehouse locations, inventory movement, audits, receiving, returns, picking, and shipping.", builtIn: true, version: 2, permissions: permissionMatrix({
+    { id: "warehouse", name: "Warehouse", description: "Warehouse locations, inventory movement, audits, receiving, returns, picking, and shipping.", builtIn: true, version: 3, permissions: permissionMatrix({
       overview: ["view"],
       "orders.queue": ["view"],
       "orders.returns": ["view", "return"],
+      "purchasing.receiving": ["view", "receive"],
       fulfillment: "*",
       warehouse: "*",
       "catalog.products": ["view"],
