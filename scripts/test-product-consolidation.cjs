@@ -7,7 +7,7 @@ const server = fs.readFileSync(path.join(root, "server.js"), "utf8");
 const database = fs.readFileSync(path.join(root, "db.js"), "utf8");
 const productUi = fs.readFileSync(path.join(root, "web", "src", "components", "product-workspaces.tsx"), "utf8");
 const purchasingUi = fs.readFileSync(path.join(root, "web", "src", "components", "purchasing-workspaces.tsx"), "utf8");
-const { replacePurchaseOrderLineSku } = require(path.join(root, "db.js"));
+const { productConsolidationPreviewPayload, replacePurchaseOrderLineSku } = require(path.join(root, "db.js"));
 
 assert.match(server, /parts\[3\] === "consolidation"/, "the inventory API exposes the consolidation route");
 assert.match(server, /inventory\\\/\[\^\/\]\+\\\/consolidation\$\/\.test\(pathname\)\) return \{ area: "catalog\.products", action: method === "GET" \|\| method === "HEAD" \? "view" : "edit" \}/, "the global API guard treats consolidation as a catalog action");
@@ -18,10 +18,14 @@ assert.match(server, /strictPhysicalLocations: true/, "unknown locations never f
 
 assert.match(database, /async function previewProductConsolidation/, "the database exposes a reviewed preview");
 assert.match(database, /async function consolidateProductInto[\s\S]*await client\.query\("begin"\)/, "consolidation runs in a database transaction");
-assert.match(database, /physicalReserved[\s\S]*Release or reassign/, "reserved physical units block consolidation");
-assert.match(database, /physicalCommitted[\s\S]*Complete or reverse/, "committed physical units block consolidation");
+assert.doesNotMatch(database, /physicalReserved[\s\S]{0,300}Release or reassign/, "reserved physical units no longer block an identity replacement");
+assert.doesNotMatch(database, /physicalCommitted[\s\S]{0,300}Complete or reverse/, "committed physical units no longer block an identity replacement");
 assert.match(database, /physicalIncoming[\s\S]*Resolve the open receiving quantity/, "incoming warehouse units block consolidation");
 assert.match(database, /negative physical warehouse balance/, "negative physical inventory blocks consolidation");
+assert.match(database, /available = inventory_levels\.available \+ excluded\.available/, "available physical quantity transfers without being recalculated");
+assert.match(database, /reserved = inventory_levels\.reserved \+ excluded\.reserved/, "reservations transfer to the replacement SKU");
+assert.match(database, /committed = inventory_levels\.committed \+ excluded\.committed/, "commitments transfer to the replacement SKU");
+assert.match(database, /set on_hand = 0, available = 0, reserved = 0, committed = 0/, "the replaced SKU clears every transferred physical counter");
 assert.match(database, /sku_consolidation_out/, "the source receives a physical inventory ledger event");
 assert.match(database, /sku_consolidation_in/, "the target receives a physical inventory ledger event");
 assert.match(database, /alias_type='consolidated'|Catalog consolidation','consolidated'/, "the old SKU becomes a target alias");
@@ -33,10 +37,11 @@ assert.match(database, /Quantities, cost, receipts, and supplier identifiers wer
 const replacementHelper = database.slice(database.indexOf("async function replacePurchaseOrderSkuReferences"), database.indexOf("async function previewProductConsolidation"));
 assert.match(replacementHelper, /from purchase_order_records po[\s\S]*const poIds[\s\S]*select line_id, po_id, line_index, raw/, "PO consolidation locks the parent record before its lines to match the normal PO save order");
 
-assert.match(productUi, /> Consolidate SKU</, "the product Actions menu exposes consolidation");
+assert.match(productUi, /> Consolidate SKU</, "the product Actions menu exposes the SKU replacement workflow");
 assert.match(productUi, /Search SKU, UPC, MPN, or product title/, "the dialog searches for the correct target SKU");
-assert.match(productUi, /Transfer physical inventory/, "the user explicitly controls physical inventory transfer");
+assert.match(productUi, /Transfer physical inventory state/, "the user explicitly controls physical inventory-state transfer");
 assert.match(productUi, /Supplier-feed, incoming, and marketplace quantities are never transferred/, "the dialog explains the physical-only boundary");
+assert.match(productUi, /reserved units reserved and committed units committed/, "the dialog explains allocation preservation");
 assert.match(productUi, /confirmIdentityReview/, "identifier differences require explicit review");
 assert.match(purchasingUi, /function PurchaseOrderSkuLink/, "PO line views share the replacement indicator");
 assert.match(purchasingUi, /was replaced by .* during SKU consolidation/, "the replacement indicator explains the old and new SKU");
@@ -62,4 +67,59 @@ assert.equal(replacedPoLine.estimatedUnitCost, originalPoLine.estimatedUnitCost,
 assert.deepEqual(replacedPoLine.receivingContributors, originalPoLine.receivingContributors, "receiving evidence is preserved");
 assert.deepEqual(replacedPoLine.skuReplacementHistory, [replacement], "the replacement is retained in line history");
 
-console.log("Product consolidation action, safeguards, and physical-only transfer contract passed.");
+const sourceProduct = {
+  product_id: "temporary-product",
+  sku: "DPS10267",
+  active: true,
+  to_be_discontinued: false,
+  barcode: "045242953264",
+  uom: "EA",
+  uom_qty: 1,
+  raw: { status: "Active" }
+};
+const inactiveTarget = {
+  product_id: "correct-product",
+  sku: "BUS48222940",
+  active: false,
+  to_be_discontinued: false,
+  barcode: "045242953264",
+  uom: "EA",
+  uom_qty: 1,
+  raw: { status: "Inactive" }
+};
+const inventoryLevels = [
+  { product_id: "temporary-product", location_key: "warehouse-1", on_hand: 4, available: 10, reserved: 1, committed: 2, incoming: 0 },
+  { product_id: "correct-product", location_key: "warehouse-1", on_hand: 3, available: 2, reserved: 1, committed: 0, incoming: 0 }
+];
+const replacementPreview = productConsolidationPreviewPayload(
+  sourceProduct,
+  inactiveTarget,
+  inventoryLevels,
+  { physicalLocationKeys: ["warehouse-1"], strictPhysicalLocations: true },
+  {}
+);
+assert.deepEqual(replacementPreview.blockers, [], "an ordinary inactive target and active allocations do not block replacement");
+assert.equal(replacementPreview.targetWillReactivate, true, "an inactive target inherits the active source state");
+assert.equal(replacementPreview.requiresPhysicalTransfer, true, "physical counters require atomic transfer");
+assert.match(replacementPreview.warnings.join(" "), /remain reserved under the target SKU/, "the preview explains reservation preservation");
+assert.match(replacementPreview.warnings.join(" "), /remain committed under the target SKU/, "the preview explains commitment preservation");
+
+const retiredPreview = productConsolidationPreviewPayload(
+  sourceProduct,
+  { ...inactiveTarget, raw: { status: "Retired" } },
+  inventoryLevels,
+  { physicalLocationKeys: ["warehouse-1"], strictPhysicalLocations: true },
+  {}
+);
+assert.match(retiredPreview.blockers.join(" "), /retired, discontinued, deleted, or already merged/, "a genuinely retired target remains blocked");
+
+const incomingPreview = productConsolidationPreviewPayload(
+  sourceProduct,
+  inactiveTarget,
+  inventoryLevels.map((row) => row.product_id === sourceProduct.product_id ? { ...row, incoming: 3 } : row),
+  { physicalLocationKeys: ["warehouse-1"], strictPhysicalLocations: true },
+  {}
+);
+assert.match(incomingPreview.blockers.join(" "), /still incoming/, "incoming physical stock remains blocked");
+
+console.log("Product replacement safeguards, allocation preservation, and physical-only transfer contract passed.");

@@ -16592,8 +16592,10 @@ function productConsolidationPreviewPayload(sourceRow, targetRow, levels = [], o
       sourceCommitted: Number(row.committed || 0),
       sourceIncoming: Number(row.incoming || 0),
       targetOnHand: Number(targetRowLevel?.on_hand || 0),
+      targetAvailable: Number(targetRowLevel?.available || 0),
       targetReserved: Number(targetRowLevel?.reserved || 0),
-      targetCommitted: Number(targetRowLevel?.committed || 0)
+      targetCommitted: Number(targetRowLevel?.committed || 0),
+      targetIncoming: Number(targetRowLevel?.incoming || 0)
     };
   });
   const physical = locations.filter((row) => row.physical);
@@ -16606,10 +16608,17 @@ function productConsolidationPreviewPayload(sourceRow, targetRow, levels = [], o
     physicalIncoming: physical.reduce((sum, row) => sum + row.sourceIncoming, 0),
     nonPhysicalOnHand: nonPhysical.reduce((sum, row) => sum + row.sourceOnHand, 0)
   };
+  const requiresPhysicalTransfer = physical.some((row) => [row.sourceOnHand, row.sourceAvailable, row.sourceReserved, row.sourceCommitted].some((value) => value !== 0));
+  const targetStatus = String(target.status || "").trim().toLowerCase();
+  const targetRetired = target.toBeDiscontinued === true
+    || target.discontinued === true
+    || target.closeoutEligible === true
+    || /merged|retired|discontinued|deleted/.test(targetStatus);
+  const targetWillReactivate = !targetRetired
+    && source.active !== false
+    && (target.active === false || targetStatus === "inactive" || targetStatus === "disabled");
   const blockers = [];
-  if (target.active === false || /inactive|merged|retired/i.test(String(target.status || ""))) blockers.push("The target SKU is inactive or retired.");
-  if (totals.physicalReserved > 0) blockers.push(`${totals.physicalReserved} physical unit(s) are reserved. Release or reassign them before consolidating.`);
-  if (totals.physicalCommitted > 0) blockers.push(`${totals.physicalCommitted} physical unit(s) are committed. Complete or reverse those commitments first.`);
+  if (targetRetired) blockers.push("The target SKU is retired, discontinued, deleted, or already merged.");
   if (totals.physicalIncoming > 0) blockers.push(`${totals.physicalIncoming} unit(s) are still incoming at a physical warehouse. Resolve the open receiving quantity first.`);
   if (physical.some((row) => row.sourceOnHand < 0 || row.sourceAvailable < 0)) blockers.push("The source SKU has a negative physical warehouse balance. Reconcile that location before consolidating.");
   if (Number(dependencies.shadowCount || 0) > 0) blockers.push("The source SKU has marketplace shadow records. Retire or move them before consolidating.");
@@ -16622,6 +16631,9 @@ function productConsolidationPreviewPayload(sourceRow, targetRow, levels = [], o
   if (identity.conflicts.length) warnings.push(`Different values need review: ${identity.conflicts.join(", ")}.`);
   if (totals.nonPhysicalOnHand > 0) warnings.push(`${totals.nonPhysicalOnHand} supplier-feed or virtual unit(s) will not transfer.`);
   if (totals.physicalOnHand <= 0) warnings.push("No physical on-hand inventory was found to transfer.");
+  if (totals.physicalReserved > 0) warnings.push(`${totals.physicalReserved} reserved physical unit(s) will remain reserved under the target SKU.`);
+  if (totals.physicalCommitted > 0) warnings.push(`${totals.physicalCommitted} committed physical unit(s) will remain committed under the target SKU.`);
+  if (targetWillReactivate) warnings.push("The inactive target SKU will be reactivated because the source SKU is active.");
   if (Number(dependencies.purchaseOrderLineCount || 0) > 0) {
     warnings.push(`${Number(dependencies.purchaseOrderLineCount)} purchase-order line(s) across ${Number(dependencies.purchaseOrderCount || 0)} PO(s) will use the target SKU and retain the replaced-SKU history.`);
   }
@@ -16651,6 +16663,8 @@ function productConsolidationPreviewPayload(sourceRow, targetRow, levels = [], o
     identity,
     locations,
     totals,
+    requiresPhysicalTransfer,
+    targetWillReactivate,
     blockers,
     warnings,
     canApply: blockers.length === 0
@@ -16805,13 +16819,14 @@ async function consolidateProductInto(sourceKey, targetKey, options = {}) {
     });
     if (preview.blockers.length) throw new Error(preview.blockers[0]);
     if (preview.identity.reviewRequired && options.confirmIdentityReview !== true) throw new Error("Confirm that you reviewed the product identity differences.");
-    if (preview.totals.physicalOnHand > 0 && options.transferPhysical !== true) throw new Error("Transfer the physical on-hand inventory before retiring the source SKU.");
+    if (preview.requiresPhysicalTransfer && options.transferPhysical !== true) throw new Error("Transfer the physical inventory state before retiring the source SKU.");
 
     const existingAlias = await client.query("select * from product_aliases where lower(alias_sku) = lower($1) and active = true for update", [sourceRow.sku]);
     if (existingAlias.rows[0] && existingAlias.rows[0].product_id !== targetRow.product_id) throw new Error(`${sourceRow.sku} is already an alias of another product.`);
     const physicalKeys = new Set((options.physicalLocationKeys || []).map((value) => String(value || "")));
     const targetLevels = new Map(levelsResult.rows.filter((row) => row.product_id === targetRow.product_id).map((row) => [String(row.location_key || ""), row]));
-    const transferRows = preview.locations.filter((row) => row.physical && row.sourceOnHand > 0);
+    const transferRows = preview.locations.filter((row) => row.physical
+      && [row.sourceOnHand, row.sourceAvailable, row.sourceReserved, row.sourceCommitted].some((value) => value !== 0));
     const ledgerEvents = [];
     const actor = nullableString(options.actor) || "DataPlus operator";
     const referenceNumber = `${sourceRow.sku} -> ${targetRow.sku}`;
@@ -16822,33 +16837,44 @@ async function consolidateProductInto(sourceKey, targetKey, options = {}) {
         ? physicalKeys.has(row.locationKey)
         : !isDataWarehouseLocation({ warehouseId: row.locationKey, warehouseName: row.locationKey });
       if (!physical) continue;
-      const targetBefore = Number(targetLevels.get(row.locationKey)?.on_hand || 0);
+      const targetLevel = targetLevels.get(row.locationKey);
+      const targetBefore = Number(targetLevel?.on_hand || 0);
+      const targetAvailableBefore = Number(targetLevel?.available || 0);
+      const targetReservedBefore = Number(targetLevel?.reserved || 0);
+      const targetCommittedBefore = Number(targetLevel?.committed || 0);
       await client.query(`
         insert into inventory_levels (product_id, location_key, on_hand, available, reserved, committed, incoming, updated_at)
-        values ($1,$2,$3,$3,0,0,0,now())
+        values ($1,$2,$3,$4,$5,$6,0,now())
         on conflict (product_id, location_key) do update set
           on_hand = inventory_levels.on_hand + excluded.on_hand,
-          available = greatest(0, inventory_levels.on_hand + excluded.on_hand - inventory_levels.reserved - inventory_levels.committed),
+          available = inventory_levels.available + excluded.available,
+          reserved = inventory_levels.reserved + excluded.reserved,
+          committed = inventory_levels.committed + excluded.committed,
           updated_at = now()
-      `, [targetRow.product_id, row.locationKey, row.sourceOnHand]);
+      `, [targetRow.product_id, row.locationKey, row.sourceOnHand, row.sourceAvailable, row.sourceReserved, row.sourceCommitted]);
       await client.query(`
         update inventory_levels
-        set on_hand = 0, available = 0, updated_at = now()
+        set on_hand = 0, available = 0, reserved = 0, committed = 0, updated_at = now()
         where product_id = $1 and location_key = $2
       `, [sourceRow.product_id, row.locationKey]);
       ledgerEvents.push({
         id: crypto.randomUUID(), productId: sourceRow.product_id, sku: sourceRow.sku, title: source.title || sourceRow.title || "",
         type: "sku_consolidation_out", source: "catalog_consolidation", referenceId: consolidationId, referenceNumber,
         warehouseId: row.locationKey, warehouseName: row.locationKey, quantityChange: -row.sourceOnHand,
-        reservedChange: 0, qtyBefore: row.sourceOnHand, qtyAfter: 0, reservedBefore: 0, reservedAfter: 0,
-        reason: `Physical inventory consolidated into ${targetRow.sku}.`, user: actor, createdAt: new Date().toISOString()
+        reservedChange: -row.sourceReserved, committedChange: -row.sourceCommitted,
+        qtyBefore: row.sourceOnHand, qtyAfter: 0, availableBefore: row.sourceAvailable, availableAfter: 0,
+        reservedBefore: row.sourceReserved, reservedAfter: 0, committedBefore: row.sourceCommitted, committedAfter: 0,
+        reason: `Physical inventory state replaced by ${targetRow.sku}.`, user: actor, createdAt: new Date().toISOString()
       }, {
         id: crypto.randomUUID(), productId: targetRow.product_id, sku: targetRow.sku, title: target.title || targetRow.title || "",
         type: "sku_consolidation_in", source: "catalog_consolidation", referenceId: consolidationId, referenceNumber,
         warehouseId: row.locationKey, warehouseName: row.locationKey, quantityChange: row.sourceOnHand,
-        reservedChange: 0, qtyBefore: targetBefore, qtyAfter: targetBefore + row.sourceOnHand,
-        reservedBefore: Number(targetLevels.get(row.locationKey)?.reserved || 0), reservedAfter: Number(targetLevels.get(row.locationKey)?.reserved || 0),
-        reason: `Physical inventory consolidated from ${sourceRow.sku}.`, user: actor, createdAt: new Date().toISOString()
+        reservedChange: row.sourceReserved, committedChange: row.sourceCommitted,
+        qtyBefore: targetBefore, qtyAfter: targetBefore + row.sourceOnHand,
+        availableBefore: targetAvailableBefore, availableAfter: targetAvailableBefore + row.sourceAvailable,
+        reservedBefore: targetReservedBefore, reservedAfter: targetReservedBefore + row.sourceReserved,
+        committedBefore: targetCommittedBefore, committedAfter: targetCommittedBefore + row.sourceCommitted,
+        reason: `Physical inventory state replaced ${sourceRow.sku}.`, user: actor, createdAt: new Date().toISOString()
       });
     }
 
@@ -16870,8 +16896,24 @@ async function consolidateProductInto(sourceKey, targetKey, options = {}) {
     const consolidatedSkus = [...new Set([...(Array.isArray(targetRow.raw?.consolidatedSkus) ? targetRow.raw.consolidatedSkus : []), sourceRow.sku])];
     const targetRaw = {
       ...(targetRow.raw || {}),
+      ...(preview.targetWillReactivate ? {
+        active: true,
+        status: "Active",
+        reactivatedByConsolidation: { id: consolidationId, sourceSku: sourceRow.sku, at: now, by: actor }
+      } : {}),
       consolidatedSkus,
-      lastConsolidation: { id: consolidationId, sourceSku: sourceRow.sku, sourceProductId: sourceRow.product_id, transferredPhysicalQty: preview.totals.physicalOnHand, at: now, by: actor }
+      lastConsolidation: {
+        id: consolidationId,
+        sourceSku: sourceRow.sku,
+        sourceProductId: sourceRow.product_id,
+        transferredPhysicalQty: preview.totals.physicalOnHand,
+        transferredAvailableQty: preview.totals.physicalAvailable,
+        transferredReservedQty: preview.totals.physicalReserved,
+        transferredCommittedQty: preview.totals.physicalCommitted,
+        targetReactivated: preview.targetWillReactivate,
+        at: now,
+        by: actor
+      }
     };
     const purchaseOrderReplacement = await replacePurchaseOrderSkuReferences(client, sourceRow.sku, targetRow.sku, {
       consolidationId,
@@ -16881,9 +16923,12 @@ async function consolidateProductInto(sourceKey, targetKey, options = {}) {
     await client.query("update products set sku=$2, active=false, qty=0, raw=$3::jsonb, updated_at=now() where product_id=$1", [sourceRow.product_id, archivedSku, JSON.stringify(sourceRaw)]);
     await client.query(`
       update products
-      set qty = coalesce((select sum(on_hand) from inventory_levels where product_id = $1), qty), raw = $2::jsonb, updated_at = now()
+      set active = case when $2::boolean then true else active end,
+          qty = coalesce((select sum(on_hand) from inventory_levels where product_id = $1), qty),
+          raw = $3::jsonb,
+          updated_at = now()
       where product_id = $1
-    `, [targetRow.product_id, JSON.stringify(targetRaw)]);
+    `, [targetRow.product_id, preview.targetWillReactivate, JSON.stringify(targetRaw)]);
     await client.query(`
       update product_aliases
       set product_id=$2, parent_sku=$3, raw=coalesce(raw,'{}'::jsonb) || $4::jsonb, updated_at=now()
@@ -16907,7 +16952,16 @@ async function consolidateProductInto(sourceKey, targetKey, options = {}) {
       insert into product_change_events (product_id, sku, field_name, old_value, new_value, source, raw)
       values ($1,$2,'consolidation',$2,$3,'catalog-consolidation',$4::jsonb),
              ($5,$3,'consolidation',$2,$3,'catalog-consolidation',$4::jsonb)
-    `, [sourceRow.product_id, sourceRow.sku, targetRow.sku, JSON.stringify({ consolidationId, archivedSku, transferredPhysicalQty: preview.totals.physicalOnHand, actor }), targetRow.product_id]);
+    `, [sourceRow.product_id, sourceRow.sku, targetRow.sku, JSON.stringify({
+      consolidationId,
+      archivedSku,
+      transferredPhysicalQty: preview.totals.physicalOnHand,
+      transferredAvailableQty: preview.totals.physicalAvailable,
+      transferredReservedQty: preview.totals.physicalReserved,
+      transferredCommittedQty: preview.totals.physicalCommitted,
+      targetReactivated: preview.targetWillReactivate,
+      actor
+    }), targetRow.product_id]);
     if (ledgerEvents.length) {
       await client.query(`
         insert into state_documents (doc_key, data, updated_at)
@@ -16924,6 +16978,10 @@ async function consolidateProductInto(sourceKey, targetKey, options = {}) {
       archivedSku,
       targetSku: targetRow.sku,
       transferredPhysicalQty: preview.totals.physicalOnHand,
+      transferredAvailableQty: preview.totals.physicalAvailable,
+      transferredReservedQty: preview.totals.physicalReserved,
+      transferredCommittedQty: preview.totals.physicalCommitted,
+      targetReactivated: preview.targetWillReactivate,
       ...purchaseOrderReplacement,
       item: await readProductByKey(targetRow.sku)
     };
@@ -23799,6 +23857,7 @@ module.exports = {
   upsertProductsFromState,
   updateProductPurchasingUomOverrides,
   updateProductChannelSellingStatus,
+  productConsolidationPreviewPayload,
   previewProductConsolidation,
   consolidateProductInto,
   replacePurchaseOrderLineSku,

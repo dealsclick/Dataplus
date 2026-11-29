@@ -128,6 +128,10 @@ type ProductConsolidationPreview = {
     sourceCommitted: number
     sourceIncoming: number
     targetOnHand: number
+    targetAvailable: number
+    targetReserved: number
+    targetCommitted: number
+    targetIncoming: number
   }>
   totals: {
     physicalOnHand: number
@@ -137,6 +141,8 @@ type ProductConsolidationPreview = {
     physicalIncoming: number
     nonPhysicalOnHand: number
   }
+  requiresPhysicalTransfer: boolean
+  targetWillReactivate: boolean
   blockers: string[]
   warnings: string[]
   canApply: boolean
@@ -1655,7 +1661,7 @@ function ProductConsolidationDialog({ open, onOpenChange, source, onConsolidated
     try {
       const result = await api<{ preview: ProductConsolidationPreview }>(`/api/inventory/${encodeURIComponent(sourceSku)}/consolidation?targetSku=${encodeURIComponent(target.sku)}`)
       setPreview(result.preview)
-      setTransferPhysical(Number(result.preview.totals.physicalOnHand || 0) > 0)
+      setTransferPhysical(result.preview.requiresPhysicalTransfer)
     } catch (error) {
       setSelectedTarget(null)
       toast.error(error instanceof Error ? error.message : "Unable to review this consolidation.")
@@ -1677,11 +1683,11 @@ function ProductConsolidationDialog({ open, onOpenChange, source, onConsolidated
           confirmationSku
         })
       })
-      toast.success(result.message || `${sourceSku} was consolidated into ${selectedTarget.sku}.`)
+      toast.success(result.message || `${sourceSku} was replaced by ${selectedTarget.sku}.`)
       onOpenChange(false)
       onConsolidated(result.item)
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Unable to consolidate these SKUs.")
+      toast.error(error instanceof Error ? error.message : "Unable to replace this SKU.")
     } finally {
       setSaving(false)
     }
@@ -1691,7 +1697,7 @@ function ProductConsolidationDialog({ open, onOpenChange, source, onConsolidated
   const canApply = Boolean(preview?.canApply)
     && confirmed
     && (!preview?.identity.reviewRequired || identityReviewed)
-    && (Number(preview?.totals.physicalOnHand || 0) <= 0 || transferPhysical)
+    && (!preview?.requiresPhysicalTransfer || transferPhysical)
 
   const productCard = (product: ProductConsolidationPreview["source"], label: string) => <div className="grid min-w-0 grid-cols-[48px_minmax(0,1fr)] gap-3 rounded-md border bg-muted/20 p-3">
     <div className="grid size-12 place-items-center overflow-hidden rounded border bg-background">{product.image ? <img src={product.image} alt="" className="size-full object-contain p-1" /> : <Boxes className="size-5 text-muted-foreground" />}</div>
@@ -1700,9 +1706,9 @@ function ProductConsolidationDialog({ open, onOpenChange, source, onConsolidated
 
   return <Dialog open={open} onOpenChange={(next) => { if (!saving) onOpenChange(next) }}>
     <DialogContent className="h-[100dvh] max-w-none overflow-y-auto rounded-none sm:h-auto sm:max-h-[92vh] sm:max-w-4xl sm:rounded-lg">
-      <DialogHeader><DialogTitle>Consolidate SKU</DialogTitle><DialogDescription>Replace a temporary or duplicate SKU with the correct catalog SKU. Historical records remain intact; only verified physical warehouse stock can transfer.</DialogDescription></DialogHeader>
+      <DialogHeader><DialogTitle>Replace SKU</DialogTitle><DialogDescription>Replace a temporary or duplicate SKU with the correct catalog SKU. Inventory, active allocations, purchase-order links, and history remain intact.</DialogDescription></DialogHeader>
       <div className="grid gap-4">
-        <Alert className="border-amber-500/40 bg-amber-500/10"><AlertTriangle className="size-4 text-amber-700 dark:text-amber-300" /><AlertTitle>This is a permanent catalog operation</AlertTitle><AlertDescription>{sourceSku} will become an inactive merged record and an alias of the selected target. Marketplace listings and unresolved reservations must be handled first.</AlertDescription></Alert>
+        <Alert className="border-amber-500/40 bg-amber-500/10"><AlertTriangle className="size-4 text-amber-700 dark:text-amber-300" /><AlertTitle>This is a permanent catalog operation</AlertTitle><AlertDescription>{sourceSku} will become an inactive merged record and an alias of the selected target. Physical reservations and commitments move with the replacement; incoming stock and marketplace identities must still be resolved first.</AlertDescription></Alert>
         {!selectedTarget ? <div className="grid gap-2"><Label htmlFor="consolidation-target-search">Target SKU</Label><Input id="consolidation-target-search" autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search SKU, UPC, MPN, or product title" />
           <div className="max-h-64 overflow-y-auto rounded-md border">{searching ? <div className="flex h-20 items-center justify-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Searching catalog</div> : query.trim().length < 2 ? <div className="grid h-20 place-items-center px-4 text-center text-sm text-muted-foreground">Enter at least two characters to find the correct catalog SKU.</div> : results.length ? <div className="divide-y">{results.map((row) => <button key={row.id || row.sku} type="button" className="flex w-full items-center gap-3 p-3 text-left hover:bg-muted/50" onClick={() => void reviewTarget(row)}><div className="grid size-10 shrink-0 place-items-center overflow-hidden rounded border bg-muted">{row.image ? <img src={row.image} alt="" className="size-full object-contain p-1" /> : <Boxes className="size-4 text-muted-foreground" />}</div><div className="min-w-0 flex-1"><p className="font-mono text-xs font-semibold text-primary">{row.sku}</p><p className="truncate text-sm font-medium">{row.title}</p><p className="truncate text-xs text-muted-foreground">{row.supplier || "Supplier not set"} · {row.barcode || row.mfrPartNumber || "No identifier shown"}</p></div><ArrowRight className="size-4 shrink-0 text-muted-foreground" /></button>)}</div> : <div className="grid h-20 place-items-center px-4 text-center text-sm text-muted-foreground">No matching target products found.</div>}</div>
         </div> : <div className="grid gap-4">
@@ -1713,14 +1719,14 @@ function ProductConsolidationDialog({ open, onOpenChange, source, onConsolidated
         {previewing ? <div className="flex h-40 items-center justify-center gap-2 rounded-md border text-sm text-muted-foreground"><Loader2 className="size-5 animate-spin" /> Reviewing inventory and product dependencies</div> : null}
         {preview ? <>
           <div className="overflow-hidden rounded-md border"><Table><TableHeader><TableRow><TableHead>Identity field</TableHead><TableHead>{preview.source.sku}</TableHead><TableHead>{preview.target.sku}</TableHead><TableHead>Status</TableHead></TableRow></TableHeader><TableBody>{preview.identity.fields.map((field) => <TableRow key={field.key}><TableCell className="font-medium">{field.label}</TableCell><TableCell className="font-mono text-xs">{field.sourceValue || "Missing"}</TableCell><TableCell className="font-mono text-xs">{field.targetValue || "Missing"}</TableCell><TableCell><Badge variant={field.status === "match" ? "success" : field.status === "conflict" ? "destructive" : "outline"}>{field.status === "match" ? "Match" : field.status === "conflict" ? "Different" : "Missing"}</Badge></TableCell></TableRow>)}</TableBody></Table></div>
-          <div className="grid gap-3 rounded-md border p-4"><div className="flex items-start justify-between gap-4"><div><p className="font-medium">Transfer physical inventory</p><p className="text-sm text-muted-foreground">Move actual on-hand units by warehouse. Supplier-feed, incoming, and marketplace quantities are never transferred.</p></div><Switch checked={transferPhysical} disabled={preview.totals.physicalOnHand <= 0 || saving} onCheckedChange={setTransferPhysical} /></div><div className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4"><Detail label="Physical on hand" value={numberLabel(preview.totals.physicalOnHand)} /><Detail label="Available" value={numberLabel(preview.totals.physicalAvailable)} /><Detail label="Reserved" value={numberLabel(preview.totals.physicalReserved)} /><Detail label="Virtual / feed" value={numberLabel(preview.totals.nonPhysicalOnHand)} /></div>{preview.locations.length ? <div className="overflow-x-auto rounded border"><Table><TableHeader><TableRow><TableHead>Location</TableHead><TableHead>Type</TableHead><TableHead className="text-right">Source</TableHead><TableHead className="text-right">Target now</TableHead><TableHead className="text-right">After</TableHead></TableRow></TableHeader><TableBody>{preview.locations.map((row) => <TableRow key={row.locationKey}><TableCell>{row.locationName || row.locationKey}</TableCell><TableCell><Badge variant="outline">{row.physical ? "Physical" : "Feed / virtual"}</Badge></TableCell><TableCell className="text-right">{numberLabel(row.sourceOnHand)}</TableCell><TableCell className="text-right">{numberLabel(row.targetOnHand)}</TableCell><TableCell className="text-right font-medium">{numberLabel(row.targetOnHand + (row.physical && transferPhysical ? row.sourceOnHand : 0))}</TableCell></TableRow>)}</TableBody></Table></div> : null}</div>
-          {preview.blockers.length ? <Alert variant="destructive"><AlertCircle className="size-4" /><AlertTitle>Consolidation is blocked</AlertTitle><AlertDescription><ul className="mt-2 list-disc space-y-1 pl-5">{preview.blockers.map((message) => <li key={message}>{message}</li>)}</ul></AlertDescription></Alert> : null}
+          <div className="grid gap-3 rounded-md border p-4"><div className="flex items-start justify-between gap-4"><div><p className="font-medium">Transfer physical inventory state</p><p className="text-sm text-muted-foreground">Move on-hand and available quantities by warehouse while keeping reserved units reserved and committed units committed. Supplier-feed, incoming, and marketplace quantities are never transferred.</p></div><Switch checked={transferPhysical} disabled={!preview.requiresPhysicalTransfer || saving} onCheckedChange={setTransferPhysical} /></div><div className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-5"><Detail label="Physical on hand" value={numberLabel(preview.totals.physicalOnHand)} /><Detail label="Available" value={numberLabel(preview.totals.physicalAvailable)} /><Detail label="Reserved" value={numberLabel(preview.totals.physicalReserved)} /><Detail label="Committed" value={numberLabel(preview.totals.physicalCommitted)} /><Detail label="Virtual / feed" value={numberLabel(preview.totals.nonPhysicalOnHand)} /></div>{preview.locations.length ? <div className="overflow-x-auto rounded border"><Table><TableHeader><TableRow><TableHead>Location</TableHead><TableHead>Type</TableHead><TableHead className="text-right">Source on hand</TableHead><TableHead className="text-right">Source reserved</TableHead><TableHead className="text-right">Target on hand</TableHead><TableHead className="text-right">After on hand</TableHead><TableHead className="text-right">After reserved</TableHead></TableRow></TableHeader><TableBody>{preview.locations.map((row) => <TableRow key={row.locationKey}><TableCell>{row.locationName || row.locationKey}</TableCell><TableCell><Badge variant="outline">{row.physical ? "Physical" : "Feed / virtual"}</Badge></TableCell><TableCell className="text-right">{numberLabel(row.sourceOnHand)}</TableCell><TableCell className="text-right">{numberLabel(row.sourceReserved)}</TableCell><TableCell className="text-right">{numberLabel(row.targetOnHand)}</TableCell><TableCell className="text-right font-medium">{numberLabel(row.targetOnHand + (row.physical && transferPhysical ? row.sourceOnHand : 0))}</TableCell><TableCell className="text-right font-medium">{numberLabel(row.targetReserved + (row.physical && transferPhysical ? row.sourceReserved : 0))}</TableCell></TableRow>)}</TableBody></Table></div> : null}</div>
+          {preview.blockers.length ? <Alert variant="destructive"><AlertCircle className="size-4" /><AlertTitle>Replacement is blocked</AlertTitle><AlertDescription><ul className="mt-2 list-disc space-y-1 pl-5">{preview.blockers.map((message) => <li key={message}>{message}</li>)}</ul></AlertDescription></Alert> : null}
           {preview.warnings.length ? <Alert className="border-amber-500/40 bg-amber-500/10"><AlertTriangle className="size-4 text-amber-700 dark:text-amber-300" /><AlertTitle>Review before applying</AlertTitle><AlertDescription><ul className="mt-2 list-disc space-y-1 pl-5">{preview.warnings.map((message) => <li key={message}>{message}</li>)}</ul></AlertDescription></Alert> : null}
           {preview.identity.reviewRequired ? <label className="flex items-start gap-3 rounded-md border p-3 text-sm"><Checkbox checked={identityReviewed} onCheckedChange={(checked) => setIdentityReviewed(checked === true)} /><span><span className="block font-medium">I verified both records represent the same physical item and selling unit.</span><span className="text-muted-foreground">This confirmation is required because the identifiers are incomplete or different.</span></span></label> : <Alert className="border-emerald-500/40 bg-emerald-500/10"><CheckCircle2 className="size-4 text-emerald-600" /><AlertTitle>Product identity confirmed</AlertTitle><AlertDescription>An exact UPC or manufacturer-part match was found.</AlertDescription></Alert>}
           <div className="grid gap-2"><Label htmlFor="consolidation-confirmation">Type {sourceSku} to confirm</Label><Input id="consolidation-confirmation" value={confirmationSku} onChange={(event) => setConfirmationSku(event.target.value)} autoComplete="off" /></div>
         </> : null}
       </div>
-      <DialogFooter className="sticky bottom-0 -mx-6 -mb-6 mt-5 border-t bg-background px-6 py-4"><Button variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>Cancel</Button><Button variant="destructive" disabled={!canApply || saving} onClick={() => void applyConsolidation()}>{saving ? <Loader2 className="size-4 animate-spin" /> : <Archive className="size-4" />} Consolidate into {selectedTarget?.sku || "target SKU"}</Button></DialogFooter>
+      <DialogFooter className="sticky bottom-0 -mx-6 -mb-6 mt-5 border-t bg-background px-6 py-4"><Button variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>Cancel</Button><Button variant="destructive" disabled={!canApply || saving} onClick={() => void applyConsolidation()}>{saving ? <Loader2 className="size-4 animate-spin" /> : <Archive className="size-4" />} Replace with {selectedTarget?.sku || "target SKU"}</Button></DialogFooter>
     </DialogContent>
   </Dialog>
 }
