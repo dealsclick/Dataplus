@@ -8,6 +8,7 @@ const db = fs.readFileSync(path.join(root, 'db.js'), 'utf8');
 const warehouseUi = fs.readFileSync(path.join(root, 'web', 'src', 'components', 'warehouse-route.tsx'), 'utf8');
 const purchasingUi = fs.readFileSync(path.join(root, 'web', 'src', 'components', 'purchasing-route.tsx'), 'utf8');
 const purchaseOrderUi = fs.readFileSync(path.join(root, 'web', 'src', 'components', 'purchasing-workspaces.tsx'), 'utf8');
+const notificationUi = fs.readFileSync(path.join(root, 'web', 'src', 'components', 'notification-center.tsx'), 'utf8');
 const dialogUi = fs.readFileSync(path.join(root, 'web', 'src', 'components', 'ui', 'dialog.tsx'), 'utf8');
 const alertDialogUi = fs.readFileSync(path.join(root, 'web', 'src', 'components', 'ui', 'alert-dialog.tsx'), 'utf8');
 const poSupplierRepair = fs.readFileSync(path.join(root, 'scripts', 'repair-po-audit-supplier-inheritance.cjs'), 'utf8');
@@ -95,6 +96,8 @@ assert.match(purchaseOrderUi, /Await another delivery[\s\S]*Supplier confirmed b
 assert.match(purchaseOrderUi, /action:\s*"review_balance"/, 'buyer balance decisions are persisted through a dedicated PO action');
 assert.match(purchaseOrderUi, /const canClosePurchaseOrder = !hasPostedReceiptBalance/, 'the PO UI routes partial receipts through balance review instead of generic close');
 assert.match(server, /partialReceipt,\s*remainingQty[\s\S]*backorderLines/, 'completed audits retain the PO balance deferred to a future receipt');
+assert.match(server, /message:\s*`\$\{auditReference\} posted to \$\{linkedPo\.poNumber\}/, 'audit completion uses the operator-facing audit reference instead of the internal receipt number');
+assert.doesNotMatch(server, /completed and \$\{linkedReceipt\.receiptNumber\} was posted/, 'audit completion no longer exposes an internal receipt number as a navigable reference');
 assert.match(server, /productsByCanonicalKey[\s\S]*countedCanonicalKeys/, 'audit completion reuses one mutable product for lines that resolve to the same canonical SKU');
 assert.match(server, /const qtyAfter = receivingAudit \|\| productAlreadyCounted \? qtyBefore \+ countedQty : countedQty/, 'duplicate canonical receipt lines accumulate instead of overwriting received quantities');
 assert.doesNotMatch(server, /quantityChange:\s*countedQty - qtyBefore/, 'receipt ledger changes use the actual persisted before and after quantities');
@@ -134,6 +137,8 @@ assert.match(purchaseOrderUi, /PO receiving in progress[\s\S]*activeReceivingAud
 assert.match(purchaseOrderUi, /const openReceiving = \(\) => \{ void startScannedReceiving\(\) \}/, 'PO receive actions open the same linked warehouse receiving audit');
 assert.match(purchaseOrderUi, /scanned, not (?:yet )?posted/, 'the PO detail distinguishes pending scanner progress from posted receipt quantities');
 assert.match(purchaseOrderUi, /Extra items received with this PO[\s\S]*Scanned, not posted[\s\S]*Received as extra/, 'the PO detail displays extra items before and after receipt posting');
+assert.match(purchaseOrderUi, /warehouseAuditUrl\(sourceAuditNumber, sourceAuditId\)[\s\S]*Posted from warehouse audit/, 'audit-backed PO receipts lead with a navigable audit reference');
+assert.match(notificationUi, /warehouseAuditNotificationPresentation[\s\S]*actionUrl:\s*`\/warehouse\/audits\//, 'audit notifications normalize historical receipt messages and open the audit');
 assert.match(purchaseOrderUi, /<TableHead[^>]*>Ordered<\/TableHead>[\s\S]*<TableHead[^>]*>Scanned<\/TableHead>[\s\S]*<TableHead[^>]*>Received<\/TableHead>/, 'desktop PO quantities use separate ordered, scanned, and received columns');
 assert.match(purchaseOrderUi, /Reopen PO[\s\S]*Close PO/, 'desktop and mobile PO detail expose guarded reopen and close actions');
 assert.match(purchaseOrderUi, /statusChangeAction === "reopen" && !statusChangeNote\.trim\(\)/, 'reopening a PO requires an operator reason');

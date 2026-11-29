@@ -33,6 +33,48 @@ type NotificationResponse = {
   hasMore: boolean
 }
 
+function warehouseAuditNotificationPresentation(title: string, message = ""): {
+  title: string
+  message: string
+  actionUrl?: string
+  entityType?: string
+  entityId?: string
+} {
+  const normalizedTitle = String(title || "").trim()
+  const posted = normalizedTitle.match(/^(?:audit[\s#_-]*|a[-_#])(\d+)\s+(?:(?:completed and\s+(?:m?rcv)-[a-z0-9-]+\s+was\s+)?posted to)\s+((?:po)?#?[a-z0-9-]+)\.?\s*(.*)$/i)
+  if (posted) {
+    const auditReference = `A-${posted[1]}`
+    return {
+      title: `${auditReference} posted to ${posted[2]}`,
+      message: [posted[3], message].map((value) => String(value || "").trim()).filter(Boolean).join(" "),
+      actionUrl: `/warehouse/audits/${encodeURIComponent(auditReference)}`,
+      entityType: "warehouse_audit",
+      entityId: auditReference,
+    }
+  }
+  const audit = `${normalizedTitle} ${message}`.match(/\b(?:audit[\s#_-]*|a[-_#])(\d+)\b/i)
+  if (!audit) return { title: normalizedTitle, message }
+  const auditReference = `A-${audit[1]}`
+  return {
+    title: normalizedTitle.replace(/^(?:audit[\s#_-]*|a[-_#])\d+/i, auditReference),
+    message,
+    actionUrl: `/warehouse/audits/${encodeURIComponent(auditReference)}`,
+    entityType: "warehouse_audit",
+    entityId: auditReference,
+  }
+}
+
+function presentSystemNotification(item: SystemNotification): SystemNotification {
+  const presentation = warehouseAuditNotificationPresentation(item.title, item.message || "")
+  return {
+    ...item,
+    ...presentation,
+    actionUrl: item.actionUrl || presentation.actionUrl || "",
+    entityType: item.entityType || presentation.entityType || "",
+    entityId: item.entityId || presentation.entityId || "",
+  }
+}
+
 function reactNodeText(node: ReactNode): string {
   if (typeof node === "string" || typeof node === "number") return String(node).trim()
   if (Array.isArray(node)) return node.map(reactNodeText).filter(Boolean).join(" ").trim()
@@ -68,19 +110,23 @@ export function NotificationCapture() {
       const severity: NotificationSeverity = item.type === "error" || item.type === "warning" || item.type === "success" || item.type === "info"
         ? item.type
         : "info"
-      const captureKey = `${sessionId.current}:${String(item.id)}:${severity}:${title}:${message}`
+      const presentation = warehouseAuditNotificationPresentation(title, message)
+      const captureKey = `${sessionId.current}:${String(item.id)}:${severity}:${presentation.title}:${presentation.message}`
       if (seen.current.has(captureKey)) continue
       seen.current.add(captureKey)
       void fetch("/api/notifications", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          title: title || "Notification",
-          message,
+          title: presentation.title || "Notification",
+          message: presentation.message,
           severity,
           category: "user-message",
           source: "web-toast",
           clientEventId: captureKey,
+          actionUrl: presentation.actionUrl,
+          entityType: presentation.entityType,
+          entityId: presentation.entityId,
         }),
       }).then((response) => {
         if (response.ok) window.dispatchEvent(new CustomEvent("dataplus:notifications-changed"))
@@ -124,7 +170,8 @@ export function NotificationCenter() {
       const response = await fetch(`/api/notifications?${params}`)
       if (!response.ok) return
       const result = await response.json() as NotificationResponse
-      setItems((current) => options.append ? [...current, ...result.notifications] : result.notifications)
+      const notifications = result.notifications.map(presentSystemNotification)
+      setItems((current) => options.append ? [...current, ...notifications] : notifications)
       setUnreadCount(result.unreadCount || 0)
       setTotal(result.total || 0)
       setHasMore(Boolean(result.hasMore))
