@@ -2696,35 +2696,31 @@ function WarehouseAuditPanel({
       const extraItems = receiptItems.filter((item) => item.extraItem === true);
       setActionPreviewLoading(true);
       try {
-        const [demandResponse, receiptResponse, extraResponse] = await Promise.allSettled([
-          api<{ preview?: Record<string, unknown> }>(`/api/warehouse-audits/${encodeURIComponent(String(resumedAudit.id))}/action-preview`),
+        const [receiptResponse, extraResponse] = await Promise.allSettled([
           api<{ preview?: Record<string, unknown> }>(`/api/purchase-orders/${encodeURIComponent(String(resumedAudit.linkedPurchaseOrderId))}/receipt-preview`, {
             method: "POST",
-            body: JSON.stringify({ items: receiptItems }),
+            body: JSON.stringify({ items: receiptItems, includeAdditionalMatches: false }),
           }),
           extraItems.length ? api<Record<string, unknown>>(`/api/purchase-orders/${encodeURIComponent(String(resumedAudit.linkedPurchaseOrderId))}/extra-items-preview`, {
             method: "POST",
             body: JSON.stringify({ items: extraItems }),
           }) : Promise.resolve({ extraItems: [], extraUnits: 0 }),
         ]);
-        const demandResult = demandResponse.status === "fulfilled" ? demandResponse.value : {};
         const receiptResult = receiptResponse.status === "fulfilled" ? receiptResponse.value : {};
         const extraResult = extraResponse.status === "fulfilled" ? extraResponse.value : { extraItems, extraUnits: extraItems.reduce((sum, item) => sum + Number(item.qtyReceived || 0), 0) };
-        const demandPreview = demandResult.preview || {};
         const receiptPreview = receiptResult.preview || {};
         const preview: Record<string, unknown> = {
-          ...demandPreview,
           ...receiptPreview,
           ...extraResult,
-          orders: Array.isArray(demandPreview.orders) ? demandPreview.orders : receiptPreview.orders,
-          totalUsableQty: Number(demandPreview.totalUsableQty || 0),
-          affectedOrderCount: Number(demandPreview.affectedOrderCount || 0),
-          fulfillmentOrders: Array.isArray(receiptPreview.fulfillmentOrders) ? receiptPreview.fulfillmentOrders : demandPreview.fulfillmentOrders,
+          orders: Array.isArray(receiptPreview.orders) ? receiptPreview.orders : [],
+          totalUsableQty: Number(receiptPreview.totalUsableQty || 0),
+          affectedOrderCount: Number(receiptPreview.affectedOrderCount || 0),
+          fulfillmentOrders: Array.isArray(receiptPreview.fulfillmentOrders) ? receiptPreview.fulfillmentOrders : [],
           remainingAfterReceipt: Number(receiptPreview.remainingAfterReceipt || 0),
         };
         setActionPreview(preview);
         setDispositionType("stock_here");
-        const previewErrors = [demandResponse, receiptResponse, extraResponse]
+        const previewErrors = [receiptResponse, extraResponse]
           .filter((result): result is PromiseRejectedResult => result.status === "rejected")
           .map((result) => result.reason instanceof Error ? result.reason.message : String(result.reason || "Preview unavailable"));
         if (previewErrors.length) {
@@ -2749,6 +2745,30 @@ function WarehouseAuditPanel({
       if (Number(preview.totalUsableQty || 0) > 0) setDispositionType("fulfill_orders");
     } catch (error) {
       setActionPreviewError(error instanceof Error ? error.message : "Unable to check open order demand.");
+    } finally {
+      setActionPreviewLoading(false);
+    }
+  };
+  const loadAdditionalOrderPreview = async () => {
+    if (!resumedAudit?.linkedPurchaseOrderId || actionPreview?.additionalMatchesLoaded === true) return;
+    const expectedLines = Array.isArray(resumedAudit.purchaseOrderExpectedLines) ? resumedAudit.purchaseOrderExpectedLines as Array<Record<string, unknown>> : [];
+    const receiptItems = buildLinkedPurchaseOrderReceiptItems(resumedAudit, expectedLines);
+    setActionPreviewLoading(true);
+    setActionPreviewError("");
+    try {
+      const result = await api<{ preview?: Record<string, unknown> }>(`/api/purchase-orders/${encodeURIComponent(String(resumedAudit.linkedPurchaseOrderId))}/receipt-preview`, {
+        method: "POST",
+        body: JSON.stringify({ items: receiptItems, includeAdditionalMatches: true }),
+      });
+      const expandedPreview = result.preview || {};
+      setActionPreview((currentPreview) => ({
+        ...(currentPreview || {}),
+        ...expandedPreview,
+        extraItems: currentPreview?.extraItems || [],
+        extraUnits: Number(currentPreview?.extraUnits || 0),
+      }));
+    } catch (error) {
+      setActionPreviewError(`Additional order matches could not load. You can keep the remaining units in the warehouse and post this receipt. ${error instanceof Error ? error.message : "Preview unavailable."}`);
     } finally {
       setActionPreviewLoading(false);
     }
@@ -3556,7 +3576,7 @@ function WarehouseAuditPanel({
                 {isLinkedPurchaseOrderReceipt && <div className="grid gap-3 rounded-md border bg-muted/30 p-4 sm:grid-cols-3"><div><p className="text-xs text-muted-foreground">Purchase order</p><p className="font-medium">{String(current.linkedPurchaseOrderNumber || "-")}</p></div><div><p className="text-xs text-muted-foreground">Scanned units</p><p className="font-medium">{numberLabel(lines.reduce((sum, line) => sum + Number(line.countedQty || 0), 0))}</p></div><div><p className="text-xs text-muted-foreground">Packing slips</p><p className="font-medium">{numberLabel(receivingDocuments.filter((document) => String(document.documentType || "") === "packing_slip").length)}</p></div></div>}
                 {isLinkedPurchaseOrderReceipt && !actionPreviewLoading && linkedPoExtraItems.length > 0 && <Alert className="border-amber-400 bg-amber-50/80 dark:border-amber-700 dark:bg-amber-950/30"><AlertTriangle className="size-4 text-amber-700 dark:text-amber-300" /><AlertTitle>{numberLabel(linkedPoExtraUnits)} scanned unit{linkedPoExtraUnits === 1 ? " is" : "s are"} not ordered on this PO</AlertTitle><AlertDescription className="mt-2 grid gap-2"><p><strong>This is not an inventory-availability warning.</strong> These are valid catalog products, but their identifiers do not match a line on {String(current.linkedPurchaseOrderNumber || "the selected PO")}. Posting will add them to physical stock as extra receipt items without changing the PO&apos;s ordered quantities.</p>{linkedPoExtraItems.map((item, index) => { const expectedPurchaseOrders = Array.isArray(item.expectedPurchaseOrders) ? item.expectedPurchaseOrders as Array<Record<string, unknown>> : []; const identifier = String(item.upc || item.barcode || item.manufacturerSku || item.vendorSku || ""); return <div key={`${String(item.sku)}-${index}`} className="rounded-md border border-amber-300 bg-background/90 p-3 dark:border-amber-800"><div className="flex flex-wrap items-start justify-between gap-2"><div className="min-w-0"><a className="font-mono font-medium text-primary hover:underline" href={`/products/${encodeURIComponent(String(item.sku || ""))}`} target="_blank" rel="noreferrer">{String(item.sku || "Extra item")}</a>{Boolean(item.title) && <p className="mt-0.5 truncate text-xs text-foreground">{String(item.title)}</p>}{identifier && <p className="mt-0.5 font-mono text-xs text-muted-foreground">UPC / identifier: {identifier}</p>}</div><Badge variant="outline">{numberLabel(Number(item.qtyReceived || 0))} unit{Number(item.qtyReceived || 0) === 1 ? "" : "s"}</Badge></div>{expectedPurchaseOrders.length > 0 ? <div className="mt-2"><p className="text-xs font-medium">Expected on another open PO</p><div className="mt-1 flex flex-wrap gap-1.5">{expectedPurchaseOrders.map((purchaseOrder) => <a key={String(purchaseOrder.purchaseOrderId)} href={purchaseOrderUrl(purchaseOrder.purchaseOrderNumber, purchaseOrder.purchaseOrderId)} target="_blank" rel="noreferrer"><Badge className="hover:bg-muted" variant="secondary">{String(purchaseOrder.purchaseOrderNumber || "Open PO")} · {numberLabel(Number(purchaseOrder.remainingQty || 0))} open</Badge></a>)}</div></div> : <p className="mt-2 text-xs text-muted-foreground">No line on this PO or another open PO expects this product.</p>}</div> })}</AlertDescription></Alert>}
                 <>
-                {actionPreviewLoading && <div className="flex items-center gap-2 rounded-md border bg-muted/30 p-4 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Checking open orders and receipt details...</div>}
+                {actionPreviewLoading && <div className="flex items-center gap-2 rounded-md border bg-muted/30 p-4 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> {isLinkedPurchaseOrderReceipt && dispositionType === "fulfill_orders" ? "Finding additional open orders..." : "Checking linked orders and receipt details..."}</div>}
                 {actionPreviewError && <div className={`flex flex-col gap-3 rounded-md border p-3 text-sm sm:flex-row sm:items-center sm:justify-between ${isLinkedPurchaseOrderReceipt ? "border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200" : "border-destructive/40 bg-destructive/10 text-destructive"}`}><span>{actionPreviewError}</span><Button className="shrink-0" size="sm" variant="outline" onClick={() => void openInventoryAction(autoCompletionPrompt)}><RefreshCw className="size-4" /> Retry details</Button></div>}
                 {isLinkedPurchaseOrderReceipt && !actionPreviewLoading && actionPreview && <div className="rounded-md border p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3594,7 +3614,7 @@ function WarehouseAuditPanel({
                     { value: "stock_here", title: "Stock here", description: `Make the approved units available in ${String(current.warehouseName)}.` },
                     { value: "transfer", title: "Transfer", description: "Count the units here, then move them to another physical warehouse." },
                     { value: "return_to_supplier", title: "Return to supplier", description: "Hold the units from sale and create a supplier-return draft." },
-                  ].filter((option) => isMarketplacePurposeAudit ? option.value === "stock_here" : !isReceivingAudit || ["fulfill_orders", "stock_here"].includes(option.value)).map((option) => <button key={option.value} type="button" onClick={() => setDispositionType(option.value as typeof dispositionType)} className={`rounded-md border p-4 text-left transition-colors ${dispositionType === option.value ? "border-primary bg-primary/10 ring-1 ring-primary" : "bg-background hover:bg-muted/60"}`}><span className="font-medium">{isLiveSellingAudit ? "Stock here and prepare live item" : isEbayOneTimeAudit ? "Stock here and create shadows" : isLinkedPurchaseOrderReceipt ? option.value === "fulfill_orders" ? "Allocate additional open orders" : "Keep remaining units in warehouse" : option.title}</span><span className="mt-1 block text-xs text-muted-foreground">{isLiveSellingAudit ? `Keep inventory in ${String(current.warehouseName)} and prepare its ${liveChannelLabel.toLowerCase()} merchant identity.` : isEbayOneTimeAudit ? `Keep inventory in ${String(current.warehouseName)} and prepare reusable temporary-listing SKUs.` : isLinkedPurchaseOrderReceipt ? option.value === "fulfill_orders" ? "After linked demand is released, reserve remaining received units for other compatible paid orders." : `Post the receipt and leave any remaining units available in ${String(current.warehouseName)}.` : option.description}</span></button>)}
+                  ].filter((option) => isMarketplacePurposeAudit ? option.value === "stock_here" : !isReceivingAudit || ["fulfill_orders", "stock_here"].includes(option.value)).map((option) => <button key={option.value} type="button" disabled={actionPreviewLoading} onClick={() => { setDispositionType(option.value as typeof dispositionType); if (isLinkedPurchaseOrderReceipt && option.value === "fulfill_orders") void loadAdditionalOrderPreview(); }} className={`rounded-md border p-4 text-left transition-colors disabled:cursor-wait disabled:opacity-60 ${dispositionType === option.value ? "border-primary bg-primary/10 ring-1 ring-primary" : "bg-background hover:bg-muted/60"}`}><span className="font-medium">{isLiveSellingAudit ? "Stock here and prepare live item" : isEbayOneTimeAudit ? "Stock here and create shadows" : isLinkedPurchaseOrderReceipt ? option.value === "fulfill_orders" ? "Allocate additional open orders" : "Keep remaining units in warehouse" : option.title}</span><span className="mt-1 block text-xs text-muted-foreground">{isLiveSellingAudit ? `Keep inventory in ${String(current.warehouseName)} and prepare its ${liveChannelLabel.toLowerCase()} merchant identity.` : isEbayOneTimeAudit ? `Keep inventory in ${String(current.warehouseName)} and prepare reusable temporary-listing SKUs.` : isLinkedPurchaseOrderReceipt ? option.value === "fulfill_orders" ? "After linked demand is released, reserve remaining received units for other compatible paid orders." : `Post the receipt and leave any remaining units available in ${String(current.warehouseName)}.` : option.description}</span></button>)}
                 </div>}
                 {!isPurchaseOrderRecount && dispositionType === "transfer" && <Field label="Destination warehouse"><Select value={destinationWarehouseId} onValueChange={setDestinationWarehouseId}><SelectTrigger><SelectValue placeholder="Choose a physical warehouse" /></SelectTrigger><SelectContent>{transferDestinations.map((item) => <SelectItem key={String(item.id || item.name)} value={String(item.id || "")}>{String(item.name || "Warehouse")}{item.code ? ` (${String(item.code)})` : ""}</SelectItem>)}</SelectContent></Select></Field>}
                 {!isPurchaseOrderRecount && dispositionType === "return_to_supplier" && <div className={`rounded-md border p-3 text-sm ${missingReturnSupplierLines.length || compatibleDemandQty > 0 ? "border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100" : "bg-muted/30"}`}><p className="font-medium">Returns are created separately for each verified supplier</p><p className="mt-1 text-xs text-muted-foreground">A mixed audit can create multiple supplier-return drafts. Confirm every multi-supplier line first so one item is not returned to multiple vendors.</p>{multipleSupplierActionLines > 0 && <p className="mt-2">{numberLabel(multipleSupplierActionLines)} counted line{multipleSupplierActionLines === 1 ? " has" : "s have"} multiple supplier coverage.</p>}{missingReturnSupplierLines.length > 0 && <p className="mt-2 font-medium">{numberLabel(missingReturnSupplierLines.length)} line{missingReturnSupplierLines.length === 1 ? "" : "s"} still need a supplier.</p>}{compatibleDemandQty > 0 && <label className="mt-3 flex items-start gap-2 rounded-md border border-amber-400/60 bg-background/70 p-3"><Checkbox checked={returnDespiteDemand} onCheckedChange={(checked) => setReturnDespiteDemand(checked === true)} /><span><span className="block font-medium">Return despite open customer demand</span><span className="mt-0.5 block text-xs text-muted-foreground">I reviewed {numberLabel(compatibleOrderCount)} compatible order{compatibleOrderCount === 1 ? "" : "s"} and still want supplier-return drafts created.</span></span></label>}</div>}

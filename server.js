@@ -53672,7 +53672,63 @@ async function buildWarehouseAuditActionPreview(audit = {}) {
   };
 }
 
-async function buildPurchaseOrderReceiptPreview(po = {}, requestedItems = []) {
+async function buildPurchaseOrderLinkedFulfillmentOrders(po = {}) {
+  const linkedOrders = await readPurchaseOrderLinkedOrders(po);
+  const byOrder = new Map();
+  const statePriority = { label_purchased: 0, ready_to_ship: 1, needs_allocation: 2 };
+  for (const order of linkedOrders) {
+    for (const [lineIndex, line] of orderLineItems(order).entries()) {
+      const match = {
+        orderRaw: order,
+        lineRaw: line,
+        lineIndex,
+        status: order.status,
+        shippedAt: line.shippedAt || order.shippedAt,
+        qty: line.qty ?? line.quantity,
+        sku: line.sku || line.mappedSku || line.originalSku
+      };
+      if (!auditOrderMatchIsPendingShipment(match)) continue;
+      const state = auditOrderFulfillmentState(match);
+      const key = String(order.id || order.orderNumber || "");
+      const sku = String(match.sku || "").trim();
+      const current = byOrder.get(key);
+      if (!current) {
+        byOrder.set(key, {
+          id: key,
+          orderId: order.id,
+          orderNumber: String(order.internalOrderNumber || order.orderNumber || order.marketplaceOrderId || order.id || "").trim(),
+          customer: String(order.customerName || order.customer?.displayName || order.customer?.name || order.shippingAddress?.name || "Customer").trim(),
+          sku,
+          skus: sku ? [sku] : [],
+          matchedQty: auditOrderLineCustomerRemaining(match),
+          allocationQty: auditOrderLineRemaining(match),
+          shipBy: String(order.shipBy || order.fulfillBy || order.deliveryDueAt || order.requiredShipDate || ""),
+          state: state.key,
+          stateLabel: state.label,
+          trackingNumber: state.trackingNumber,
+          carrier: state.carrier,
+          linkedToPurchaseOrder: true
+        });
+        continue;
+      }
+      current.skus = [...new Set([...(current.skus || []), sku].filter(Boolean))];
+      current.matchedQty += auditOrderLineCustomerRemaining(match);
+      current.allocationQty += auditOrderLineRemaining(match);
+      if ((statePriority[state.key] ?? 99) < (statePriority[current.state] ?? 99)) {
+        current.state = state.key;
+        current.stateLabel = state.label;
+        current.trackingNumber = state.trackingNumber;
+        current.carrier = state.carrier;
+      }
+    }
+  }
+  return [...byOrder.values()].sort((left, right) => {
+    const stateDifference = (statePriority[left.state] ?? 99) - (statePriority[right.state] ?? 99);
+    return stateDifference || String(left.orderNumber || "").localeCompare(String(right.orderNumber || ""), undefined, { numeric: true });
+  });
+}
+
+async function buildPurchaseOrderReceiptPreview(po = {}, requestedItems = [], options = {}) {
   const requested = Array.isArray(requestedItems) ? requestedItems : [];
   const lines = (po.items || []).map((line, lineIndex) => {
     const routeId = String(line.routeId || "");
@@ -53690,7 +53746,20 @@ async function buildPurchaseOrderReceiptPreview(po = {}, requestedItems = []) {
       selectedSupplierUpc: line.upc || line.barcode
     };
   }).filter((line) => Number(line.countedQty || 0) > 0 && String(line.sku || "").trim());
-  const preview = await buildWarehouseAuditActionPreview({ lines });
+  const includeAdditionalMatches = options.includeAdditionalMatches === true;
+  const preview = includeAdditionalMatches
+    ? await buildWarehouseAuditActionPreview({ lines })
+    : {
+        lines: [],
+        orders: [],
+        fulfillmentOrders: await buildPurchaseOrderLinkedFulfillmentOrders(po),
+        orderIds: [],
+        totalCountedQty: lines.reduce((sum, line) => sum + Number(line.countedQty || 0), 0),
+        totalOpenDemandQty: 0,
+        totalUsableQty: 0,
+        affectedOrderCount: 0,
+        multipleSupplierLineCount: 0
+      };
   const linkedOrderIds = new Set([...(po.orderIds || []), po.orderId, ...(po.items || []).map((line) => line.orderId)].filter(Boolean).map(String));
   const markLinked = (row) => ({ ...row, linkedToPurchaseOrder: linkedOrderIds.has(String(row.orderId || "")) });
   return {
@@ -53699,6 +53768,7 @@ async function buildPurchaseOrderReceiptPreview(po = {}, requestedItems = []) {
     fulfillmentOrders: (preview.fulfillmentOrders || []).map(markLinked),
     linkedOrderCount: new Set((preview.fulfillmentOrders || []).filter((row) => linkedOrderIds.has(String(row.orderId || ""))).map((row) => row.orderId)).size,
     additionalOrderCount: new Set((preview.fulfillmentOrders || []).filter((row) => !linkedOrderIds.has(String(row.orderId || ""))).map((row) => row.orderId)).size,
+    additionalMatchesLoaded: includeAdditionalMatches,
     receiptUnits: lines.reduce((sum, line) => sum + Number(line.countedQty || 0), 0),
     remainingAfterReceipt: (po.items || []).reduce((sum, line, lineIndex) => {
       const routeId = String(line.routeId || "");
@@ -72625,7 +72695,7 @@ async function handleApi(req, res) {
     const po = await postgres.readPurchaseOrderByKey(parts[2]);
     if (!po) return notFound(res);
     const body = await parseBody(req);
-    return sendJson(res, 200, { preview: await buildPurchaseOrderReceiptPreview(po, body.items) });
+    return sendJson(res, 200, { preview: await buildPurchaseOrderReceiptPreview(po, body.items, { includeAdditionalMatches: body.includeAdditionalMatches === true }) });
   }
 
   if (req.method === "POST" && parts[0] === "api" && parts[1] === "purchase-orders" && parts[2] && parts[3] === "extra-items-preview" && postgres.isPostgresEnabled()) {

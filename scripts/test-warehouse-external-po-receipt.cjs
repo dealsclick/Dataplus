@@ -50,6 +50,8 @@ assert.match(server, /delete po\.activeReceivingAudit/, 'posting a linked receip
 assert.match(server, /\/api\/purchasing\/receiving-sync/, 'desktop purchasing has a lightweight cross-user receiving sync endpoint');
 assert.match(server, /\/api\/purchasing\/receiving-recent/, 'mobile receiving has a lightweight recent PO endpoint');
 assert.match(server, /\/api\/purchase-orders\/:id\/receipt-preview|parts\[3\] === "receipt-preview"/, 'PO receiving previews matching fulfillment work before posting');
+assert.match(server, /includeAdditionalMatches:\s*body\.includeAdditionalMatches === true/, 'PO receipt previews expand to unrelated open orders only after an explicit request');
+assert.match(server, /includeAdditionalMatches[\s\S]*buildPurchaseOrderLinkedFulfillmentOrders\(po\)/, 'the default PO receipt preview loads only directly linked fulfillment orders');
 assert.match(server, /body\.closeRemaining === true[\s\S]*shortClosedQty/, 'a supplier short shipment can close the unreceived PO balance without rewriting ordered or received quantities');
 assert.match(server, /stockRow\.qty = receivingAudit \? qtyBefore \+ countedQty : countedQty/, 'inbound receipts add inventory while ordinary audits preserve count semantics');
 assert.doesNotMatch(server, /Add at least one packing slip before posting this inbound receipt/, 'inbound completion does not require packing-slip evidence');
@@ -79,6 +81,8 @@ assert.match(warehouseUi, /Found in recent PO/, 'manual receiving displays a ded
 assert.match(warehouseUi, /recentOpenPurchaseOrders[\s\S]*\/purchase-orders\//, 'each detected recent PO opens its purchase-order detail');
 assert.match(warehouseUi, /Ready to post, not received yet/, 'the receipt preview clearly distinguishes saved scans from posted inventory');
 assert.match(warehouseUi, /Promise\.allSettled/, 'linked PO receipt planning previews fail independently');
+assert.match(warehouseUi, /includeAdditionalMatches:\s*false/, 'opening the receipt dialog skips the catalog-wide additional-order search');
+assert.match(warehouseUi, /loadAdditionalOrderPreview[\s\S]*includeAdditionalMatches:\s*true/, 'the broad additional-order search is lazy-loaded from the allocation option');
 assert.match(warehouseUi, /The receipt can still be posted and will be validated when submitted/, 'preview failures are advisory instead of blocking a valid receipt');
 assert.doesNotMatch(warehouseUi, /isLinkedPurchaseOrderReceipt && \(actionPreviewLoading \|\| Boolean\(actionPreviewError\)\)/, 'linked PO receiving is not disabled by an optional preview failure');
 assert.match(warehouseUi, /Post receipt & allocate remaining/, 'linked PO audits offer an explicit receive-and-allocate outcome');
