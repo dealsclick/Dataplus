@@ -13,6 +13,7 @@ import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.media.AudioManager;
 import android.media.ExifInterface;
 import android.media.ToneGenerator;
@@ -30,6 +31,7 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.util.Base64;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -251,10 +253,10 @@ public class LauncherActivity extends Activity {
         root.addView(offlineBanner, Ui.matchWrap());
 
         LinearLayout toolbar = Ui.row(this);
-        toolbar.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 8));
+        toolbar.setPadding(Ui.dp(this, 10), Ui.dp(this, 6), Ui.dp(this, 10), Ui.dp(this, 6));
         toolbar.setBackgroundColor(Ui.SURFACE);
         toolbar.setElevation(Ui.dp(this, 2));
-        toolbar.setMinimumHeight(Ui.dp(this, 64));
+        toolbar.setMinimumHeight(Ui.dp(this, 56));
 
         backButton = Ui.text(this, "‹", 38, Ui.TEXT, false);
         backButton.setGravity(Gravity.CENTER);
@@ -272,19 +274,19 @@ public class LauncherActivity extends Activity {
         });
         toolbar.addView(backButton, new LinearLayout.LayoutParams(Ui.dp(this, 44), Ui.dp(this, 44)));
 
-        TextView logo = Ui.text(this, "DP", 12, Color.WHITE, true);
+        TextView logo = Ui.text(this, "DP", 11, Color.WHITE, true);
         logo.setGravity(Gravity.CENTER);
         logo.setBackground(Ui.rounded(Ui.TEXT, 11, this));
-        LinearLayout.LayoutParams logoParams = new LinearLayout.LayoutParams(Ui.dp(this, 40), Ui.dp(this, 40));
-        logoParams.setMargins(Ui.dp(this, 6), 0, Ui.dp(this, 10), 0);
+        LinearLayout.LayoutParams logoParams = new LinearLayout.LayoutParams(Ui.dp(this, 36), Ui.dp(this, 36));
+        logoParams.setMargins(Ui.dp(this, 4), 0, Ui.dp(this, 9), 0);
         toolbar.addView(logo, logoParams);
 
-        toolbarTitle = Ui.text(this, "Warehouse", 20, Ui.TEXT, true);
+        toolbarTitle = Ui.text(this, "Warehouse", 18, Ui.TEXT, true);
         toolbar.addView(toolbarTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
-        accountButton = Ui.text(this, "Sign in", 13, Ui.TEXT, true);
+        accountButton = Ui.text(this, "Sign in", 12, Ui.TEXT, true);
         accountButton.setGravity(Gravity.CENTER);
-        accountButton.setPadding(Ui.dp(this, 11), Ui.dp(this, 8), Ui.dp(this, 11), Ui.dp(this, 8));
+        accountButton.setPadding(Ui.dp(this, 10), Ui.dp(this, 7), Ui.dp(this, 10), Ui.dp(this, 7));
         accountButton.setBackground(Ui.bordered(Ui.SURFACE, Ui.BORDER, 12, this));
         accountButton.setOnClickListener(this::showAccountMenu);
         toolbar.addView(accountButton);
@@ -473,7 +475,7 @@ public class LauncherActivity extends Activity {
     private EditText input(String hint, boolean password) {
         EditText input = new EditText(this);
         input.setHint(hint);
-        input.setTextSize(16);
+        input.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
         input.setTextColor(Ui.TEXT);
         input.setHintTextColor(Ui.MUTED);
         input.setSingleLine(true);
@@ -531,14 +533,14 @@ public class LauncherActivity extends Activity {
     private void renderDashboard() {
         ScrollView scroll = new ScrollView(this);
         LinearLayout page = Ui.column(this, 0);
-        page.setPadding(Ui.dp(this, 14), Ui.dp(this, 16), Ui.dp(this, 14), Ui.dp(this, 28));
+        page.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 24));
 
-        TextView title = Ui.text(this, SCREEN_RECEIVING.equals(dashboardMode) ? "Active receiving" : "Active audits", 24, Ui.TEXT, true);
+        TextView title = Ui.text(this, SCREEN_RECEIVING.equals(dashboardMode) ? "Active receiving" : "Active audits", 20, Ui.TEXT, true);
         page.addView(title);
         TextView subtitle = Ui.text(this, SCREEN_RECEIVING.equals(dashboardMode)
-            ? "Choose an inbound receipt, then scan with either physical trigger."
+            ? "Open a receipt, then scan with either trigger."
             : "Choose a count in progress and continue scanning.", 14, Ui.MUTED, false);
-        Ui.margin(subtitle, 0, 5, 0, 16);
+        Ui.margin(subtitle, 0, 4, 0, 14);
         page.addView(subtitle);
 
         LinearLayout actions = Ui.row(this);
@@ -547,10 +549,10 @@ public class LauncherActivity extends Activity {
             if (SCREEN_RECEIVING.equals(dashboardMode)) showStartReceivingOptions();
             else openWeb("/warehouse/mobile/audits");
         });
-        actions.addView(start, new LinearLayout.LayoutParams(0, Ui.dp(this, 50), 1));
+        actions.addView(start, new LinearLayout.LayoutParams(0, Ui.dp(this, 48), 1));
         Button refresh = Ui.button(this, "Refresh", false);
         refresh.setOnClickListener(view -> loadDashboard());
-        LinearLayout.LayoutParams refreshParams = new LinearLayout.LayoutParams(Ui.dp(this, 110), Ui.dp(this, 50));
+        LinearLayout.LayoutParams refreshParams = new LinearLayout.LayoutParams(Ui.dp(this, 96), Ui.dp(this, 48));
         refreshParams.setMargins(Ui.dp(this, 8), 0, 0, 0);
         actions.addView(refresh, refreshParams);
         page.addView(actions, Ui.matchWrap());
@@ -612,41 +614,133 @@ public class LauncherActivity extends Activity {
     }
 
     private void showReceivingModeDialog() {
-        String[] options = new String[]{
-            "Receive existing DataPlus PO\nFind an open PO by number, CTech ID, supplier, or reference.",
-            "Receive external or manual shipment\nChoose the supplier and add an optional PO or shipment reference."
-        };
-        modalOpen = true;
-        AlertDialog dialog = new AlertDialog.Builder(this)
-            .setTitle("Start receiving")
-            .setItems(options, (value, which) -> {
-                modalOpen = false;
-                if (which == 0) showReceivingPurchaseOrderSearch();
-                else showReceivingSupplierSearch();
-            })
-            .setNegativeButton("Cancel", null)
-            .create();
-        dialog.setOnDismissListener(value -> modalOpen = false);
+        Dialog dialog = new Dialog(this);
+        LinearLayout body = Ui.column(this, 0);
+        LinearLayout purchaseOrder = receivingChoice(
+            "PO",
+            "Existing purchase order",
+            "Search open DataPlus purchase orders",
+            Ui.PRIMARY,
+            0xFFEFF6FF,
+            () -> {
+                dialog.dismiss();
+                scannerSubmitHandler.post(this::showReceivingPurchaseOrderSearch);
+            }
+        );
+        body.addView(purchaseOrder, Ui.matchWrap());
+        LinearLayout external = receivingChoice(
+            "EXT",
+            "External shipment",
+            "Choose a supplier and optional reference",
+            Ui.SUCCESS,
+            Ui.SUCCESS_SOFT,
+            () -> {
+                dialog.dismiss();
+                scannerSubmitHandler.post(this::showReceivingSupplierSearch);
+            }
+        );
+        Ui.margin(external, 0, 10, 0, 0);
+        body.addView(external);
+        configureReceivingSheet(dialog, "Start receiving", "What are you receiving?", body);
         dialog.show();
     }
 
-    private void showReceivingPurchaseOrderSearch() {
+    private void configureReceivingSheet(Dialog dialog, String title, String subtitle, LinearLayout body) {
+        LinearLayout panel = Ui.column(this, 0);
+        panel.setPadding(Ui.dp(this, 18), Ui.dp(this, 16), Ui.dp(this, 18), Ui.dp(this, 18));
+        panel.setBackground(Ui.rounded(Ui.SURFACE, 22, this));
+
+        LinearLayout heading = Ui.row(this);
+        TextView titleView = Ui.text(this, title, 20, Ui.TEXT, true);
+        heading.addView(titleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView close = Ui.text(this, "×", 25, Ui.MUTED, false);
+        close.setGravity(Gravity.CENTER);
+        close.setContentDescription("Close");
+        close.setBackground(Ui.rounded(0xFFF1F5F9, 99, this));
+        close.setOnClickListener(view -> dialog.dismiss());
+        heading.addView(close, new LinearLayout.LayoutParams(Ui.dp(this, 38), Ui.dp(this, 38)));
+        panel.addView(heading, Ui.matchWrap());
+
+        if (subtitle != null && !subtitle.trim().isEmpty()) {
+            TextView subtitleView = Ui.text(this, subtitle, 13, Ui.MUTED, false);
+            Ui.margin(subtitleView, 0, 2, 42, 14);
+            panel.addView(subtitleView);
+        }
+        panel.addView(body, Ui.matchWrap());
+
+        dialog.setContentView(panel);
+        dialog.setCanceledOnTouchOutside(true);
         modalOpen = true;
-        EditText queryInput = input("PO, CTech ID, supplier, or reference", false);
-        LinearLayout wrapper = Ui.column(this, 0);
-        wrapper.setPadding(Ui.dp(this, 20), Ui.dp(this, 4), Ui.dp(this, 20), 0);
-        wrapper.addView(queryInput, Ui.matchWrap());
-        AlertDialog dialog = new AlertDialog.Builder(this)
-            .setTitle("Find an open purchase order")
-            .setMessage("Search by DataPlus PO number, CTech ID, supplier, or supplier reference.")
-            .setView(wrapper)
-            .setPositiveButton("Search", null)
-            .setNegativeButton("Cancel", null)
-            .create();
         dialog.setOnDismissListener(value -> modalOpen = false);
         dialog.setOnShowListener(value -> {
-            Button search = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-            search.setOnClickListener(view -> {
+            Window window = dialog.getWindow();
+            if (window == null) return;
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            WindowManager.LayoutParams attributes = window.getAttributes();
+            attributes.dimAmount = 0.48f;
+            window.setAttributes(attributes);
+            window.setGravity(Gravity.BOTTOM);
+            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            window.getDecorView().setPadding(Ui.dp(this, 10), 0, Ui.dp(this, 10), Ui.dp(this, 10));
+        });
+    }
+
+    private LinearLayout receivingChoice(String badge, String title, String detail, int accent, int soft, Runnable action) {
+        LinearLayout row = Ui.row(this);
+        row.setPadding(Ui.dp(this, 12), Ui.dp(this, 11), Ui.dp(this, 11), Ui.dp(this, 11));
+        row.setMinimumHeight(Ui.dp(this, 68));
+        row.setBackground(Ui.bordered(Ui.SURFACE, Ui.BORDER, 15, this));
+        row.setClickable(true);
+        row.setFocusable(true);
+        row.setOnClickListener(view -> action.run());
+
+        TextView badgeView = Ui.text(this, badge, badge.length() > 2 ? 9 : 11, accent, true);
+        badgeView.setGravity(Gravity.CENTER);
+        badgeView.setBackground(Ui.rounded(soft, 12, this));
+        row.addView(badgeView, new LinearLayout.LayoutParams(Ui.dp(this, 42), Ui.dp(this, 42)));
+
+        LinearLayout copy = Ui.column(this, 0);
+        LinearLayout.LayoutParams copyParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        copyParams.setMargins(Ui.dp(this, 11), 0, Ui.dp(this, 8), 0);
+        row.addView(copy, copyParams);
+        copy.addView(Ui.text(this, title, 15, Ui.TEXT, true));
+        TextView detailView = Ui.text(this, detail, 12, Ui.MUTED, false);
+        detailView.setMaxLines(2);
+        Ui.margin(detailView, 0, 2, 0, 0);
+        copy.addView(detailView);
+
+        TextView arrow = Ui.text(this, "›", 25, Ui.MUTED, false);
+        arrow.setGravity(Gravity.CENTER);
+        row.addView(arrow, new LinearLayout.LayoutParams(Ui.dp(this, 24), Ui.dp(this, 42)));
+        return row;
+    }
+
+    private LinearLayout receivingSheetActions(Dialog dialog, String secondaryLabel, Runnable secondaryAction, String primaryLabel, Runnable primaryAction) {
+        LinearLayout actions = Ui.row(this);
+        Button secondary = Ui.button(this, secondaryLabel, false);
+        secondary.setOnClickListener(view -> {
+            dialog.dismiss();
+            if (secondaryAction != null) scannerSubmitHandler.post(secondaryAction);
+        });
+        actions.addView(secondary, new LinearLayout.LayoutParams(0, Ui.dp(this, 48), 1));
+        Button primary = Ui.button(this, primaryLabel, true);
+        primary.setOnClickListener(view -> primaryAction.run());
+        LinearLayout.LayoutParams primaryParams = new LinearLayout.LayoutParams(0, Ui.dp(this, 48), 1.35f);
+        primaryParams.setMargins(Ui.dp(this, 8), 0, 0, 0);
+        actions.addView(primary, primaryParams);
+        return actions;
+    }
+
+    private void showReceivingPurchaseOrderSearch() {
+        EditText queryInput = input("PO, CTech ID, supplier, or reference", false);
+        Dialog dialog = new Dialog(this);
+        LinearLayout body = Ui.column(this, 0);
+        TextView label = Ui.text(this, "Purchase order search", 12, Ui.MUTED, true);
+        body.addView(label);
+        Ui.margin(queryInput, 0, 6, 0, 12);
+        body.addView(queryInput);
+        body.addView(receivingSheetActions(dialog, "Back", this::showReceivingModeDialog, "Search", () -> {
                 String query = queryInput.getText().toString().trim();
                 if (query.isEmpty()) {
                     queryInput.setError("Enter a PO, supplier, CTech ID, or reference.");
@@ -654,11 +748,11 @@ public class LauncherActivity extends Activity {
                 }
                 dialog.dismiss();
                 searchReceivingPurchaseOrders(query);
-            });
-            queryInput.requestFocus();
-            dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
-        });
+            }));
+        configureReceivingSheet(dialog, "Find purchase order", "Search open DataPlus POs", body);
         dialog.show();
+        queryInput.requestFocus();
+        if (dialog.getWindow() != null) dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
     }
 
     private void searchReceivingPurchaseOrders(String query) {
@@ -668,12 +762,20 @@ public class LauncherActivity extends Activity {
                 JSONArray results = response.optJSONArray("purchaseOrders");
                 renderDashboard();
                 if (results == null || results.length() == 0) {
-                    new AlertDialog.Builder(LauncherActivity.this)
-                        .setTitle("No open PO found")
-                        .setMessage("No receivable purchase order matched “" + query + "”.")
-                        .setPositiveButton("Search again", (value, which) -> showReceivingPurchaseOrderSearch())
-                        .setNegativeButton("Cancel", null)
-                        .show();
+                    Dialog dialog = new Dialog(LauncherActivity.this);
+                    LinearLayout body = Ui.column(LauncherActivity.this, 0);
+                    TextView message = Ui.text(LauncherActivity.this, "No receivable purchase order matched “" + query + "”.", 14, Ui.MUTED, false);
+                    body.addView(message);
+                    Button again = Ui.button(LauncherActivity.this, "Search again", true);
+                    again.setOnClickListener(view -> {
+                        dialog.dismiss();
+                        scannerSubmitHandler.post(LauncherActivity.this::showReceivingPurchaseOrderSearch);
+                    });
+                    LinearLayout.LayoutParams againParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(LauncherActivity.this, 48));
+                    againParams.setMargins(0, Ui.dp(LauncherActivity.this, 14), 0, 0);
+                    body.addView(again, againParams);
+                    configureReceivingSheet(dialog, "No open PO found", "Try a different number or supplier", body);
+                    dialog.show();
                     return;
                 }
                 showReceivingPurchaseOrderResults(results);
@@ -695,7 +797,9 @@ public class LauncherActivity extends Activity {
             showReceivingPurchaseOrderSearch();
             return;
         }
-        String[] labels = new String[purchaseOrders.size()];
+        Dialog dialog = new Dialog(this);
+        LinearLayout body = Ui.column(this, 0);
+        LinearLayout list = Ui.column(this, 0);
         for (int index = 0; index < purchaseOrders.size(); index++) {
             JSONObject po = purchaseOrders.get(index);
             String number = po.optString("poNumber", po.optString("id", "Purchase order"));
@@ -704,19 +808,28 @@ public class LauncherActivity extends Activity {
             String references = "";
             if (!po.optString("ctechId").isEmpty()) references = "CTech " + po.optString("ctechId");
             if (!po.optString("supplierOrderNumber").isEmpty()) references += (references.isEmpty() ? "" : " · ") + "Ref " + po.optString("supplierOrderNumber");
-            labels[index] = number + "\n" + supplier + " · " + warehouse + (references.isEmpty() ? "" : "\n" + references);
+            String detail = supplier + " · " + warehouse + (references.isEmpty() ? "" : " · " + references);
+            JSONObject selected = po;
+            LinearLayout option = receivingChoice("PO", number, detail, Ui.PRIMARY, 0xFFEFF6FF, () -> {
+                dialog.dismiss();
+                scannerSubmitHandler.post(() -> chooseNativeReceivingWarehouse(selected, null, ""));
+            });
+            if (index > 0) Ui.margin(option, 0, 8, 0, 0);
+            list.addView(option);
         }
-        modalOpen = true;
-        AlertDialog dialog = new AlertDialog.Builder(this)
-            .setTitle("Choose purchase order")
-            .setItems(labels, (value, which) -> {
-                modalOpen = false;
-                chooseNativeReceivingWarehouse(purchaseOrders.get(which), null, "");
-            })
-            .setNeutralButton("Search again", (value, which) -> showReceivingPurchaseOrderSearch())
-            .setNegativeButton("Cancel", null)
-            .create();
-        dialog.setOnDismissListener(value -> modalOpen = false);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(list);
+        int listHeight = Math.min(Ui.dp(this, 320), Ui.dp(this, purchaseOrders.size() * 78));
+        body.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, listHeight));
+        Button again = Ui.button(this, "Search again", false);
+        again.setOnClickListener(view -> {
+            dialog.dismiss();
+            scannerSubmitHandler.post(this::showReceivingPurchaseOrderSearch);
+        });
+        LinearLayout.LayoutParams againParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 46));
+        againParams.setMargins(0, Ui.dp(this, 10), 0, 0);
+        body.addView(again, againParams);
+        configureReceivingSheet(dialog, "Choose purchase order", purchaseOrders.size() + " open match" + (purchaseOrders.size() == 1 ? "" : "es"), body);
         dialog.show();
     }
 
@@ -737,22 +850,14 @@ public class LauncherActivity extends Activity {
     }
 
     private void showReceivingSupplierSearch() {
-        modalOpen = true;
         EditText queryInput = input("Supplier name or code", false);
-        LinearLayout wrapper = Ui.column(this, 0);
-        wrapper.setPadding(Ui.dp(this, 20), Ui.dp(this, 4), Ui.dp(this, 20), 0);
-        wrapper.addView(queryInput, Ui.matchWrap());
-        AlertDialog dialog = new AlertDialog.Builder(this)
-            .setTitle("Find supplier")
-            .setMessage("Search the supplier for this external or manually ordered shipment.")
-            .setView(wrapper)
-            .setPositiveButton("Search", null)
-            .setNegativeButton("Cancel", null)
-            .create();
-        dialog.setOnDismissListener(value -> modalOpen = false);
-        dialog.setOnShowListener(value -> {
-            Button search = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-            search.setOnClickListener(view -> {
+        Dialog dialog = new Dialog(this);
+        LinearLayout body = Ui.column(this, 0);
+        TextView label = Ui.text(this, "Supplier search", 12, Ui.MUTED, true);
+        body.addView(label);
+        Ui.margin(queryInput, 0, 6, 0, 12);
+        body.addView(queryInput);
+        body.addView(receivingSheetActions(dialog, "Back", this::showReceivingModeDialog, "Search", () -> {
                 String query = queryInput.getText().toString().trim();
                 if (query.isEmpty()) {
                     queryInput.setError("Enter a supplier name or code.");
@@ -765,48 +870,64 @@ public class LauncherActivity extends Activity {
                 }
                 dialog.dismiss();
                 showReceivingSupplierResults(matches);
-            });
-            queryInput.requestFocus();
-            dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
-        });
+            }));
+        configureReceivingSheet(dialog, "Find supplier", "For an external or manual shipment", body);
         dialog.show();
+        queryInput.requestFocus();
+        if (dialog.getWindow() != null) dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
     }
 
     private void showReceivingSupplierResults(List<JSONObject> matches) {
         int limit = Math.min(50, matches.size());
-        String[] labels = new String[limit];
+        Dialog dialog = new Dialog(this);
+        LinearLayout body = Ui.column(this, 0);
+        LinearLayout list = Ui.column(this, 0);
         for (int index = 0; index < limit; index++) {
             JSONObject supplier = matches.get(index);
-            labels[index] = supplier.optString("name", "Supplier") + (supplier.optString("code").isEmpty() ? "" : " (" + supplier.optString("code") + ")");
+            String name = supplier.optString("name", "Supplier");
+            String code = supplier.optString("code");
+            JSONObject selected = supplier;
+            LinearLayout option = receivingChoice("SUP", name, code.isEmpty() ? "Active supplier" : "Supplier code " + code, Ui.SUCCESS, Ui.SUCCESS_SOFT, () -> {
+                dialog.dismiss();
+                scannerSubmitHandler.post(() -> showExternalReceivingReference(selected));
+            });
+            if (index > 0) Ui.margin(option, 0, 8, 0, 0);
+            list.addView(option);
         }
-        modalOpen = true;
-        AlertDialog dialog = new AlertDialog.Builder(this)
-            .setTitle(matches.size() > limit ? "Choose supplier (first " + limit + ")" : "Choose supplier")
-            .setItems(labels, (value, which) -> {
-                modalOpen = false;
-                showExternalReceivingReference(matches.get(which));
-            })
-            .setNeutralButton("Search again", (value, which) -> showReceivingSupplierSearch())
-            .setNegativeButton("Cancel", null)
-            .create();
-        dialog.setOnDismissListener(value -> modalOpen = false);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(list);
+        int listHeight = Math.min(Ui.dp(this, 320), Ui.dp(this, limit * 70));
+        body.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, listHeight));
+        Button again = Ui.button(this, "Search again", false);
+        again.setOnClickListener(view -> {
+            dialog.dismiss();
+            scannerSubmitHandler.post(this::showReceivingSupplierSearch);
+        });
+        LinearLayout.LayoutParams againParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 46));
+        againParams.setMargins(0, Ui.dp(this, 10), 0, 0);
+        body.addView(again, againParams);
+        configureReceivingSheet(dialog, "Choose supplier", matches.size() > limit ? "Showing the first " + limit + " matches" : limit + " active match" + (limit == 1 ? "" : "es"), body);
         dialog.show();
     }
 
     private void showExternalReceivingReference(JSONObject supplier) {
-        modalOpen = true;
         EditText referenceInput = input("Optional PO, invoice, or shipment reference", false);
-        LinearLayout wrapper = Ui.column(this, 0);
-        wrapper.setPadding(Ui.dp(this, 20), Ui.dp(this, 4), Ui.dp(this, 20), 0);
-        wrapper.addView(referenceInput, Ui.matchWrap());
-        AlertDialog dialog = new AlertDialog.Builder(this)
-            .setTitle("External shipment reference")
-            .setMessage("Add a reference when one is available. It will not block receiving if left blank.")
-            .setView(wrapper)
-            .setPositiveButton("Continue", (value, which) -> chooseNativeReceivingWarehouse(null, supplier, referenceInput.getText().toString().trim()))
-            .setNegativeButton("Cancel", null)
-            .create();
-        dialog.setOnDismissListener(value -> modalOpen = false);
+        Dialog dialog = new Dialog(this);
+        LinearLayout body = Ui.column(this, 0);
+        TextView supplierLabel = Ui.text(this, supplier.optString("name", "Supplier"), 14, Ui.TEXT, true);
+        body.addView(supplierLabel);
+        TextView optional = Ui.text(this, "Reference (optional)", 12, Ui.MUTED, true);
+        Ui.margin(optional, 0, 12, 0, 6);
+        body.addView(optional);
+        body.addView(referenceInput, Ui.matchWrap());
+        LinearLayout actions = receivingSheetActions(dialog, "Back", this::showReceivingSupplierSearch, "Continue", () -> {
+            String reference = referenceInput.getText().toString().trim();
+            dialog.dismiss();
+            chooseNativeReceivingWarehouse(null, supplier, reference);
+        });
+        Ui.margin(actions, 0, 12, 0, 0);
+        body.addView(actions);
+        configureReceivingSheet(dialog, "External shipment", "Add a PO, invoice, or shipment reference if available", body);
         dialog.show();
     }
 
@@ -837,19 +958,25 @@ public class LauncherActivity extends Activity {
                 if (!preferredName.isEmpty()) break;
             }
         }
-        String[] labels = new String[values.size()];
-        for (int index = 0; index < values.size(); index++) labels[index] = (index == preferredIndex ? "✓ " : "") + warehouseName(values.get(index));
-        modalOpen = true;
-        AlertDialog dialog = new AlertDialog.Builder(this)
-            .setTitle("Receiving warehouse")
-            .setMessage(purchaseOrder == null ? "Choose where this external shipment is being received." : "Choose the physical warehouse receiving this purchase order.")
-            .setItems(labels, (value, which) -> {
-                modalOpen = false;
-                startNativeReceiving(values.get(which), purchaseOrder, supplier, externalReference);
-            })
-            .setNegativeButton("Cancel", null)
-            .create();
-        dialog.setOnDismissListener(value -> modalOpen = false);
+        Dialog dialog = new Dialog(this);
+        LinearLayout body = Ui.column(this, 0);
+        LinearLayout list = Ui.column(this, 0);
+        for (int index = 0; index < values.size(); index++) {
+            JSONObject warehouse = values.get(index);
+            boolean preferred = index == preferredIndex;
+            JSONObject selected = warehouse;
+            LinearLayout option = receivingChoice(preferred ? "✓" : "WH", warehouseName(warehouse), preferred ? "Recommended receiving location" : "Physical receiving location", preferred ? Ui.SUCCESS : Ui.PRIMARY, preferred ? Ui.SUCCESS_SOFT : 0xFFEFF6FF, () -> {
+                dialog.dismiss();
+                startNativeReceiving(selected, purchaseOrder, supplier, externalReference);
+            });
+            if (index > 0) Ui.margin(option, 0, 8, 0, 0);
+            list.addView(option);
+        }
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(list);
+        int listHeight = Math.min(Ui.dp(this, 300), Ui.dp(this, values.size() * 70));
+        body.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, listHeight));
+        configureReceivingSheet(dialog, "Receiving location", purchaseOrder == null ? "Where is this shipment being received?" : "Where is this purchase order being received?", body);
         dialog.show();
     }
 
@@ -3978,7 +4105,7 @@ public class LauncherActivity extends Activity {
         page.addView(subtitle);
 
         LinearLayout card = Ui.card(this);
-        card.addView(Ui.text(this, "DataPlus Warehouse 2.4.2", 17, Ui.TEXT, true));
+        card.addView(Ui.text(this, "DataPlus Warehouse 2.4.3", 17, Ui.TEXT, true));
         TextView device = Ui.text(this, "Optimized for G47 · Android " + Build.VERSION.RELEASE, 13, Ui.MUTED, false);
         Ui.margin(device, 0, 5, 0, 15);
         card.addView(device);

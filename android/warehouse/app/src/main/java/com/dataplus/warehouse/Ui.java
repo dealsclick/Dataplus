@@ -6,6 +6,7 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -37,7 +38,9 @@ final class Ui {
     static TextView text(Context context, String value, float sizeSp, int color, boolean bold) {
         TextView view = new TextView(context);
         view.setText(value);
-        view.setTextSize(sizeSp);
+        // Warehouse scanners often ship with an enlarged system font. Keep the
+        // operations layout stable on the fixed-size G47 display.
+        view.setTextSize(TypedValue.COMPLEX_UNIT_DIP, sizeSp);
         view.setTextColor(color);
         view.setTypeface(Typeface.create("sans", bold ? Typeface.BOLD : Typeface.NORMAL));
         view.setLineSpacing(0, 1.08f);
@@ -82,7 +85,7 @@ final class Ui {
     static Button button(Context context, String label, boolean primary) {
         Button button = new Button(context);
         button.setText(label);
-        button.setTextSize(15);
+        button.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
         button.setAllCaps(false);
         button.setTypeface(Typeface.create("sans", Typeface.BOLD));
         button.setGravity(Gravity.CENTER);

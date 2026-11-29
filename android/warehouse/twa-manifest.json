@@ -20,8 +20,8 @@
     "path": "./android.keystore",
     "alias": "datapluswarehouse"
   },
-  "appVersionName": "1.0.0",
-  "appVersionCode": 1,
+  "appVersionName": "2.4.3",
+  "appVersionCode": 14,
   "shortcuts": [
     {
       "name": "Receive purchase orders",
@@ -74,5 +74,5 @@
     "standalone",
     "minimal-ui"
   ],
-  "appVersion": "1.0.0"
+  "appVersion": "2.4.3"
 }
