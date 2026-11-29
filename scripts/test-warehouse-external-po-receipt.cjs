@@ -134,7 +134,7 @@ assert.match(db, /createdWithinDays[\s\S]*make_interval\(days => \$3::integer\)/
 assert.match(purchasingUi, /Receiving now[\s\S]*Receipt not posted yet/, 'the purchasing queue displays active warehouse receiving work');
 assert.match(purchasingUi, /Active: \$\{activeUsers\.join/, 'the purchasing queue identifies all users active on a PO');
 assert.match(purchaseOrderUi, /PO receiving in progress[\s\S]*activeReceivingAudit\.scannedUnits/, 'the PO detail displays live scan progress');
-assert.match(purchaseOrderUi, /const openReceiving = \(\) => \{ void startScannedReceiving\(\) \}/, 'PO receive actions open the same linked warehouse receiving audit');
+assert.match(purchaseOrderUi, /const openReceiving = \(\) => \{[\s\S]*activeReceivingInProgress[\s\S]*warehouseAuditUrl\(activeReceivingAudit\.auditNumber, activeReceivingAudit\.auditId, mobile\)[\s\S]*setReceivingStartOpen\(true\)/, 'PO receive actions resume active work or open a confirmation before creating another audit');
 assert.match(purchaseOrderUi, /scanned, not (?:yet )?posted/, 'the PO detail distinguishes pending scanner progress from posted receipt quantities');
 assert.match(purchaseOrderUi, /Extra items received with this PO[\s\S]*Scanned, not posted[\s\S]*Received as extra/, 'the PO detail displays extra items before and after receipt posting');
 assert.match(purchaseOrderUi, /warehouseAuditUrl\(sourceAuditNumber, sourceAuditId\)[\s\S]*Posted from warehouse audit/, 'audit-backed PO receipts lead with a navigable audit reference');
@@ -143,6 +143,6 @@ assert.match(purchaseOrderUi, /<TableHead[^>]*>Ordered<\/TableHead>[\s\S]*<Table
 assert.match(purchaseOrderUi, /Reopen PO[\s\S]*Close PO/, 'desktop and mobile PO detail expose guarded reopen and close actions');
 assert.match(purchaseOrderUi, /statusChangeAction === "reopen" && !statusChangeNote\.trim\(\)/, 'reopening a PO requires an operator reason');
 assert.match(purchaseOrderUi, /PO received by[\s\S]*purchaseOrderLineReceiverNames/, 'the PO detail shows overall and per-line receiver attribution');
-assert.match(purchaseOrderUi, /const openReceiving = \(\) => \{ void startScannedReceiving\(\) \}/, 'PO receive inventory always enters the shared warehouse audit workflow');
+assert.match(purchaseOrderUi, /No receiving audit is created until you confirm[\s\S]*startScannedReceiving[\s\S]*Start another receipt/, 'PO receive inventory requires an explicit review before entering a new shared warehouse audit');
 
 console.log('Inbound receiving supports linked and external POs, additive inventory, scanner reuse, packing-slip evidence, OCR comparison, and idempotent PO posting.');
