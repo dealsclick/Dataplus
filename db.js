@@ -12491,6 +12491,45 @@ async function listOrders(options = {}) {
     params.push(orderIds);
     where.push(`order_id = any($${params.length}::text[])`);
   }
+  const liveEventIds = Array.isArray(options.liveEventIds)
+    ? [...new Set(options.liveEventIds.map((value) => String(value || "").trim().toLowerCase()).filter(Boolean))]
+    : [];
+  if (liveEventIds.length) {
+    params.push(liveEventIds);
+    const eventIdsParameter = params.length;
+    where.push(`(
+      exists (
+        select 1
+        from jsonb_array_elements_text(case when jsonb_typeof(raw #> '{tiktokLive,contentIds}') = 'array' then raw #> '{tiktokLive,contentIds}' else '[]'::jsonb end) event_id
+        where lower(event_id) = any($${eventIdsParameter}::text[])
+      )
+      or exists (
+        select 1
+        from jsonb_array_elements_text(case when jsonb_typeof(raw #> '{external,tiktokLive,contentIds}') = 'array' then raw #> '{external,tiktokLive,contentIds}' else '[]'::jsonb end) event_id
+        where lower(event_id) = any($${eventIdsParameter}::text[])
+      )
+      or exists (
+        select 1
+        from jsonb_array_elements_text(case when jsonb_typeof(raw #> '{ebayLive,eventIds}') = 'array' then raw #> '{ebayLive,eventIds}' else '[]'::jsonb end) event_id
+        where lower(event_id) = any($${eventIdsParameter}::text[])
+      )
+      or exists (
+        select 1
+        from jsonb_array_elements_text(case when jsonb_typeof(raw #> '{external,ebayLive,eventIds}') = 'array' then raw #> '{external,ebayLive,eventIds}' else '[]'::jsonb end) event_id
+        where lower(event_id) = any($${eventIdsParameter}::text[])
+      )
+      or exists (
+        select 1
+        from order_line_items live_event_line
+        where live_event_line.order_id = order_records.order_id
+          and (
+            lower(coalesce(live_event_line.raw->>'tiktokLiveContentId', '')) = any($${eventIdsParameter}::text[])
+            or lower(coalesce(live_event_line.raw->>'channelEventId', '')) = any($${eventIdsParameter}::text[])
+            or lower(coalesce(live_event_line.raw->>'ebayLiveEventId', '')) = any($${eventIdsParameter}::text[])
+          )
+      )
+    )`);
+  }
   const sku = nullableString(options.sku);
   if (sku) {
     params.push(sku.toLowerCase());

@@ -13947,7 +13947,30 @@ async function relatedLiveSessionOrders(session = {}, options = {}) {
   const parsedFeedStart = new Date(session.startedAt || session.scheduledStartAt || session.createdAt || Date.now());
   const feedStart = Number.isFinite(parsedFeedStart.getTime()) ? parsedFeedStart : new Date();
   const dateFrom = new Date(feedStart.getTime() - 86_400_000).toISOString().slice(0, 10);
-  const recentOrders = await postgres.listOrders({ channel, dateFrom, includeOpenWork: true, limit: Math.max(100, Math.min(50000, Number(options.readLimit || 5000))) });
+  const readLimit = Math.max(100, Math.min(50000, Number(options.readLimit || 5000)));
+  let recentOrders;
+  if (eventIds.size) {
+    const [eventOrders, explicitlyLinkedOrders] = await Promise.all([
+      postgres.listOrders({
+        channel,
+        dateFrom,
+        liveEventIds: [...eventIds],
+        includeOpenWork: false,
+        limit: readLimit
+      }),
+      linkedOrderIds.size
+        ? postgres.listOrders({ orderIds: [...linkedOrderIds], limit: Math.min(readLimit, linkedOrderIds.size) })
+        : Promise.resolve([])
+    ]);
+    const uniqueOrders = new Map();
+    for (const order of [...eventOrders, ...explicitlyLinkedOrders]) {
+      const key = String(order.id || order.orderNumber || "").trim();
+      if (key) uniqueOrders.set(key, order);
+    }
+    recentOrders = [...uniqueOrders.values()];
+  } else {
+    recentOrders = await postgres.listOrders({ channel, dateFrom, includeOpenWork: true, limit: readLimit });
+  }
   return recentOrders.filter((order) => {
     if (linkedOrderIds.has(String(order.id)) || linkedOrderIds.has(String(order.orderNumber))) return true;
     const orderSessionIds = [
