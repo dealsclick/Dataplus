@@ -57,8 +57,12 @@
   "orientation": "portrait-primary",
   "fingerprints": [
     {
-      "name": "release",
+      "name": "legacy-release",
       "value": "EC:F5:56:86:9D:4D:14:1E:7C:B1:B1:DC:2B:35:36:93:B7:A5:C7:BD:07:7E:15:DB:DD:2A:9D:0F:18:42:5B:44"
+    },
+    {
+      "name": "release-v2",
+      "value": "F4:1A:91:71:21:97:B6:DD:8E:85:0A:D5:F7:36:C2:E2:99:A9:0B:EC:B0:6E:5C:6F:27:C7:EB:BB:31:82:A8:2F"
     }
   ],
   "additionalTrustedOrigins": [],

@@ -6,7 +6,7 @@ DataPlus Warehouse 2 is a native Android scanner for receiving, warehouse audits
 
 - App name: DataPlus Warehouse
 - Package name: `com.dataplus.warehouse`
-- Version: `2.4.1` (`versionCode 12`)
+- Version: `2.4.2` (`versionCode 13`)
 - Minimum Android version: Android 7 / API 24
 - Target: Android API 36; the warehouse G47 runs Android 14
 - Server: `https://dataplusapp.duckdns.org`
@@ -14,7 +14,7 @@ DataPlus Warehouse 2 is a native Android scanner for receiving, warehouse audits
 - Network: required for lookups and writes; the app never claims an offline scan was saved
 - Orientation: portrait
 
-The installed package keeps the same application ID and signing certificate as version 1 so Android installs it as an update instead of a second app. Preserve and securely back up `android/warehouse/android.keystore`; future updates require that exact signing identity.
+Version 2.4.2 starts a replacement signing identity after the original generated password was not recoverable. The package name is unchanged, but Android cannot update an installation signed with the legacy certificate. Uninstall an older Warehouse app once before installing 2.4.2. Future releases must keep the replacement keystore and protected password stored under `%USERPROFILE%\.codex\secrets\dataplus-warehouse-android`.
 
 ## Native workflow
 
@@ -53,10 +53,16 @@ npm run android:build
 
 The signed output is `android/warehouse/app-release-signed.apk`. The build aligns, signs, and verifies the APK. `WAREHOUSE_ANDROID_KEYSTORE` may point to a securely stored keystore outside the repository.
 
+On the approved Windows release computer, use the persisted DPAPI-protected signing identity. The password is decrypted only for the build process and is never written to the repository or command output.
+
+```powershell
+npm run android:build:signed
+```
+
 ## Publish the direct download
 
 ```powershell
-npm run android:publish -- android/warehouse/app-release-signed.apk 2.4.1
+npm run android:publish -- android/warehouse/app-release-signed.apk 2.4.2
 ```
 
 Publishing validates the APK container, copies it to `release-assets/warehouse/dataplus-warehouse.apk`, and records its SHA-256 checksum. Authenticated warehouse users download it from the existing **Install Warehouse APK** option in the name menu. `GET /api/mobile/warehouse-apk/status` reports availability and `GET /api/mobile/warehouse-apk` serves the installer with the Android APK MIME type.
@@ -75,7 +81,7 @@ git diff --check
 
 On the G47:
 
-1. Install version 2.4.1 over the existing DataPlus Warehouse app and confirm Android treats it as an update.
+1. Uninstall any Warehouse version signed with the legacy certificate, then install 2.4.2. Later releases should install as normal updates over 2.4.2.
 2. Sign in, close the app, reopen it, and confirm the session persists.
 3. Open a test receipt and choose a bin.
 4. Scan with both physical triggers. Confirm one trigger press opens one native confirmation sheet.
