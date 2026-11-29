@@ -272,13 +272,13 @@ function ActiveBroadcastCard({ broadcast, onAssign, onCreate }: { broadcast: Act
   </Card>
 }
 
-function TikTokLiveEventDetail({ event, dataPlusSession, orders, orderTotal, loading, error }: { event: TikTokLiveEvent | null; dataPlusSession: LiveSession | null; orders: StudioOrder[]; orderTotal: number; loading: boolean; error: string }) {
+function TikTokLiveEventDetail({ event, dataPlusSession, orders, orderTotal, loading, error, onCreate }: { event: TikTokLiveEvent | null; dataPlusSession: LiveSession | null; orders: StudioOrder[]; orderTotal: number; loading: boolean; error: string; onCreate: (event: TikTokLiveEvent) => void }) {
   if (loading) return <div className="flex min-h-72 items-center justify-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Loading TikTok LIVE event...</div>
   if (error || !event) return <div className="grid gap-4"><Button asChild variant="outline" className="w-fit"><a href="/live-sessions"><ArrowLeft className="size-4" /> Live sessions</a></Button><Alert variant="destructive"><AlertCircle className="size-4" /><AlertTitle>TikTok LIVE event could not load</AlertTitle><AlertDescription>{error || "The saved LIVE event was not found."}</AlertDescription></Alert></div>
   const liveNow = event.status === "live"
   const products = event.products || []
   return <div className="grid gap-5">
-    <PageHeader eyebrow="Live Sessions / TikTok event" title={event.title || "TikTok LIVE"} description={`${event.accountName || "TikTok Shop"} · @${event.creatorName || "official account"} · Room ${event.liveId || "-"}`} action={<div className="flex flex-wrap gap-2"><Button asChild variant="outline"><a href="/live-sessions"><ArrowLeft className="size-4" /> Sessions</a></Button>{event.openUrl && <Button asChild variant="outline"><a href={event.openUrl} target="_blank" rel="noreferrer">Open TikTok<ExternalLink className="size-3.5" /></a></Button>}</div>} />
+    <PageHeader eyebrow="Live Sessions / TikTok event" title={event.title || "TikTok LIVE"} description={`${event.accountName || "TikTok Shop"} · @${event.creatorName || "official account"} · Room ${event.liveId || "-"}`} action={<div className="flex flex-wrap gap-2"><Button asChild variant="outline"><a href="/live-sessions"><ArrowLeft className="size-4" /> Sessions</a></Button>{liveNow && !event.assigned && <Button onClick={() => onCreate(event)}><PackagePlus className="size-4" /> Create session</Button>}{event.openUrl && <Button asChild variant="outline"><a href={event.openUrl} target="_blank" rel="noreferrer">Open TikTok<ExternalLink className="size-3.5" /></a></Button>}</div>} />
     <div className="flex flex-wrap items-center gap-2">{liveNow ? <Badge variant="success"><RadioTower className="mr-1 size-3 animate-pulse" /> LIVE now</Badge> : event.status === "ended" ? <Badge variant="outline"><History className="mr-1 size-3" /> Ended</Badge> : <Badge variant="outline">Status pending</Badge>}<Badge variant="outline">TikTok room {event.liveId || "-"}</Badge>{event.startTime && <Badge variant="outline">Started {dateLabel(event.startTime)}</Badge>}{event.endTime && <Badge variant="outline">Ended {dateLabel(event.endTime)}</Badge>}</div>
     {event.assigned && dataPlusSession ? <Alert className="border-blue-500/30 bg-blue-500/5"><Link2 className="size-4" /><AlertTitle>Assigned to {event.dataPlusSessionNumber || dataPlusSession.sessionNumber || "DataPlus session"}</AlertTitle><AlertDescription className="flex flex-wrap items-center justify-between gap-3"><span>{event.dataPlusSessionTitle || dataPlusSession.title || "Reserved inventory session"}. Orders are reconciled against that session by this exact TikTok room ID.</span><Button asChild size="sm" variant="outline"><a href={`/live-sessions/${encodeURIComponent(String(event.dataPlusSessionNumber || dataPlusSession.sessionNumber || dataPlusSession.id))}`}>Open DataPlus session</a></Button></AlertDescription></Alert> : <Alert className="border-amber-500/40 bg-amber-500/5"><AlertTriangle className="size-4" /><AlertTitle>No DataPlus session assigned</AlertTitle><AlertDescription>This TikTok LIVE event and its orders remain visible for history and reporting. No reserved inventory is claimed until an operator explicitly assigns or creates a DataPlus session.</AlertDescription></Alert>}
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-6"><MetricCard label="GMV" value={moneyLabel(Number(event.gmv || 0))} icon={ShoppingBag} /><MetricCard label="Orders" value={numberLabel(event.mainOrders || orderTotal)} icon={ClipboardCheck} /><MetricCard label="Items sold" value={numberLabel(event.itemsSold)} icon={Boxes} /><MetricCard label="Viewers" value={numberLabel(event.viewers)} icon={RadioTower} /><MetricCard label="Views" value={numberLabel(event.views)} icon={Play} /><MetricCard label="Product clicks" value={numberLabel(event.productClicks)} icon={Rocket} /></div>
@@ -876,6 +876,21 @@ export function LiveSessionsRoute({ warehouses = [], operatorName = "Warehouse u
     setCreateOpen(true)
   }
 
+  const createFromEvent = (event: TikTokLiveEvent) => createFromBroadcast({
+    accountId: event.accountId,
+    accountName: event.accountName,
+    creatorId: event.creatorId,
+    creatorName: event.creatorName || event.creatorUsername,
+    liveId: event.liveId,
+    title: event.title,
+    status: event.remoteStatus || event.status,
+    startTime: event.startTime,
+    openUrl: event.openUrl,
+    matched: Boolean(event.assigned),
+    sessionId: event.dataPlusSessionId,
+    sessionNumber: event.dataPlusSessionNumber
+  })
+
   const assignExistingSession = async () => {
     if (!assignBroadcast?.liveId || !assignSessionId || assigningBroadcast) return
     setAssigningBroadcast(true)
@@ -994,7 +1009,9 @@ export function LiveSessionsRoute({ warehouses = [], operatorName = "Warehouse u
     finally { setCreating(false) }
   }
 
-  if (eventDetail) return <TikTokLiveEventDetail event={selectedEvent} dataPlusSession={selectedEventSession} orders={selectedOrders} orderTotal={selectedOrderTotal} loading={loading} error={error} />
+  const createDialog = <CreateDialog open={createOpen} onOpenChange={setCreateOpen} draft={draft} setDraft={setDraft} sourceReferences={sourceReferences} selectSource={selectSource} physicalWarehouses={physicalWarehouses} selectedAccounts={selectedAccounts} loadingReferences={referencesLoading || !referencesLoaded} loadingSource={loadingSource} sourceSummary={sourceSummary} draftItems={draftItems} setDraftItems={setDraftItems} manualQuery={manualQuery} setManualQuery={setManualQuery} manualResults={manualResults} manualSearching={manualSearching} addManualProduct={addManualProduct} references={references} creating={creating} create={create} />
+
+  if (eventDetail) return <><TikTokLiveEventDetail event={selectedEvent} dataPlusSession={selectedEventSession} orders={selectedOrders} orderTotal={selectedOrderTotal} loading={loading} error={error} onCreate={createFromEvent} />{createDialog}</>
   if (detailKey) return <SessionDetail session={selectedSession} loading={loading} error={error} references={references} initialOrders={selectedOrders} initialOrderTotal={selectedOrderTotal} onReload={load} />
   const openSessions = sessions.filter((session) => !["completed", "canceled"].includes(String(session.status))).length
   const activeBroadcasts = liveDetection.activeBroadcasts || []
@@ -1057,7 +1074,7 @@ export function LiveSessionsRoute({ warehouses = [], operatorName = "Warehouse u
       </CardContent>
     </Card>
     <Dialog open={Boolean(assignBroadcast)} onOpenChange={(open) => { if (!open && !assigningBroadcast) { setAssignBroadcast(null); setAssignSessionId("") } }}><DialogContent className="sm:max-w-lg"><DialogHeader><DialogTitle>Assign TikTok LIVE session</DialogTitle><DialogDescription>Choose the DataPlus session whose reserved inventory belongs to this broadcast. DataPlus will link orders by the exact TikTok room ID.</DialogDescription></DialogHeader><div className="grid gap-4 py-2"><Alert className="border-emerald-500/40 bg-emerald-500/5"><RadioTower className="size-4" /><AlertTitle>{assignBroadcast?.title || "TikTok LIVE"}</AlertTitle><AlertDescription>{assignBroadcast?.accountName || "TikTok Shop"} · @{assignBroadcast?.creatorName || "official account"}<br />Room {assignBroadcast?.liveId || "-"}</AlertDescription></Alert><Field label="DataPlus session"><Select value={assignSessionId} onValueChange={setAssignSessionId}><SelectTrigger><SelectValue placeholder="Choose session" /></SelectTrigger><SelectContent>{assignableSessions.length ? assignableSessions.map((session) => <SelectItem key={session.id} value={session.id}>{session.sessionNumber || session.id} · {session.title || session.sourceLabel || "Live inventory"} · {numberLabel(session.remainingUnits)} remaining</SelectItem>) : <SelectItem value="none" disabled>No reserved TikTok sessions are available</SelectItem>}</SelectContent></Select></Field><p className="text-xs text-muted-foreground">A room created outside DataPlus is never assigned automatically. Existing orders for this exact room are reconciled after you confirm.</p></div><DialogFooter><Button variant="outline" onClick={() => { setAssignBroadcast(null); setAssignSessionId("") }} disabled={assigningBroadcast}>Cancel</Button><Button variant="outline" onClick={() => assignBroadcast && createFromBroadcast(assignBroadcast)} disabled={assigningBroadcast}><PackagePlus className="size-4" /> Create new</Button><Button onClick={() => void assignExistingSession()} disabled={!assignSessionId || assigningBroadcast}>{assigningBroadcast ? <Loader2 className="size-4 animate-spin" /> : <Link2 className="size-4" />} Assign session</Button></DialogFooter></DialogContent></Dialog>
-    <CreateDialog open={createOpen} onOpenChange={setCreateOpen} draft={draft} setDraft={setDraft} sourceReferences={sourceReferences} selectSource={selectSource} physicalWarehouses={physicalWarehouses} selectedAccounts={selectedAccounts} loadingReferences={referencesLoading || !referencesLoaded} loadingSource={loadingSource} sourceSummary={sourceSummary} draftItems={draftItems} setDraftItems={setDraftItems} manualQuery={manualQuery} setManualQuery={setManualQuery} manualResults={manualResults} manualSearching={manualSearching} addManualProduct={addManualProduct} references={references} creating={creating} create={create} />
+    {createDialog}
   </div>
 }
 

@@ -264,6 +264,7 @@ async function main() {
   assert.equal(liveSessionsSource.includes('TikTok LIVE events'), true, 'The Live Sessions workspace must show durable TikTok LIVE event history.');
   assert.equal(liveSessionsSource.includes('Event orders'), true, 'A TikTok LIVE event detail page must show its attributed orders.');
   assert.equal(liveSessionsSource.includes('No DataPlus session assigned'), true, 'TikTok LIVE event details must clearly show when no DataPlus inventory session is assigned.');
+  assert.equal(liveSessionsSource.includes('liveNow && !event.assigned && <Button onClick={() => onCreate(event)}'), true, 'An active unassigned TikTok LIVE event detail must expose Create session.');
   assert.equal(serverSource.includes('new Set(candidateSessions.filter((session) => {'), true, 'Detection must clean up stale automatic room links even after the remote LIVE has ended.');
   assert.equal(serverSource.includes('String(session.status || "").toLowerCase() === "live" && !liveSessionLedger.explicitLiveRoomId(session)'), true, 'Detection must reset orphaned Live sessions that no longer retain a room link.');
   assert.equal(serverSource.includes('const staleSessionsWithRoom = staleSessions.filter'), true, 'Status-only cleanup must not trigger unnecessary historical order reconciliation.');
