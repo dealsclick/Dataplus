@@ -203,7 +203,13 @@ const shipmentConsolidation = require("./lib/shipment-consolidation");
 const { normalizeCarrierShippingAddress } = require("./lib/shipping-address");
 const { ebayLiveLineContext, ebayLiveOrderContext, ebayLiveOrderUsesCommittedStock, preserveEbayLiveOrderIdentity } = require("./lib/ebay-live-order");
 const { packageDimensionsChanged, applyManualPackageDimensions, applyShippingPreferences } = require("./lib/product-dimensions");
-const { DEFAULTS: TIKTOK_LIVE_AUCTION_DEFAULTS, buildTikTokLiveAuctionCsv } = require("./lib/tiktok-live-auction-csv");
+const {
+  AS_SEEN_ON_SCREEN_TEMPLATE,
+  DEFAULTS: TIKTOK_LIVE_AUCTION_DEFAULTS,
+  buildAsSeenOnScreenTemplateCsv,
+  buildTikTokLiveAuctionCsv,
+  listTikTokLiveTemplates
+} = require("./lib/tiktok-live-auction-csv");
 const { canonicalCarrierName, carrierTrackingUrl, inferCarrierFromTracking: detectCarrierFromTracking, isLikelyTrackingNumber, normalizeShipmentCarrier, normalizeTrackingNumber, validateCarrierService } = require("./lib/shipping-carriers");
 const { buildPrintPreview, attachmentFilePath, restorePurchasedLabelReferences, printJobsByBatchId } = require("./lib/fulfillment-print");
 const { buildLabelPacketIsolated } = require("./lib/isolated-fulfillment-print");
@@ -63688,6 +63694,28 @@ async function handleApi(req, res) {
     });
   }
 
+  if (req.method === "GET" && url.pathname === "/api/live-sessions/templates" && postgres.isPostgresEnabled()) {
+    const scope = liveSessionScope(req);
+    if (!scope.legacy) return sendJson(res, 409, { error: "Live inventory operations remain available only for LINQ while company isolation is completed." });
+    return sendJson(res, 200, { templates: listTikTokLiveTemplates({ publicBaseUrl: configuredPublicAppUrl(req) }) });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/live-sessions/templates/as-seen-on-screen/export" && postgres.isPostgresEnabled()) {
+    if (!userCan(authUser, "channels", "launch") && !userCan(authUser, "catalog.marketplace", "launch")) {
+      return sendJson(res, 403, { error: "Your account does not have marketplace launch access." });
+    }
+    const scope = liveSessionScope(req);
+    if (!scope.legacy) return sendJson(res, 409, { error: "Live inventory operations remain available only for LINQ while company isolation is completed." });
+    const result = buildAsSeenOnScreenTemplateCsv({ publicBaseUrl: configuredPublicAppUrl(req) });
+    return sendJson(res, 200, {
+      csv: result.csv,
+      filename: result.filename,
+      productCount: result.productCount,
+      template: result.template,
+      message: `${result.productCount} one-time TikTok LIVE listing slots are ready. Upload the completed file back to its live session to map each slot to inventory.`
+    });
+  }
+
   if (req.method === "GET" && url.pathname === "/api/live-sessions/source-preview" && postgres.isPostgresEnabled()) {
     const sourceType = String(url.searchParams.get("sourceType") || "").trim().toLowerCase();
     const sourceId = String(url.searchParams.get("sourceId") || "").trim();
@@ -63838,14 +63866,19 @@ async function handleApi(req, res) {
     }
     const db = await readDbFast({ skipInventory: true });
     const plan = await liveSessionLaunchContext(target, db);
-    if (!plan.selectedAccount?.connected) {
-      return sendJson(res, 409, { error: "Reconnect or select the TikTok seller account for this session before exporting products." });
-    }
-    let exportContext;
-    try {
-      exportContext = await getTikTokMarketplace().liveAuctionExportContext(plan.session.channelAccountId);
-    } catch (error) {
-      return sendJson(res, error.statusCode || 502, { error: error.message || "DataPlus could not load the connected TikTok shop warehouses." });
+    let contextWarning = "";
+    let exportContext = {
+      warehouses: [{ id: AS_SEEN_ON_SCREEN_TEMPLATE.warehouseId, name: AS_SEEN_ON_SCREEN_TEMPLATE.warehouseName, isDefault: true }],
+      defaultWarehouseId: AS_SEEN_ON_SCREEN_TEMPLATE.warehouseId
+    };
+    if (plan.selectedAccount?.connected) {
+      try {
+        exportContext = await getTikTokMarketplace().liveAuctionExportContext(plan.session.channelAccountId);
+      } catch (error) {
+        contextWarning = `TikTok warehouse lookup was unavailable, so DataPlus used the saved template warehouse. ${error.message || ""}`.trim();
+      }
+    } else {
+      contextWarning = "The TikTok shop API is not connected, so DataPlus used the saved template warehouse.";
     }
     const exportResult = buildTikTokLiveAuctionCsv({
       session: plan.session,
@@ -63865,9 +63898,10 @@ async function handleApi(req, res) {
       });
     }
     const filenameBase = canonicalLiveSessionReference(plan.session.sessionNumber, plan.session.id) || "live-session";
-    const warning = exportResult.skippedCount
+    const skippedWarning = exportResult.skippedCount
       ? `${exportResult.skippedCount} product${exportResult.skippedCount === 1 ? " was" : "s were"} skipped because required catalog data is missing.`
       : "";
+    const warning = [contextWarning, skippedWarning].filter(Boolean).join(" ");
     return sendJson(res, 200, {
       csv: exportResult.csv,
       filename: `${filenameBase}-tiktok-live-auctions.csv`,
@@ -63936,6 +63970,77 @@ async function handleApi(req, res) {
       session: mutation?.result?.session,
       reconciliation,
       message: `${reconciliation.summary.matchedRows} of ${reconciliation.summary.csvRows} CSV row${reconciliation.summary.csvRows === 1 ? "" : "s"} matched this live session.`
+    });
+  }
+
+  if (req.method === "POST" && parts[0] === "api" && parts[1] === "live-sessions" && parts[2] && parts[3] === "one-time-listings" && parts[4] === "assign" && postgres.isPostgresEnabled()) {
+    if (!userCan(authUser, "channels", "launch") && !userCan(authUser, "catalog.marketplace", "launch")) {
+      return sendJson(res, 403, { error: "Your account does not have marketplace launch access." });
+    }
+    const scope = liveSessionScope(req);
+    if (!scope.legacy) return sendJson(res, 409, { error: "Live inventory operations remain available only for LINQ while company isolation is completed." });
+    const body = await parseBody(req);
+    const actor = authUser?.name || authUser?.username || body.user || "DataPlus user";
+    const now = new Date().toISOString();
+    const mutation = await postgres.mutateLiveSessionsAtomically((sessions) => {
+      const current = liveSessionRecordForKey(sessions, scope, parts[2]);
+      if (!current) throw Object.assign(new Error("Live session not found."), { statusCode: 404 });
+      if (normalizeLiveInventoryChannel(current.channel) !== "tiktok_live") {
+        throw Object.assign(new Error("One-time listing assignments are available only for TikTok Live sessions."), { statusCode: 409 });
+      }
+      if (["completed", "canceled"].includes(String(current.status || "").trim().toLowerCase())) {
+        throw Object.assign(new Error("Reopen this live session before changing one-time listing assignments."), { statusCode: 409 });
+      }
+      const assigned = liveSessionCsv.assignOneTimeListing({
+        session: current,
+        rowNumber: body.rowNumber,
+        sessionItemId: body.sessionItemId,
+        mappingMode: body.mappingMode,
+        componentSku: body.componentSku,
+        componentTitle: body.componentTitle,
+        actor
+      });
+      const matchedByItem = new Map((assigned.reconciliation.rows || [])
+        .filter((row) => row.status === "matched" && row.sessionItemId)
+        .map((row) => [String(row.sessionItemId), row]));
+      const next = liveSessionLedger.sessionTotals({
+        ...current,
+        tiktokCsvReconciliation: assigned.reconciliation,
+        items: assigned.items.map((item) => {
+          const itemId = String(item.id || item.sourceLineId || item.productId || item.sku || "");
+          const match = matchedByItem.get(itemId);
+          return {
+            ...item,
+            tiktokCsvMatch: match ? {
+              status: "matched",
+              filename: assigned.reconciliation.filename,
+              rowNumber: match.rowNumber,
+              matchBasis: match.matchBasis,
+              productId: match.productId,
+              sellerSku: match.sellerSku,
+              importedAt: assigned.reconciliation.importedAt
+            } : null
+          };
+        }),
+        updatedAt: now
+      });
+      return {
+        sessions: sessions.map((session) => String(session.id) === String(current.id) ? liveSessionWithoutEmbeddedAudit(next) : session),
+        result: { session: next, reconciliation: assigned.reconciliation, listing: assigned.listing }
+      };
+    });
+    void recordUserActivity(req, authUser, {
+      eventType: "live_session",
+      action: "Assigned one-time TikTok listing",
+      entityType: "live_session",
+      entityId: mutation?.result?.session?.id || parts[2],
+      metadata: { rowNumber: body.rowNumber, sessionItemId: body.sessionItemId, mappingMode: body.mappingMode || "whole_item" }
+    });
+    return sendJson(res, 200, {
+      session: mutation?.result?.session,
+      reconciliation: mutation?.result?.reconciliation,
+      listing: mutation?.result?.listing,
+      message: `${mutation?.result?.listing?.productName || "One-time listing"} is now linked to ${mutation?.result?.listing?.componentSku || "the selected session SKU"}.`
     });
   }
 
@@ -64541,7 +64646,11 @@ async function handleApi(req, res) {
     } catch (eventError) {
       console.warn("TikTok LIVE history could not load:", eventError.message || eventError);
     }
-    return sendJson(res, 200, { sessions: summaries, events: liveEvents });
+    return sendJson(res, 200, {
+      sessions: summaries,
+      events: liveEvents,
+      templates: listTikTokLiveTemplates({ publicBaseUrl: configuredPublicAppUrl(req) })
+    });
   }
 
   if (req.method === "POST" && url.pathname === "/api/live-sessions" && postgres.isPostgresEnabled()) {

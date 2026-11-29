@@ -213,7 +213,11 @@ async function main() {
   assert.equal(liveSessionsSource.includes('Link PO and reallocate'), true, 'PO reassignment must explicitly reallocate the session inventory.');
   assert.equal(liveSessionsSource.includes('Resolved items'), true, 'TikTok session orders must show their resolved catalog identities.');
   assert.equal(liveSessionsSource.includes('Not matched to source PO'), true, 'TikTok session orders must make missing PO allocation visible.');
+  assert.equal(liveSessionsSource.includes('As Seen on Screen'), true, 'TikTok Live Sessions must expose the one-time listing template.');
+  assert.equal(liveSessionsSource.includes('Map inventory'), true, 'Generic one-time listings must be explicitly mapped to session inventory.');
   const serverSource = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  assert.equal(serverSource.includes('/api/live-sessions/templates/as-seen-on-screen/export'), true, 'The one-time listing template must export without the TikTok API.');
+  assert.equal(serverSource.includes('one-time-listings'), true, 'One-time listing assignments must persist through a dedicated API.');
   const activeJobDatabaseSource = fs.readFileSync(path.join(__dirname, '..', 'db.js'), 'utf8');
   const activeJobWorkerSource = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'dataplus-worker.js'), 'utf8');
   assert.match(serverSource, /readActiveOperationJobByTask/, 'TikTok queue deduplication must query every active job instead of a recent page');

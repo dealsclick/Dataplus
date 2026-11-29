@@ -1,11 +1,15 @@
 const assert = require('node:assert/strict');
 
 const {
+  AS_SEEN_ON_SCREEN_TEMPLATE,
   TEMPLATE_ROWS,
+  buildAsSeenOnScreenTemplateCsv,
   buildTikTokLiveAuctionCsv,
   dimensionInCentimeters,
+  listTikTokLiveTemplates,
   weightInGrams
 } = require('../lib/tiktok-live-auction-csv');
+const { csvProductRows } = require('../lib/live-session-csv');
 
 assert.equal(TEMPLATE_ROWS.length, 5);
 assert.equal(TEMPLATE_ROWS[0][0], 'Product name');
@@ -15,6 +19,26 @@ assert.equal(weightInGrams({ packageWeight: 2 }), 908);
 assert.equal(weightInGrams({ packageWeight: 500, packageWeightUnit: 'g' }), 500);
 assert.equal(dimensionInCentimeters(10), 26);
 assert.equal(dimensionInCentimeters(250, 'mm'), 25);
+
+const templates = listTikTokLiveTemplates({ publicBaseUrl: 'https://dataplusapp.duckdns.org/' });
+assert.equal(templates.length, 1);
+assert.equal(templates[0].name, 'As Seen on Screen template');
+assert.equal(templates[0].imageUrl, 'https://dataplusapp.duckdns.org/tiktok/as-seen-on-screen.png');
+assert.equal(AS_SEEN_ON_SCREEN_TEMPLATE.listingType, 'one_time');
+const oneTimeTemplate = buildAsSeenOnScreenTemplateCsv({ publicBaseUrl: 'https://dataplusapp.duckdns.org' });
+assert.equal(oneTimeTemplate.productCount, 100);
+assert.equal(oneTimeTemplate.rows[0][0], 'As Seen on Screen 1');
+assert.equal(oneTimeTemplate.rows[99][0], 'As Seen on Screen 100');
+assert.equal(oneTimeTemplate.rows[0][4], '1');
+assert.equal(oneTimeTemplate.rows[0][5], '1361');
+assert.equal(oneTimeTemplate.rows[0][11], '7');
+assert.equal(oneTimeTemplate.rows[1][11], '10');
+assert.equal(oneTimeTemplate.rows[0][13], 'https://dataplusapp.duckdns.org/tiktok/as-seen-on-screen.png');
+assert.match(oneTimeTemplate.csv, /"As Seen on Screen 100"/);
+const parsedOneTimeTemplate = csvProductRows(oneTimeTemplate.csv);
+assert.equal(parsedOneTimeTemplate.headerIndex, 4);
+assert.equal(parsedOneTimeTemplate.products.length, 100);
+assert.equal(parsedOneTimeTemplate.products[0].productName, 'As Seen on Screen 1');
 
 const result = buildTikTokLiveAuctionCsv({
   session: { id: 'session-1', sessionNumber: 'LS-101' },
