@@ -107,7 +107,11 @@ assert.match(serverSource, /\/api\/live-sessions\/references[\s\S]*listWarehouse
 assert.match(serverSource, /const audit = session\.linkedAuditId \? await postgres\.readWarehouseAudit\(session\.linkedAuditId\) : null/);
 assert.match(serverSource, /const \{ items, audit, \.\.\.summary \} = liveSessionLedger\.sessionTotals\(session\)/);
 assert.doesNotMatch(uiSource, /const refsPromise =/);
-assert.match(uiSource, /if \(detailKey \|\| createOpen\) void loadReferences\(\)/);
+assert.match(uiSource, /if \(detailKey \|\| eventDetail \|\| createOpen\) void loadReferences\(\)/);
+assert.match(uiSource, /Automatic post-event allocation/);
+assert.match(uiSource, /Link PO and reconcile/);
+assert.match(serverSource, /smartPurchaseOrderAllocation\(receivedSourceItems, eventOrders, scopedSessions\)/);
+assert.match(serverSource, /Automatic PO allocation is available after the TikTok LIVE event ends/);
 assert.match(uiSource, /warehouseAuditUrl\(selectedSource\.number, selectedSource\.id\)/);
 assert.match(uiSource, /aria-label="Open selected warehouse audit"/);
 assert.match(serverSource, /listPurchaseOrders\(\{ limit: 250, createdWithinDays: 7, includeLines: false/);

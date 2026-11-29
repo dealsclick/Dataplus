@@ -13,6 +13,7 @@ const {
   reconcileLiveSessions,
   relinkSessionToPurchaseOrder,
   sessionTotals,
+  smartPurchaseOrderAllocation,
   sourceAvailabilityItems,
 } = require("../lib/live-sessions");
 
@@ -151,6 +152,85 @@ test("live order matching uses UPC, then manufacturer part number, then supplier
     supplierSku: "BUS210787TRV",
   }).mode, "manufacturer-part-number");
   assert.equal(matchSessionItemToOrderLine(item, { supplierSku: "BUS210787TRV" }).mode, "supplier-sku");
+});
+
+test("ended LIVE orders plan received PO inventory without manual line selection", () => {
+  const plan = smartPurchaseOrderAllocation([{
+    id: "po-line-upc",
+    sourceKey: "purchase_order:po-129492:line-upc",
+    sku: "BUS-UPC",
+    upc: "0045242167234",
+    receivedQty: 8,
+    sourceAvailableQty: 8,
+  }, {
+    id: "po-line-mpn",
+    sourceKey: "purchase_order:po-129492:line-mpn",
+    sku: "BUS-MPN",
+    manufacturerSku: "48-32-4537",
+    receivedQty: 5,
+    sourceAvailableQty: 5,
+  }], [{
+    id: "order-1",
+    orderNumber: "93001",
+    isTikTokLive: true,
+    status: "shipped",
+    items: [{ upc: "0045242167234", quantity: 3 }],
+  }, {
+    id: "order-2",
+    orderNumber: "93002",
+    isTikTokLive: true,
+    status: "paid",
+    items: [{ manufacturerSku: "48-32-4537", quantity: 2 }],
+  }, {
+    id: "order-canceled",
+    status: "canceled",
+    items: [{ upc: "0045242167234", quantity: 20 }],
+  }], [{
+    id: "other-session",
+    status: "live",
+    items: [{ sourceKey: "purchase_order:po-129492:line-upc", sourceAvailableQty: 8, reservedQty: 2 }],
+  }]);
+
+  assert.equal(plan.summary.orderCount, 2);
+  assert.equal(plan.summary.ignoredOrders, 1);
+  assert.equal(plan.summary.demandUnits, 5);
+  assert.equal(plan.summary.matchedUnits, 5);
+  assert.equal(plan.summary.allocatableUnits, 5);
+  assert.equal(plan.summary.shortageUnits, 0);
+  assert.deepEqual(plan.items.map((item) => [item.sku, item.requestedQty, item.allocatableQty]), [
+    ["BUS-UPC", 3, 6],
+    ["BUS-MPN", 2, 5],
+  ]);
+});
+
+test("post-event PO planning leaves ambiguous and missing identifiers for review", () => {
+  const plan = smartPurchaseOrderAllocation([{
+    id: "line-a",
+    sourceKey: "purchase_order:po-1:line-a",
+    sku: "SUPPLIER-A",
+    upc: "0012345678905",
+    receivedQty: 2,
+    sourceAvailableQty: 2,
+  }, {
+    id: "line-b",
+    sourceKey: "purchase_order:po-1:line-b",
+    sku: "SUPPLIER-B",
+    upc: "0012345678905",
+    receivedQty: 2,
+    sourceAvailableQty: 2,
+  }], [{
+    id: "order-ambiguous",
+    items: [{ upc: "0012345678905", quantity: 1 }],
+  }, {
+    id: "order-missing",
+    items: [{ sku: "NOT-ON-PO", quantity: 2 }],
+  }]);
+
+  assert.equal(plan.items.length, 0);
+  assert.equal(plan.summary.ambiguousLines, 1);
+  assert.equal(plan.summary.unmatchedLines, 1);
+  assert.equal(plan.summary.exceptionUnits, 3);
+  assert.deepEqual(plan.ambiguous[0].candidateSkus, ["SUPPLIER-A", "SUPPLIER-B"]);
 });
 
 test("the recorded import match mode preserves an original manufacturer SKU", () => {
@@ -308,6 +388,32 @@ test("repeat reconciliation is deterministic and does not count a shipment twice
   assert.equal(second[0].soldUnits, 3);
   assert.equal(second[0].shippedUnits, 3);
   assert.equal(second[0].remainingUnits, 5);
+});
+
+test("canceled LIVE orders release stale session allocations", () => {
+  const sessions = [{
+    id: "session-canceled-order",
+    status: "completed",
+    channel: "tiktok_live",
+    channelAccountId: "shop-1",
+    channelEventId: "room-canceled",
+    tiktokStudio: { liveId: "room-canceled", assignmentMode: "manual" },
+    items: [{ id: "item-1", sourceKey: "purchase_order:po-1:line-1", upc: "0045242167234", reservedQty: 2, soldQty: 1, linkedOrderIds: ["order-canceled"] }],
+  }];
+  const order = {
+    id: "order-canceled",
+    status: "canceled",
+    isTikTokLive: true,
+    channelAccountId: "shop-1",
+    tiktokLive: { contentIds: ["room-canceled"] },
+    liveSessionIds: ["session-canceled-order"],
+    items: [{ upc: "0045242167234", quantity: 1, liveSessionId: "session-canceled-order", liveSessionAllocations: [{ liveSessionId: "session-canceled-order", qty: 1 }] }],
+  };
+
+  const result = reconcileLiveSessions(sessions, [order]);
+  assert.equal(result[0].soldUnits, 0);
+  assert.deepEqual(order.liveSessionIds, []);
+  assert.deepEqual(order.items[0].liveSessionAllocations, []);
 });
 
 test("eBay event ID selects the correct session and persists the order allocation", () => {
