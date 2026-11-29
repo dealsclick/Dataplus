@@ -1011,33 +1011,12 @@ function PurchasingPage({ operatorName = "Buyer" }: { operatorName?: string } = 
     setPageByTab((current) => ({ ...current, [tab]: 1 }))
     updatePurchasingLocation(tab, nextQuery)
   }
-  const loadRemainingPurchaseOrderPages = async (first: PurchasingWorkData, scope = "active") => {
-    const totalPages = Math.max(1, Number(first.pagination?.totalPages || 1))
-    if (totalPages <= 1) return first.purchaseOrders || []
-    const rows = [...(first.purchaseOrders || [])]
-    const pages = Array.from({ length: totalPages - 1 }, (_, index) => index + 2)
-    const concurrency = 4
-    for (let offset = 0; offset < pages.length; offset += concurrency) {
-      const results = await Promise.all(pages.slice(offset, offset + concurrency).map((page) => {
-        const params = new URLSearchParams({ page: String(page), pageSize: String(first.pagination?.pageSize || 500) })
-        if (scope !== "active") params.set("scope", scope)
-        else params.set("purchaseOrdersOnly", "1")
-        return api<PurchasingWorkData>(`/api/purchasing/work?${params.toString()}`)
-      }))
-      for (const result of results) rows.push(...(result.purchaseOrders || []))
-    }
-    return rows
-  }
   const load = async () => {
     if (!readWorkspaceCache("purchasing:work")) setLoading(true)
     const loadStartedAt = new Date().toISOString()
     try {
-      const activeResult = await api<PurchasingWorkData>("/api/purchasing/work?pageSize=500")
-      const activePurchaseOrders = await loadRemainingPurchaseOrderPages(activeResult)
-      setData({
-        ...activeResult,
-        purchaseOrders: activePurchaseOrders,
-      })
+      const activeResult = await api<PurchasingWorkData>("/api/purchasing/work")
+      setData(activeResult)
       writeWorkspaceCache("purchasing:work", activeResult)
       receivingSyncCursorRef.current = loadStartedAt
     } catch (error) { toast.error(error instanceof Error ? error.message : "Unable to load purchasing work.") }
@@ -1641,6 +1620,7 @@ function PurchasingPage({ operatorName = "Buyer" }: { operatorName?: string } = 
               {receivingPos.length > 0 && <div className="grid gap-3 p-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"><div className="flex min-w-0 gap-3"><span className="grid size-9 shrink-0 place-items-center rounded-md bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"><PackageSearch className="size-4" /></span><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><p className="font-medium">Finish receiving inventory</p><Badge variant="warning">{numberLabel(receivingPos.length)}</Badge></div><p className="mt-1 text-sm text-muted-foreground">A receiving count has started or a PO was only partially received.</p></div></div><Button size="sm" variant="outline" onClick={() => setTab("receiving")}>Open receiving</Button></div>}
               {vendorReturnAttentionCount > 0 && <div className="grid gap-3 p-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"><div className="flex min-w-0 gap-3"><span className="grid size-9 shrink-0 place-items-center rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-300"><RotateCcw className="size-4" /></span><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><p className="font-medium">Decide supplier returns</p><Badge variant="warning">{numberLabel(vendorReturnAttentionCount)}</Badge></div><p className="mt-1 text-sm text-muted-foreground">Returned inventory is waiting for an RMA, return shipment, or supplier credit decision.</p></div></div><Button size="sm" variant="outline" asChild><a href="/purchasing/supplier-returns">Review returns</a></Button></div>}
             </div> : <div className="flex items-center gap-3 p-6"><CheckCircle2 className="size-5 text-emerald-600" /><div><p className="font-medium">No buyer action is due</p><p className="text-sm text-muted-foreground">Collecting drafts and POs already with suppliers remain available in their own tabs.</p></div></div>}
+            {Number(poolSummary.suppressedRequirementCount || 0) > 0 ? <p className="border-t px-4 py-2 text-xs text-muted-foreground">{numberLabel(Number(poolSummary.suppressedRequirementCount || 0))} completed, shipped, canceled, or otherwise closed lines were excluded from active purchasing queues.</p> : null}
           </CardContent>
         </Card>
       </TabsContent>

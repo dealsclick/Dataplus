@@ -13284,6 +13284,39 @@ async function readOrdersByIds(orderIds = []) {
   return orders.rows.map((row) => orderRowToState(row, byOrder.get(row.order_id) || []));
 }
 
+async function readOpenPurchaseRequirementOrders(orderIds = []) {
+  const client = getPool();
+  const ids = [...new Set((Array.isArray(orderIds) ? orderIds : [])
+    .map((value) => nullableString(value))
+    .filter(Boolean))];
+  if (!client || !ids.length) return [];
+  await initRelationalSchema();
+  const terminalStatuses = [
+    "archived", "canceled", "cancelled", "closed", "complete", "completed", "delivered", "deleted",
+    "done", "fulfilled", "refunded", "returned", "shipped", "void", "voided"
+  ];
+  const result = await client.query(`
+    select order_id
+    from order_records
+    where order_id = any($1::text[])
+      and lower(coalesce(raw->>'historicalBackfill', 'false')) <> 'true'
+      and lower(coalesce(raw->>'excludedFromOperationalQueues', 'false')) <> 'true'
+      and (
+        lower(coalesce(raw->'shipmentCorrection'->>'active', 'false')) = 'true'
+        or not (
+          lower(coalesce(status, '')) = any($2::text[])
+          or lower(coalesce(raw->>'status', '')) = any($2::text[])
+          or lower(coalesce(raw->>'operationalStatus', raw->>'workflowStatus', '')) = any($2::text[])
+          or lower(coalesce(raw->>'fulfillmentStatus', '')) = any($2::text[])
+          or lower(coalesce(raw->'external'->>'orderFulfillmentStatus', '')) = any($2::text[])
+          or lower(coalesce(raw->'external'->>'fulfillmentStatus', '')) = any($2::text[])
+          or lower(coalesce(raw->'external'->>'shippingStatus', '')) = any($2::text[])
+        )
+      )
+  `, [ids, terminalStatuses]);
+  return readOrdersByIds(result.rows.map((row) => row.order_id));
+}
+
 async function readOrdersByFulfillmentRouteIds(routeIds = []) {
   const client = getPool();
   const ids = [...new Set((Array.isArray(routeIds) ? routeIds : [])
@@ -14966,8 +14999,29 @@ async function listPurchaseOrders(options = {}) {
         coalesce(created_at, updated_at) desc,
         po_number desc`
     : "order by coalesce(created_at, updated_at) desc, po_number desc";
+  const recordSelect = options.compact === true ? `
+      po_id,
+      po_number,
+      status,
+      vendor_id,
+      supplier,
+      warehouse_id,
+      warehouse_name,
+      source,
+      total_units,
+      received_units,
+      estimated_cost,
+      received_at,
+      reportable,
+      raw - array[
+        'items', 'timeline', 'history', 'documents', 'attachments', 'amendments',
+        'receivingHistory', 'scanHistory', 'removedDemand', 'returns'
+      ]::text[] as raw,
+      created_at,
+      updated_at
+    ` : "*";
   const result = await client.query(`
-    select *
+    select ${recordSelect}
     from purchase_order_records
     ${whereSql}
     ${orderSql}
@@ -23603,6 +23657,7 @@ module.exports = {
   readOrderLinesBySkus,
   findOrderLineCostReconciliationCandidates,
   readOrdersByIds,
+  readOpenPurchaseRequirementOrders,
   readOrdersByFulfillmentRouteIds,
   readOrdersByShipmentGroupId,
   readOrdersByEchoShipmentId,
