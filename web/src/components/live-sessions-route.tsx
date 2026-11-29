@@ -76,7 +76,7 @@ type SourcePreview = { source?: SourceReference & { href?: string }; summary?: S
 type StudioFinalization = { status?: string; finalizeAfter?: string; orderSyncJobId?: string; error?: string }
 type ActiveBroadcast = {
   accountId?: string; accountName?: string; creatorId?: string; creatorName?: string; liveId?: string; title?: string; status?: string; startTime?: string
-  checkedAt?: string; openUrl?: string; matched?: boolean; matchMode?: string; sessionId?: string; sessionNumber?: string; candidateSessionNumbers?: string[]
+  endTime?: string; checkedAt?: string; openUrl?: string; matched?: boolean; matchMode?: string; sessionId?: string; sessionNumber?: string; candidateSessionNumbers?: string[]
 }
 type LiveDetection = { activeBroadcasts: ActiveBroadcast[]; checkedAt?: string; warnings: string[]; message?: string }
 type TikTokLiveEvent = {
@@ -278,7 +278,7 @@ function TikTokLiveEventDetail({ event, dataPlusSession, orders, orderTotal, loa
   const liveNow = event.status === "live"
   const products = event.products || []
   return <div className="grid gap-5">
-    <PageHeader eyebrow="Live Sessions / TikTok event" title={event.title || "TikTok LIVE"} description={`${event.accountName || "TikTok Shop"} · @${event.creatorName || "official account"} · Room ${event.liveId || "-"}`} action={<div className="flex flex-wrap gap-2"><Button asChild variant="outline"><a href="/live-sessions"><ArrowLeft className="size-4" /> Sessions</a></Button>{liveNow && !event.assigned && <Button onClick={() => onCreate(event)}><PackagePlus className="size-4" /> Create session</Button>}{event.openUrl && <Button asChild variant="outline"><a href={event.openUrl} target="_blank" rel="noreferrer">Open TikTok<ExternalLink className="size-3.5" /></a></Button>}</div>} />
+    <PageHeader eyebrow="Live Sessions / TikTok event" title={event.title || "TikTok LIVE"} description={`${event.accountName || "TikTok Shop"} · @${event.creatorName || "official account"} · Room ${event.liveId || "-"}`} action={<div className="flex flex-wrap gap-2"><Button asChild variant="outline"><a href="/live-sessions"><ArrowLeft className="size-4" /> Sessions</a></Button>{!event.assigned && <Button onClick={() => onCreate(event)}><PackagePlus className="size-4" /> Create session</Button>}{event.openUrl && <Button asChild variant="outline"><a href={event.openUrl} target="_blank" rel="noreferrer">Open TikTok<ExternalLink className="size-3.5" /></a></Button>}</div>} />
     <div className="flex flex-wrap items-center gap-2">{liveNow ? <Badge variant="success"><RadioTower className="mr-1 size-3 animate-pulse" /> LIVE now</Badge> : event.status === "ended" ? <Badge variant="outline"><History className="mr-1 size-3" /> Ended</Badge> : <Badge variant="outline">Status pending</Badge>}<Badge variant="outline">TikTok room {event.liveId || "-"}</Badge>{event.startTime && <Badge variant="outline">Started {dateLabel(event.startTime)}</Badge>}{event.endTime && <Badge variant="outline">Ended {dateLabel(event.endTime)}</Badge>}</div>
     {event.assigned && dataPlusSession ? <Alert className="border-blue-500/30 bg-blue-500/5"><Link2 className="size-4" /><AlertTitle>Assigned to {event.dataPlusSessionNumber || dataPlusSession.sessionNumber || "DataPlus session"}</AlertTitle><AlertDescription className="flex flex-wrap items-center justify-between gap-3"><span>{event.dataPlusSessionTitle || dataPlusSession.title || "Reserved inventory session"}. Orders are reconciled against that session by this exact TikTok room ID.</span><Button asChild size="sm" variant="outline"><a href={`/live-sessions/${encodeURIComponent(String(event.dataPlusSessionNumber || dataPlusSession.sessionNumber || dataPlusSession.id))}`}>Open DataPlus session</a></Button></AlertDescription></Alert> : <Alert className="border-amber-500/40 bg-amber-500/5"><AlertTriangle className="size-4" /><AlertTitle>No DataPlus session assigned</AlertTitle><AlertDescription>This TikTok LIVE event and its orders remain visible for history and reporting. No reserved inventory is claimed until an operator explicitly assigns or creates a DataPlus session.</AlertDescription></Alert>}
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-6"><MetricCard label="GMV" value={moneyLabel(Number(event.gmv || 0))} icon={ShoppingBag} /><MetricCard label="Orders" value={numberLabel(event.mainOrders || orderTotal)} icon={ClipboardCheck} /><MetricCard label="Items sold" value={numberLabel(event.itemsSold)} icon={Boxes} /><MetricCard label="Viewers" value={numberLabel(event.viewers)} icon={RadioTower} /><MetricCard label="Views" value={numberLabel(event.views)} icon={Play} /><MetricCard label="Product clicks" value={numberLabel(event.productClicks)} icon={Rocket} /></div>
@@ -869,7 +869,7 @@ export function LiveSessionsRoute({ warehouses = [], operatorName = "Warehouse u
       channelAccountId: String(broadcast.accountId || ""),
       tiktokCreatorId: String(broadcast.creatorId || ""),
       scheduledStartAt: localDateTimeValue(String(broadcast.startTime || "")),
-      scheduledEndAt: "",
+      scheduledEndAt: localDateTimeValue(String(broadcast.endTime || "")),
       channelEventId: String(broadcast.liveId || ""),
       notes: `Created for TikTok LIVE room ${broadcast.liveId || "detected outside DataPlus"}.`
     }))
@@ -885,6 +885,7 @@ export function LiveSessionsRoute({ warehouses = [], operatorName = "Warehouse u
     title: event.title,
     status: event.remoteStatus || event.status,
     startTime: event.startTime,
+    endTime: event.endTime,
     openUrl: event.openUrl,
     matched: Boolean(event.assigned),
     sessionId: event.dataPlusSessionId,
