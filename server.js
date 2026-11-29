@@ -76686,7 +76686,7 @@ async function handleApi(req, res) {
     const order = await postgres.readOrderByKey(parts[2]);
     if (!order) return notFound(res);
     if (["tiktok", "tiktok shop"].includes(String(order.source || order.channelSource || "").trim().toLowerCase())) {
-      return sendJson(res, 409, { error: "TikTok Shipping and Collection by TikTok states are source-managed. Refresh the order from TikTok instead of unshipping it locally." });
+      return sendJson(res, 409, { error: "TikTok Shipping and Collection by TikTok states are source-managed. Refresh from TikTok; local shipment reversal is not supported." });
     }
     order.shipments = Array.isArray(order.shipments) ? order.shipments : [];
     order.fulfillmentLines = Array.isArray(order.fulfillmentLines) ? order.fulfillmentLines : [];

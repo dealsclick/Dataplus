@@ -323,12 +323,13 @@ function OrderDetailWorkspace() {
       if (!marketplaceOrderId || !accountId) return load()
       setLoading(true)
       try {
-        const result = await api<{ message?: string }>("/api/tiktok/jobs/orders", {
+        const result = await api<{ order?: Record<string, unknown>; message?: string }>(`/api/tiktok/orders/${encodeURIComponent(marketplaceOrderId)}/refresh`, {
           method: "POST",
-          body: JSON.stringify({ accountId, orderIds: [marketplaceOrderId], reconcileExisting: true })
+          body: JSON.stringify({ accountId })
         })
+        if (result.order) setOrder(result.order)
         await load()
-        toast.success(result.message || "TikTok order status refresh queued. CBT package and carrier-handoff status will be synchronized from TikTok.")
+        toast.success(result.message || "TikTok Shipping and Collection by TikTok status synchronized.")
       } catch (error) {
         toast.error(error instanceof Error ? error.message : "Unable to refresh this order from TikTok.")
       } finally {

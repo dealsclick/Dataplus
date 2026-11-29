@@ -284,8 +284,12 @@ async function main() {
   assert.equal(tiktokMarketplaceSource.includes("'/order/202507/orders'"), true, 'TikTok order imports must hydrate current full order details.');
   assert.equal(tiktokMarketplaceSource.includes('const targetedOrderIds = [...new Set(array(payload.orderIds).map(text).filter(Boolean))]'), true, 'Targeted TikTok reconciliation must hydrate requested order IDs without scanning a date range.');
   assert.equal(serverSource.includes('TikTok Shipping and Collection by TikTok states are source-managed.'), true, 'TikTok source-managed packages must not be locally unshipped.');
-  assert.equal(orderDetailSource.includes('orderIds: [marketplaceOrderId]'), true, 'Refreshing a TikTok order must request an exact channel reconciliation.');
+  assert.equal(orderDetailSource.includes('/api/tiktok/orders/${encodeURIComponent(marketplaceOrderId)}/refresh'), true, 'Refreshing a TikTok order must request an exact synchronous channel reconciliation.');
   assert.equal(orderDetailSource.includes('const unshippableShipments = isTikTokOrder ? []'), true, 'TikTok source-managed packages must not expose the local unship action.');
+  assert.equal(tiktokMarketplaceSource.includes("async function refreshOrder(orderId, accountId = '')"), true, 'TikTok order detail must expose an immediate source refresh without waiting for an account-wide job.');
+  assert.equal(tiktokMarketplaceSource.includes("/^orders\\/[^/]+\\/refresh$/.test(action)"), true, 'TikTok order refresh must have a dedicated API route.');
+  assert.equal(tiktokMarketplaceSource.includes("operation: 'Refresh TikTok order'"), true, 'The direct refresh must hydrate current TikTok order details.');
+  assert.equal(tiktokMarketplaceSource.includes('existingRefresh: true'), true, 'The direct refresh must persist the current source state onto the existing order.');
   assert.equal(tiktokMarketplaceSource.includes("await importOrderDetails(targetedOrderIds.map(id => ({ id })), 'Targeted reconciliation')"), true, 'Targeted TikTok reconciliation must use the normal order persistence and package-evidence path.');
   assert.equal(tiktokMarketplaceSource.includes('/fulfillment/202309/packages/'), true, 'TikTok combined orders must hydrate package membership from Get Package Detail.');
   assert.match(tiktokMarketplaceSource, /retryable: false,\s+timeoutMs: 10_000/, 'Optional combined-package evidence must not stall order intake behind upstream retries');
