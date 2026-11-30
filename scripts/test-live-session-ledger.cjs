@@ -40,6 +40,14 @@ test("session P&L uses inherited PO cost and distinguishes free items from missi
   assert.equal(pending.missingCostUnits, 2);
   assert.equal(pending.grossProfit, null);
   assert.equal(pending.complete, false);
+
+  const awaitingOrders = sessionProfitAndLoss({ items: [] }, { revenue: 7142, revenueSource: "tiktok_live_gmv" });
+  assert.equal(awaitingOrders.soldUnits, 0);
+  assert.equal(awaitingOrders.attributionPending, true);
+  assert.equal(awaitingOrders.costOfGoods, 0);
+  assert.equal(awaitingOrders.grossProfit, null);
+  assert.equal(awaitingOrders.grossMarginPercent, null);
+  assert.equal(awaitingOrders.complete, false);
 });
 
 test("TikTok active rooms match an explicitly linked DataPlus session", () => {
