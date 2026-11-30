@@ -36,6 +36,8 @@ assert.match(server, /orderTimeField: "create_time"/, 'Final TikTok room syncs m
 assert.match(server, /slice\(0, 100\)/, 'Studio should bound the LIVE order feed');
 assert.match(server, /parts\[3\] === "orders"[\s\S]*pageSize[\s\S]*reviewStatus[\s\S]*poSource/, 'Session orders should expose server-side pagination and allocation filters');
 assert.match(server, /reviewStatus: canceled \? "canceled" : reviewReasons\.length \? "needs_review" : "allocated"/, 'Session orders should expose an explicit allocation review status');
+assert.match(server, /smartMatchedSourceItems = uniqueIdentityMatches\.filter/, 'Session order summaries should recognize persisted smart PO matches');
+assert.match(server, /allocation\?\.qty \|\| \(smartMatchedSourceItems\.length \? quantity : 0\)/, 'Persisted smart PO matches should count as allocated order units');
 assert.match(server, /sourcePurchaseOrderNumber: allocation\?\.sourcePurchaseOrderNumber \|\| sourceItem\?\.sourcePurchaseOrderNumber/, 'Session order SKUs should retain their PO source even when allocation is incomplete');
 assert.match(server, /parts\[4\] === "finalize"/, 'Studio should expose a recovery finalization action');
 assert.match(server, /DataPlus has not tracked an active TikTok LIVE room/, 'Finalization should reject an untracked historical room');

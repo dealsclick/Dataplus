@@ -13928,6 +13928,12 @@ function liveSessionOrderSummary(order = {}, session = {}) {
     }
   }
   const orderKeys = new Set([order.id, order.orderNumber, order.displayOrderNumber].map((value) => String(value || "")).filter(Boolean));
+  const normalizedOrderKeys = new Set([
+    ...orderKeys,
+    order.marketplaceOrderId,
+    order.externalOrderId,
+    order.external?.orderId
+  ].map(normalizedLiveSessionOrderIdentifier).filter(Boolean));
   const exceptions = [...(session.sourceReconciliation?.unmatched || []), ...(session.sourceReconciliation?.ambiguous || [])]
     .filter((row) => orderKeys.has(String(row.orderId || "")) || orderKeys.has(String(row.orderNumber || "")));
   const orderStatus = String(order.status || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
@@ -13960,12 +13966,17 @@ function liveSessionOrderSummary(order = {}, session = {}) {
     const identityMatches = identityValues.flatMap((value) => sourceItemsByIdentifier.get(normalizedLiveSessionOrderIdentifier(value)) || []);
     const uniqueIdentityMatches = [...new Map(identityMatches.map((row) => [String(row.id || row.sourceLineId || row.sku || ""), row])).values()];
     const uniqueMatchedSkus = new Set(uniqueIdentityMatches.map((row) => normalizedLiveSessionOrderIdentifier(row.sku || row.catalogSku)).filter(Boolean));
+    const smartMatchedSourceItems = uniqueIdentityMatches.filter((row) => (
+      (Array.isArray(row.smartMatchedOrderIds) ? row.smartMatchedOrderIds : [])
+        .some((value) => normalizedOrderKeys.has(normalizedLiveSessionOrderIdentifier(value)))
+    ));
     const sourceItem = sourceItems.get(String(allocation?.liveSessionItemId || item.liveSessionItemId || ""))
+      || smartMatchedSourceItems[0]
       || (uniqueMatchedSkus.size === 1 ? uniqueIdentityMatches[0] : null);
     const lineException = exceptions.find((row) => Number(row.lineIndex) === lineIndex)
       || exceptions.find((row) => normalizedLiveSessionOrderIdentifier(row.sku) && identityValues.some((value) => normalizedLiveSessionOrderIdentifier(value) === normalizedLiveSessionOrderIdentifier(row.sku)));
     const quantity = Number(item.quantity || item.qty || 0);
-    const allocatedQty = Number(allocation?.qty || 0);
+    const allocatedQty = Number(allocation?.qty || (smartMatchedSourceItems.length ? quantity : 0));
     let reviewReason = "";
     if (!canceled && lineException?.candidateSkus?.length > 1) reviewReason = "Multiple linked-PO SKUs match this order line.";
     else if (!canceled && lineException) reviewReason = "SKU is not part of any linked PO.";
@@ -13983,7 +13994,7 @@ function liveSessionOrderSummary(order = {}, session = {}) {
       supplierSku: item.supplierSku || item.vendorSku || item.sourceSku || sourceItem?.supplierSku || "",
       liveSessionId: item.liveSessionId || "",
       liveSessionNumber: item.liveSessionNumber || "",
-      matchMode: allocation?.matchMode || item.liveSessionMatchMode || item.catalogIdentityMatch?.mode || "",
+      matchMode: allocation?.matchMode || item.liveSessionMatchMode || (smartMatchedSourceItems.length ? sourceItem?.smartMatchModes?.[0] : "") || item.catalogIdentityMatch?.mode || "",
       allocatedQty,
       sourceSku: sourceItem?.sku || sourceItem?.catalogSku || "",
       sourcePurchaseOrderNumber: allocation?.sourcePurchaseOrderNumber || sourceItem?.sourcePurchaseOrderNumber || (sourceItem ? session.sourcePurchaseOrderNumber : "") || "",
