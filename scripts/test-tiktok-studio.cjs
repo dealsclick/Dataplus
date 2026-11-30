@@ -34,10 +34,16 @@ assert.match(server, /sourceLiveSessionId: target\.id/, 'Final TikTok order sync
 assert.match(server, /eventIds: \[target\.tiktokStudio\?\.liveId \|\| target\.channelEventId\]/, 'Final TikTok order syncs must retain the exact room identity');
 assert.match(server, /orderTimeField: "create_time"/, 'Final TikTok room syncs must import orders created during the broadcast instead of unrelated orders updated later');
 assert.match(server, /slice\(0, 100\)/, 'Studio should bound the LIVE order feed');
+assert.match(server, /parts\[3\] === "orders"[\s\S]*pageSize[\s\S]*reviewStatus[\s\S]*poSource/, 'Session orders should expose server-side pagination and allocation filters');
+assert.match(server, /reviewStatus: canceled \? "canceled" : reviewReasons\.length \? "needs_review" : "allocated"/, 'Session orders should expose an explicit allocation review status');
+assert.match(server, /sourcePurchaseOrderNumber: allocation\?\.sourcePurchaseOrderNumber \|\| sourceItem\?\.sourcePurchaseOrderNumber/, 'Session order SKUs should retain their PO source even when allocation is incomplete');
 assert.match(server, /parts\[4\] === "finalize"/, 'Studio should expose a recovery finalization action');
 assert.match(server, /DataPlus has not tracked an active TikTok LIVE room/, 'Finalization should reject an untracked historical room');
 assert.match(server, /parts\[4\] === "report\.csv"/, 'Studio should expose a downloadable report');
 assert.match(route, /TikTok LIVE orders/, 'Studio should show attributed LIVE orders');
+assert.match(route, /Search order, SKU, UPC, MPN, or PO/, 'Session orders should provide an identifier and PO search');
+assert.match(route, /Needs review/, 'Session orders should display their PO allocation review state');
+assert.match(route, /value="sources"/, 'Inventory source should have its own workspace tab');
 assert.match(route, /Final order reconciliation in progress/, 'Studio should explain delayed finalization');
 assert.match(route, /studio\?\.tracked && !studioLive/, 'Only a tracked room should offer final sync and close');
 assert.match(route, /Historical TikTok room, not linked/, 'Studio should identify an untracked historical broadcast');

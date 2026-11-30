@@ -13910,9 +13910,87 @@ async function tiktokLiveEventOrders(event = {}, assignedSession = null, options
   });
 }
 
+function normalizedLiveSessionOrderIdentifier(value) {
+  return String(value || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
 function liveSessionOrderSummary(order = {}, session = {}) {
   const sessionKeys = new Set([session.id, session.sessionNumber].map((value) => String(value || "")).filter(Boolean));
   const sourceItems = new Map((session.items || []).map((item) => [String(item.id || ""), item]));
+  const sourceItemsByIdentifier = new Map();
+  for (const sourceItem of session.items || []) {
+    for (const value of [sourceItem.sku, sourceItem.catalogSku, sourceItem.upc, sourceItem.barcode, sourceItem.manufacturerSku, sourceItem.supplierSku]) {
+      const key = normalizedLiveSessionOrderIdentifier(value);
+      if (!key) continue;
+      const existing = sourceItemsByIdentifier.get(key) || [];
+      existing.push(sourceItem);
+      sourceItemsByIdentifier.set(key, existing);
+    }
+  }
+  const orderKeys = new Set([order.id, order.orderNumber, order.displayOrderNumber].map((value) => String(value || "")).filter(Boolean));
+  const exceptions = [...(session.sourceReconciliation?.unmatched || []), ...(session.sourceReconciliation?.ambiguous || [])]
+    .filter((row) => orderKeys.has(String(row.orderId || "")) || orderKeys.has(String(row.orderNumber || "")));
+  const orderStatus = String(order.status || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  const canceled = ["canceled", "cancelled", "rejected", "void", "voided", "refunded", "fully_refunded"].includes(orderStatus);
+  const summarizedItems = (order.items || []).map((item, lineIndex) => {
+    const allocation = (Array.isArray(item.liveSessionAllocations) ? item.liveSessionAllocations : []).find((entry) => (
+      sessionKeys.has(String(entry.liveSessionId || "")) || sessionKeys.has(String(entry.liveSessionNumber || ""))
+    ));
+    const identityValues = [
+      item.catalogIdentityMatch?.catalogSku,
+      item.catalogSku,
+      item.sku,
+      item.originalSku,
+      item.marketplaceSku,
+      item.channelSku,
+      item.upc,
+      item.upcCode,
+      item.barcode,
+      item.gtin,
+      item.catalogIdentityMatch?.upc,
+      item.mfrPartNumber,
+      item.manufacturerPartNumber,
+      item.mpn,
+      item.manufacturerSku,
+      item.catalogIdentityMatch?.manufacturerSku,
+      item.supplierSku,
+      item.vendorSku,
+      item.sourceSku
+    ];
+    const identityMatches = identityValues.flatMap((value) => sourceItemsByIdentifier.get(normalizedLiveSessionOrderIdentifier(value)) || []);
+    const uniqueIdentityMatches = [...new Map(identityMatches.map((row) => [String(row.id || row.sourceLineId || row.sku || ""), row])).values()];
+    const uniqueMatchedSkus = new Set(uniqueIdentityMatches.map((row) => normalizedLiveSessionOrderIdentifier(row.sku || row.catalogSku)).filter(Boolean));
+    const sourceItem = sourceItems.get(String(allocation?.liveSessionItemId || item.liveSessionItemId || ""))
+      || (uniqueMatchedSkus.size === 1 ? uniqueIdentityMatches[0] : null);
+    const lineException = exceptions.find((row) => Number(row.lineIndex) === lineIndex)
+      || exceptions.find((row) => normalizedLiveSessionOrderIdentifier(row.sku) && identityValues.some((value) => normalizedLiveSessionOrderIdentifier(value) === normalizedLiveSessionOrderIdentifier(row.sku)));
+    const quantity = Number(item.quantity || item.qty || 0);
+    const allocatedQty = Number(allocation?.qty || 0);
+    let reviewReason = "";
+    if (!canceled && lineException?.candidateSkus?.length > 1) reviewReason = "Multiple linked-PO SKUs match this order line.";
+    else if (!canceled && lineException) reviewReason = "SKU is not part of any linked PO.";
+    else if (!canceled && allocatedQty < quantity && uniqueMatchedSkus.size > 1) reviewReason = "Multiple linked-PO SKUs match this order line.";
+    else if (!canceled && allocatedQty < quantity && sourceItem) reviewReason = "Matching SKU has no unallocated received PO inventory.";
+    else if (!canceled && allocatedQty < quantity) reviewReason = "No linked PO contains a matching SKU identifier.";
+    return {
+      sku: item.sku || item.catalogSku || "",
+      importedSku: item.originalSku || item.marketplaceSku || item.channelSku || item.catalogIdentityMatch?.importedSku || item.sku || "",
+      catalogSku: item.catalogIdentityMatch?.catalogSku || item.catalogSku || item.sku || "",
+      title: item.title || "",
+      quantity,
+      upc: item.upc || item.upcCode || item.barcode || item.gtin || item.catalogIdentityMatch?.upc || sourceItem?.upc || sourceItem?.barcode || "",
+      manufacturerSku: item.mfrPartNumber || item.manufacturerPartNumber || item.mpn || item.manufacturerSku || item.catalogIdentityMatch?.manufacturerSku || sourceItem?.manufacturerSku || "",
+      supplierSku: item.supplierSku || item.vendorSku || item.sourceSku || sourceItem?.supplierSku || "",
+      liveSessionId: item.liveSessionId || "",
+      liveSessionNumber: item.liveSessionNumber || "",
+      matchMode: allocation?.matchMode || item.liveSessionMatchMode || item.catalogIdentityMatch?.mode || "",
+      allocatedQty,
+      sourceSku: sourceItem?.sku || sourceItem?.catalogSku || "",
+      sourcePurchaseOrderNumber: allocation?.sourcePurchaseOrderNumber || sourceItem?.sourcePurchaseOrderNumber || (sourceItem ? session.sourcePurchaseOrderNumber : "") || "",
+      reviewReason
+    };
+  });
+  const reviewReasons = [...new Set(summarizedItems.map((item) => item.reviewReason).filter(Boolean))];
   return {
     id: order.id,
     orderNumber: order.orderNumber || order.displayOrderNumber,
@@ -13920,28 +13998,9 @@ function liveSessionOrderSummary(order = {}, session = {}) {
     status: order.status || "",
     createdAt: order.createdAt || order.orderDate || "",
     shippedAt: order.shippedAt || "",
-    items: (order.items || []).map((item) => {
-      const allocation = (Array.isArray(item.liveSessionAllocations) ? item.liveSessionAllocations : []).find((entry) => (
-        sessionKeys.has(String(entry.liveSessionId || "")) || sessionKeys.has(String(entry.liveSessionNumber || ""))
-      ));
-      const sourceItem = sourceItems.get(String(allocation?.liveSessionItemId || item.liveSessionItemId || "")) || null;
-      return {
-        sku: item.sku || item.catalogSku || "",
-        importedSku: item.originalSku || item.marketplaceSku || item.channelSku || item.catalogIdentityMatch?.importedSku || item.sku || "",
-        catalogSku: item.catalogIdentityMatch?.catalogSku || item.catalogSku || item.sku || "",
-        title: item.title || "",
-        quantity: Number(item.quantity || item.qty || 0),
-        upc: item.upc || item.upcCode || item.barcode || item.gtin || item.catalogIdentityMatch?.upc || sourceItem?.upc || sourceItem?.barcode || "",
-        manufacturerSku: item.mfrPartNumber || item.manufacturerPartNumber || item.mpn || item.manufacturerSku || item.catalogIdentityMatch?.manufacturerSku || sourceItem?.manufacturerSku || "",
-        supplierSku: item.supplierSku || item.vendorSku || item.sourceSku || sourceItem?.supplierSku || "",
-        liveSessionId: item.liveSessionId || "",
-        liveSessionNumber: item.liveSessionNumber || "",
-        matchMode: allocation?.matchMode || item.liveSessionMatchMode || item.catalogIdentityMatch?.mode || "",
-        allocatedQty: Number(allocation?.qty || 0),
-        sourceSku: sourceItem?.sku || "",
-        sourcePurchaseOrderNumber: allocation?.sourcePurchaseOrderNumber || session.sourcePurchaseOrderNumber || ""
-      };
-    })
+    reviewStatus: canceled ? "canceled" : reviewReasons.length ? "needs_review" : "allocated",
+    reviewReason: reviewReasons.join(" "),
+    items: summarizedItems
   };
 }
 
@@ -64319,6 +64378,55 @@ async function handleApi(req, res) {
     const header = ["Session", "Status", "TikTok room", "SKU", "Title", "Reserved", "Sold", "Shipped", "Released", "Remaining", "Unit cost", "Sale price"];
     const csvRows = (measured.items || []).map((item) => [measured.sessionNumber, measured.status, measured.tiktokStudio?.liveId || "", item.sku, item.title, item.reservedQty, item.soldQty, item.shippedQty, item.releasedQty, item.remainingQty, item.unitCost, item.salePrice]);
     return sendCsv(res, [header, ...csvRows].map((row) => row.map(quote).join(",")).join("\r\n"), `${measured.sessionNumber || "live-session"}-tiktok-report.csv`);
+  }
+
+  if (req.method === "GET" && parts[0] === "api" && parts[1] === "live-sessions" && parts[2] && parts[3] === "orders" && parts.length === 4 && postgres.isPostgresEnabled()) {
+    const scope = liveSessionScope(req);
+    if (!scope.legacy) return sendJson(res, 409, { error: "Live inventory operations remain available only for LINQ while company isolation is completed." });
+    const sessions = await postgres.readEntityDocumentCollectionFast("liveSessions");
+    const target = liveSessionRecordForKey(sessions, scope, parts[2]);
+    if (!target) return notFound(res);
+    const pageSize = Math.max(10, Math.min(100, Number(url.searchParams.get("pageSize") || 25)));
+    const requestedPage = Math.max(1, Number(url.searchParams.get("page") || 1));
+    const search = String(url.searchParams.get("search") || "").trim().toLowerCase();
+    const orderStatus = String(url.searchParams.get("orderStatus") || "all").trim().toLowerCase();
+    const reviewStatus = String(url.searchParams.get("reviewStatus") || "all").trim().toLowerCase();
+    const poSource = String(url.searchParams.get("poSource") || "all").trim().toLowerCase();
+    const related = await relatedLiveSessionOrders(target, { readLimit: 10000 });
+    const summaries = related.map((order) => liveSessionOrderSummary(order, target));
+    const statuses = [...new Set(summaries.map((order) => String(order.status || "unknown").trim().toLowerCase()).filter(Boolean))].sort();
+    const poSources = [...new Set(summaries.flatMap((order) => (order.items || []).map((item) => String(item.sourcePurchaseOrderNumber || "").trim()).filter(Boolean)))].sort((left, right) => left.localeCompare(right, undefined, { numeric: true }));
+    const filtered = summaries.filter((order) => {
+      const normalizedStatus = String(order.status || "unknown").trim().toLowerCase();
+      if (orderStatus !== "all" && normalizedStatus !== orderStatus) return false;
+      if (reviewStatus !== "all" && String(order.reviewStatus || "") !== reviewStatus) return false;
+      const orderPoSources = (order.items || []).map((item) => String(item.sourcePurchaseOrderNumber || "").trim().toLowerCase()).filter(Boolean);
+      if (poSource === "none" && orderPoSources.length) return false;
+      if (poSource !== "all" && poSource !== "none" && !orderPoSources.includes(poSource)) return false;
+      if (!search) return true;
+      const searchable = [
+        order.id,
+        order.orderNumber,
+        order.marketplaceOrderId,
+        order.status,
+        order.reviewStatus,
+        order.reviewReason,
+        ...(order.items || []).flatMap((item) => [item.sku, item.importedSku, item.catalogSku, item.title, item.upc, item.manufacturerSku, item.supplierSku, item.sourceSku, item.sourcePurchaseOrderNumber, item.reviewReason])
+      ].map((value) => String(value || "").toLowerCase());
+      return searchable.some((value) => value.includes(search));
+    });
+    const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
+    const page = Math.min(requestedPage, pageCount);
+    const offset = (page - 1) * pageSize;
+    return sendJson(res, 200, {
+      orders: filtered.slice(offset, offset + pageSize),
+      total: filtered.length,
+      unfilteredTotal: summaries.length,
+      page,
+      pageSize,
+      pageCount,
+      facets: { statuses, poSources }
+    });
   }
 
   if (req.method === "GET" && parts[0] === "api" && parts[1] === "live-sessions" && parts[2] && parts[3] === "studio" && parts.length === 4 && postgres.isPostgresEnabled()) {

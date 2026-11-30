@@ -112,7 +112,8 @@ assert.match(uiSource, /window\.location\.replace\(`\/live-sessions\/\$\{encodeU
 assert.match(uiSource, /function liveEventWorkspaceUrl\(event: TikTokLiveEvent\)/);
 assert.match(uiSource, /document\.getElementById\("tiktok-performance"\)\?\.scrollIntoView/);
 assert.match(uiSource, /TikTok LIVE performance/);
-assert.match(uiSource, /Review room analytics, product performance, and LIVE controls here/);
+assert.match(uiSource, /These figures come from the linked TikTok broadcast, not the purchase-order inventory pool/);
+assert.match(uiSource, /Review product-level analytics and control the product tray/);
 assert.match(uiSource, /Automatic post-event allocation/);
 assert.match(uiSource, /Link PO and reconcile/);
 assert.match(uiSource, /Link PO to live/);
@@ -144,7 +145,8 @@ assert.match(serverSource, /Matching received inventory will be allocated as att
 assert.match(serverSource, /sourcePurchaseOrders/);
 assert.match(serverSource, /live-session-po-allocation/);
 assert.match(uiSource, /Add another PO/);
-assert.match(uiSource, /Not in linked POs/);
+assert.match(uiSource, /No PO source/);
+assert.match(uiSource, /Needs review/);
 assert.match(serverSource, /readOrdersByLiveEventIds\(\[\.\.\.eventIds\]/);
 assert.match(dbSource, /const liveEventIds = Array\.isArray\(options\.liveEventIds\)/);
 assert.match(dbSource, /async function readOrdersByLiveEventIds\(eventIds = \[\], options = \{\}\)/);
