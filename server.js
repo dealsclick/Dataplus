@@ -63182,6 +63182,35 @@ async function handleApi(req, res) {
     return sendJson(res, remaining ? 202 : 200, { batch: batchSummary(batch), printJob, remaining, pendingDocuments: pendingDocumentRows.length, message: pendingDocumentRows.length ? `${batch.batchNumber}: Temu accepted ${pendingDocumentRows.length} package${pendingDocumentRows.length === 1 ? "" : "s"}; printable labels are still generating.` : remaining ? `${batch.batchNumber} processed a chunk; ${remaining} order${remaining === 1 ? "" : "s"} remain.` : `${batch.batchNumber} ${mode === "purchase" ? "label purchase" : "rate review"} finished.` });
   }
 
+  if (req.method === "GET" && parts[0] === "api" && parts[1] === "fulfillment" && parts[2] === "label-batches" && parts[3] && parts[4] === "products.csv" && postgres.isPostgresEnabled()) {
+    const state = await readFulfillmentLabelPurchaseState(parts[3]);
+    const batch = state.batches.find((row) => String(row.id) === String(parts[3]));
+    if (!batch) return notFound(res);
+    const purchased = (batch.rows || []).filter((row) => row.status === "purchased");
+    const sourceRows = purchased.length
+      ? purchased
+      : (batch.rows || []).filter((row) => row.selectedRate && !["blocked", "failed"].includes(String(row.status || "").toLowerCase()));
+    const orders = await postgres.readOrdersByIds([...new Set(sourceRows.map((row) => String(row.orderId || "").trim()).filter(Boolean))]);
+    const lines = liveEventProductExport.fulfillmentBatchProductLines({ batchRows: sourceRows, orders });
+    const lookupKeys = liveEventProductExport.fulfillmentBatchProductLookupKeys(lines);
+    const [products, warehouses] = await Promise.all([
+      productCountExportProducts(lookupKeys),
+      postgres.readStateField("warehouses").catch(() => [])
+    ]);
+    const rows = liveEventProductExport.buildFulfillmentBatchProductCountRows({ lines, products, warehouses: warehouses || [] });
+    const csvRows = rows.length ? rows : [liveEventProductExport.emptyFulfillmentBatchProductCountRow()];
+    const batchNumber = String(batch.batchNumber || batch.id || "shipping-batch").replace(/[^a-z0-9_-]+/gi, "-");
+    void recordUserActivity(req, authUser, {
+      eventType: "fulfillment",
+      action: "Exported shipping batch product counts",
+      entityType: "fulfillment_label_batch",
+      entityId: String(batch.id || ""),
+      path: "/fulfillment/batches",
+      metadata: { batchNumber: batch.batchNumber || "", orderCount: orders.length, productCount: rows.length, unitCount: rows.reduce((sum, row) => sum + Number(row["Product count"] || 0), 0) }
+    });
+    return sendCsv(res, rowsToCsv(csvRows), `${batchNumber}-product-counts.csv`);
+  }
+
   if (req.method === "GET" && parts[0] === "api" && parts[1] === "fulfillment" && parts[2] === "label-batches" && parts[3] && parts[4] === "pick-sheet" && postgres.isPostgresEnabled()) {
     const state = await readFulfillmentLabelPurchaseState(parts[3]);
     const batch = state.batches.find((row) => String(row.id) === String(parts[3]));
@@ -65143,25 +65172,7 @@ async function handleApi(req, res) {
     const assignedSession = dataPlusSessionForTikTokLiveEvent(event, sessions);
     const orders = await tiktokLiveEventOrders(event, assignedSession, { readLimit: 50000 });
     const lookupKeys = liveEventProductExport.liveEventProductLookupKeys(orders);
-    const matchedProducts = lookupKeys.length
-      ? await postgres.readProductsForOrderSkus(lookupKeys, { fast: true })
-      : [];
-    const productIds = [...new Set(matchedProducts.map((product) => String(product.id || "").trim()).filter(Boolean))];
-    const hydratedProducts = productIds.length
-      ? await postgres.readProductsByKeys(productIds, { directProductIds: true, includeInventoryLevels: true })
-      : [];
-    const matchedById = new Map(matchedProducts.map((product) => [String(product.id || ""), product]));
-    const products = hydratedProducts.map((product) => {
-      const matched = matchedById.get(String(product.id || "")) || {};
-      return {
-        ...matched,
-        ...product,
-        aliases: matched.aliases || product.aliases || [],
-        orderIdentifiers: matched.orderIdentifiers || [],
-        supplierSourceSkus: matched.supplierSourceSkus || [],
-        stockLocationRows: Array.isArray(matched.warehouseStock) ? matched.warehouseStock : []
-      };
-    });
+    const products = await productCountExportProducts(lookupKeys);
     const warehouses = await postgres.readStateField("warehouses") || [];
     const rows = liveEventProductExport.buildLiveEventProductCountRows({ orders, products, warehouses });
     const csvRows = rows.length ? rows : [liveEventProductExport.emptyLiveEventProductCountRow()];
