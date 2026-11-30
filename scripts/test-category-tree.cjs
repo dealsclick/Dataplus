@@ -12,6 +12,12 @@ assert.equal(treePage(tree, { q: 'hammers' }).rows.length, 2);
 assert.equal(treePage(tree, { q: 'tools hammers' }).rows[0].id, '2');
 assert.equal(treePage(tree, { q: '2' }).rows[0].selectable, true);
 assert.equal(treePage(tree, { q: 'nonexistent' }).total, 0);
+const tiktok = categoryTree([
+  { id: 'tools', fullName: 'Tools & Hardware', leafCategoryTreeNode: false },
+  { id: 'drills', fullName: 'Tools & Hardware > Power Tools > Drills', leafCategoryTreeNode: true },
+], 'tiktok', { version: 'v2' });
+assert.equal(treePage(tiktok).rows[0].selectable, false);
+assert.equal(treePage(tiktok, { q: 'drills' }).rows[0].selectable, true);
 const walmart = categoryTree([{ productType: 'Hammer', path: 'Tools > Hammers' }], 'walmart');
 assert.equal(treePage(walmart).rows[0].selectable, false);
 assert.equal(treePage(walmart, { q: 'hammers' }).rows[0].id, 'Hammer');

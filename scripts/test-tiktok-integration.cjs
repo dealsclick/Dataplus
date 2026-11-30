@@ -17,7 +17,7 @@ const {
 const { componentRows, mapTikTokOrder, mapTikTokReturn } = require('../lib/tiktok-mappers');
 const { repairTikTokAwaitingShipment, shouldRepairTikTokAwaitingShipment } = require('../lib/tiktok-order-state');
 const { mergeImportedShipments } = require('../lib/imported-shipment-merge');
-const { productCategoryContext, recommendedCategory } = require('../lib/tiktok-marketplace');
+const { productCategoryContext, recommendedCategory, tiktokListingMeasurements } = require('../lib/tiktok-marketplace');
 const { EVENT_TOPICS, reconcileOperation, verifyTikTokShopWebhook, webhookEntity, webhookIdentity, webhookTopic } = require('../lib/tiktok-webhooks');
 const {
   applyTikTokLiveAttribution,
@@ -52,6 +52,23 @@ async function main() {
     productType: 'Tool Organizers',
     key: 'tool organizers',
     source: 'main_category'
+  });
+  assert.deepEqual(productCategoryContext({ mainCategory: '>>' }, 'Tools & Hardware'), {
+    productType: 'Tools & Hardware',
+    key: 'tools hardware',
+    source: 'configured_family_fallback'
+  });
+  assert.deepEqual(tiktokListingMeasurements({ itemLength: 10.94, itemWidth: 4.45, itemHeight: 18.11, itemWeight: 8.88 }), {
+    dimensions: { length: 10.94, width: 4.45, height: 18.11 },
+    weight: 8.88,
+    dimensionsSource: 'item',
+    weightSource: 'item'
+  });
+  assert.deepEqual(tiktokListingMeasurements({}), {
+    dimensions: { length: 5, width: 5, height: 7 },
+    weight: 3,
+    dimensionsSource: 'default',
+    weightSource: 'default'
   });
   const marketplaceSource = fs.readFileSync(path.join(__dirname, '..', 'lib', 'tiktok-marketplace.js'), 'utf8');
   const clientSource = fs.readFileSync(path.join(__dirname, '..', 'lib', 'tiktok-client.js'), 'utf8');

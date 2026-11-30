@@ -104,6 +104,8 @@ assert.match(uiSource, /function channelMerchantSkuLabel/);
 assert.match(uiSource, /return "Not resolved"/);
 assert.match(uiSource, /Publish ready/);
 assert.match(uiSource, /Publish ready products \(\{readyLaunchItems\.length\}\)/);
+assert.match(uiSource, /Preparing \{session\.channel === "tiktok_live" \? "TikTok" : "channel"\} launch/);
+assert.match(uiSource, /Preparing launch\.\.\./);
 assert.match(uiSource, /Product tray setup/);
 assert.match(uiSource, /Readiness is complete\. Publish to TikTok Shop first/);
 assert.match(uiSource, /Whatnot publishing is not connected/);

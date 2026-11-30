@@ -25894,7 +25894,8 @@ function getTemuCredentials() {
 let tiktokMarketplace;
 function tiktokLocalProductType(product = {}) {
   return sourceTextValue(
-    product.productType
+    product._tiktokProductType
+    || product.productType
     || product.mainCategory
     || product.category
     || product.attributes?.productType
@@ -25902,6 +25903,36 @@ function tiktokLocalProductType(product = {}) {
     || product.sourceCategory
     || product.vendorCategory
   );
+}
+
+async function searchTikTokTaxonomy(query = "", limit = 12, accountId = "") {
+  const context = await getTikTokMarketplace().categoryTaxonomyContext(accountId);
+  const terms = String(query || "").toLowerCase().match(/[a-z0-9]+/g) || [];
+  const rows = (context.categories || [])
+    .filter((category) => category.leafCategoryTreeNode === true)
+    .filter((category) => !category.permissionStatuses?.length || category.permissionStatuses.includes("AVAILABLE"))
+    .map((category) => {
+      const fullName = String(category.fullName || category.name || "");
+      const normalized = fullName.toLowerCase();
+      const score = terms.reduce((total, term) => total + (normalized.includes(term) ? 1 : 0), 0);
+      return { ...category, score };
+    })
+    .filter((category) => !terms.length || category.score > 0)
+    .sort((left, right) => right.score - left.score || String(left.fullName).localeCompare(String(right.fullName)))
+    .slice(0, Math.max(1, Math.min(25, Number(limit || 12))))
+    .map(({ score, ...category }) => ({
+      ...category,
+      categoryPath: category.fullName,
+      taxonomyVersion: context.categoryTreeVersion
+    }));
+  return {
+    channel: "tiktok",
+    total: rows.length,
+    categories: rows,
+    source: context.source,
+    categoryTreeVersion: context.categoryTreeVersion,
+    syncedAt: context.syncedAt
+  };
 }
 
 async function tiktokCategorySettings() {
@@ -80478,13 +80509,17 @@ async function handleApi(req, res) {
     return sendJson(res, 200, { article: normalizeKnowledgeArticle(article), state: publicState(db, { lite: true }) });
   }
 
-  if (req.method === "GET" && /^\/api\/categories\/taxonomy\/(shopify|ebay|google)\/tree$/.test(url.pathname)) {
+  if (req.method === "GET" && /^\/api\/categories\/taxonomy\/(shopify|ebay|google|tiktok)\/tree$/.test(url.pathname)) {
     const channel = url.pathname.split('/')[4];
-    const index = channel === 'ebay' ? await readEbayTaxonomyIndex({}, String(url.searchParams.get('marketplaceId') || 'EBAY_US').toUpperCase()) : readShopifyTaxonomyIndex();
+    const index = channel === 'ebay'
+      ? await readEbayTaxonomyIndex({}, String(url.searchParams.get('marketplaceId') || 'EBAY_US').toUpperCase())
+      : channel === 'tiktok'
+        ? await getTikTokMarketplace().categoryTaxonomyContext(url.searchParams.get('accountId') || '')
+        : readShopifyTaxonomyIndex();
     if (!index?.categories?.length) return sendJson(res, 409, { error: 'No cached taxonomy is available. Refresh the taxonomy in channel settings.' });
     const { categoryTree, treePage } = require('./lib/category-tree');
     const rows = channel === 'google' ? [...new Map(index.categories.filter(row => row.googleCategory?.id).map(row => [row.googleCategory.id, row.googleCategory])).values()] : index.categories;
-    const tree = categoryTree(rows, channel, { version: index.categoryTreeVersion || index.version || '', taxonomyVersion: index.categoryTreeId || index.version || '', updatedAt: index.syncedAt || index.generatedAt || '', source: channel === 'google' ? 'Cached Google references from Shopify taxonomy (not the full Google tree)' : 'Cached taxonomy' });
+    const tree = categoryTree(rows, channel, { version: index.categoryTreeVersion || index.version || '', taxonomyVersion: index.categoryTreeId || index.version || '', updatedAt: index.syncedAt || index.generatedAt || '', source: channel === 'google' ? 'Cached Google references from Shopify taxonomy (not the full Google tree)' : index.source || 'Cached taxonomy' });
     return sendJson(res, 200, treePage(tree, Object.fromEntries(url.searchParams)));
   }
 
@@ -80513,6 +80548,14 @@ async function handleApi(req, res) {
         warning: error instanceof Error ? error.message : "eBay taxonomy is temporarily unavailable.",
         message: "The local eBay taxonomy index could not be searched. Refresh the cached taxonomy and try again."
       });
+    }
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/channel-taxonomies/tiktok/categories") {
+    try {
+      return sendJson(res, 200, await searchTikTokTaxonomy(url.searchParams.get("q") || "", url.searchParams.get("limit") || 12, url.searchParams.get("accountId") || ""));
+    } catch (error) {
+      return sendJson(res, error.statusCode || 502, { error: error.message || "TikTok taxonomy is temporarily unavailable." });
     }
   }
 
@@ -80815,7 +80858,7 @@ async function handleApi(req, res) {
     return sendJson(res, 200, publicCategories(db, url.searchParams.get("q") || "", scope));
   }
 
-  if (req.method === "POST" && parts[0] === "api" && parts[1] === "categories" && parts[2] && parts[3] === "mappings" && ["shopify", "ebay"].includes(parts[4]) && parts[5] === "lock") {
+  if (req.method === "POST" && parts[0] === "api" && parts[1] === "categories" && parts[2] && parts[3] === "mappings" && ["shopify", "ebay", "tiktok"].includes(parts[4]) && parts[5] === "lock") {
     const body = await parseBody(req);
     const scope = body.scope || url.searchParams.get("scope") || "main";
     const { db, source } = await readCategoryReviewContext(decodeURIComponent(parts[2]), scope);
@@ -80853,7 +80896,7 @@ async function handleApi(req, res) {
     clearCategoryResponseCache({ rebuild: false });
     return sendJson(res, 200, {
       mapping: category.mappings[channel],
-      message: locked ? `${channel === "shopify" ? "Shopify" : "eBay"} category mapping locked.` : `${channel === "shopify" ? "Shopify" : "eBay"} category mapping unlocked for editing.`
+      message: locked ? `${channel === "shopify" ? "Shopify" : channel === "tiktok" ? "TikTok" : "eBay"} category mapping locked.` : `${channel === "shopify" ? "Shopify" : channel === "tiktok" ? "TikTok" : "eBay"} category mapping unlocked for editing.`
     });
   }
 
@@ -84474,6 +84517,14 @@ async function handleApi(req, res) {
         warning: error instanceof Error ? error.message : "eBay taxonomy is temporarily unavailable.",
         message: "The local eBay taxonomy index could not be searched. Refresh the cached taxonomy and try again."
       });
+    }
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/channel-taxonomies/tiktok/categories") {
+    try {
+      return sendJson(res, 200, await searchTikTokTaxonomy(url.searchParams.get("q") || "", url.searchParams.get("limit") || 12, url.searchParams.get("accountId") || ""));
+    } catch (error) {
+      return sendJson(res, error.statusCode || 502, { error: error.message || "TikTok taxonomy is temporarily unavailable." });
     }
   }
 
