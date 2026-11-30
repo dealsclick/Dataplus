@@ -15,8 +15,8 @@ const ui = read('android/warehouse/app/src/main/java/com/dataplus/warehouse/Ui.j
 const server = read('server.js')
 
 assert.match(build, /applicationId 'com\.dataplus\.warehouse'/)
-assert.match(build, /versionCode 15/)
-assert.match(build, /versionName '2\.4\.4'/)
+assert.match(build, /versionCode 16/)
+assert.match(build, /versionName '2\.4\.5'/)
 assert.doesNotMatch(build, /android-browser-helper|trusted-web-activity/i)
 
 assert.match(manifest, /android:name="\.LauncherActivity"/)
@@ -84,7 +84,7 @@ assert.match(launcher, /Matched " \+ currentOutboundSession\.optInt\("matchedCou
 assert.match(launcher, /Unmatched " \+ currentOutboundSession\.optInt\("unmatchedCount"\)/)
 assert.match(launcher, /Tap to view package details/)
 assert.match(launcher, /item verification: " \+ scanned \+ " of " \+ expected \+ " scanned"/)
-assert.match(launcher, /findOutboundPackage\(tracking\)[\s\S]*Already scanned:[\s\S]*Package already recorded/)
+assert.match(launcher, /findOutboundPackage\(tracking\)[\s\S]*Scanned before:[\s\S]*feedbackDuplicate\(\)[\s\S]*Package scanned before/)
 assert.match(launcher, /isLikelyOutboundTracking\(barcode\)[\s\S]*rejectNonTrackingBarcode\(barcode\)/)
 assert.match(launcher, /isLikelyOutboundTracking\(tracking\)[\s\S]*rejectNonTrackingBarcode\(tracking\)/)
 assert.match(launcher, /Ignored non-tracking barcode[\s\S]*Aim at the long barcode under the tracking number/)
@@ -101,7 +101,8 @@ assert.match(launcher, /Mixed delivery\?[\s\S]*purchaseOrderLineSessionQuantity/
 assert.match(launcher, /Not on [\s\S]*otherPurchaseOrders[\s\S]*openReceivingPurchaseOrderForScan/)
 assert.match(server, /purchaseOrderAuditExpectedLine\(audit, product, barcode\)[\s\S]*otherPurchaseOrders[\s\S]*findOpenPurchaseOrdersExpectingSkus/)
 assert.match(launcher, /\/lines\/[\s\S]*\/upc/)
-assert.match(launcher, /Take optional photo[\s\S]*takeOutboundPhoto\(scan\)/)
+assert.match(launcher, /Missing image[\s\S]*Skip photo[\s\S]*Take photo[\s\S]*takeOutboundPhoto\(scan\)/)
+assert.match(launcher, /This order has been scanned[\s\S]*Ui\.SUCCESS_SOFT/)
 assert.match(launcher, /new Intent\(this, PhotoCaptureActivity\.class\)[\s\S]*startActivityForResult/)
 assert.match(launcher, /clientEvidenceId[\s\S]*contentType[\s\S]*image\/jpeg[\s\S]*byteSize/)
 assert.match(launcher, /photoApi\.putBytes\(uploadUrl, bytes, "image\/jpeg"/)
@@ -120,6 +121,7 @@ assert.match(photoCapture, /CAMERA_PREFERENCE[\s\S]*putString\(CAMERA_PREFERENCE
 assert.match(photoCapture, /Rear[\s\S]*monochrome \/ scanner[\s\S]*recommended/)
 
 assert.match(api, /https:\/\/dataplusapp\.duckdns\.org/)
+assert.match(api, /DataPlus-Warehouse-Android\/2\.4\.5/)
 assert.match(api, /CookieManager\.getInstance\(\)/)
 assert.match(api, /setRequestProperty\("Cookie", cookies\)/)
 assert.match(api, /setCookie\(BASE_URL, cookie\)/)
@@ -135,7 +137,7 @@ assert.match(launcher, /switchWarehouseOperator[\s\S]*credentialType[\s\S]*wareh
 
 assert.match(webFallback, /TRUSTED_ORIGIN/)
 assert.match(webFallback, /MIXED_CONTENT_NEVER_ALLOW/)
-assert.match(webFallback, /setUserAgentString[\s\S]*DataPlusWarehouse\/2\.4\.4/)
+assert.match(webFallback, /setUserAgentString[\s\S]*DataPlusWarehouse\/2\.4\.5/)
 assert.match(webFallback, /setAllowFileAccess\(false\)/)
 assert.match(webFallback, /setAllowContentAccess\(false\)/)
 assert.match(webFallback, /PermissionRequest\.RESOURCE_VIDEO_CAPTURE/)
