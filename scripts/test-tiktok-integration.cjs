@@ -220,7 +220,7 @@ async function main() {
   assert.equal(liveSessionsSource.includes('Change source PO'), true, 'A live session must allow its inventory source PO to be reviewed and changed.');
   assert.equal(liveSessionsSource.includes('Link PO and reallocate'), true, 'PO reassignment must explicitly reallocate the session inventory.');
   assert.equal(liveSessionsSource.includes('Resolved items'), true, 'TikTok session orders must show their resolved catalog identities.');
-  assert.equal(liveSessionsSource.includes('Not matched to source PO'), true, 'TikTok session orders must make missing PO allocation visible.');
+  assert.equal(liveSessionsSource.includes('No PO source'), true, 'TikTok session orders must make missing PO allocation visible.');
   assert.equal(liveSessionsSource.includes('As Seen on Screen'), true, 'TikTok Live Sessions must expose the one-time listing template.');
   assert.equal(liveSessionsSource.includes('Map inventory'), true, 'Generic one-time listings must be explicitly mapped to session inventory.');
   const serverSource = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
@@ -310,9 +310,12 @@ async function main() {
   assert.equal(tiktokMarketplaceSource.includes("await importOrderDetails(targetedOrderIds.map(id => ({ id })), 'Targeted reconciliation')"), true, 'Targeted TikTok reconciliation must use the normal order persistence and package-evidence path.');
   assert.equal(tiktokMarketplaceSource.includes('/fulfillment/202309/packages/'), true, 'TikTok combined orders must hydrate package membership from Get Package Detail.');
   assert.match(tiktokMarketplaceSource, /retryable: false,\s+timeoutMs: 10_000/, 'Optional combined-package evidence must not stall order intake behind upstream retries');
-  assert.match(tiktokMarketplaceSource, /mapOrderWithLiveEvidence\(raw\)[\s\S]*deps\.saveOrder\(mapped[\s\S]*loadTikTokPackageGroups\(savedDetails/, 'Orders must be saved before optional package enrichment');
+  assert.match(tiktokMarketplaceSource, /mapOrderWithLiveEvidence\(raw, \{ packageGroups: awaitingShipmentPackages\.groups \}\)[\s\S]*deps\.saveOrder\(mapped[\s\S]*loadTikTokPackageGroups\(savedDetails/, 'Orders must be assigned to TikTok package IDs before save, then enriched with purchased-package evidence');
   assert.match(tiktokMarketplaceSource, /tiktokOrderReconciliationMinutes, 10, 60, 10/, 'Operational TikTok order reconciliation must default to ten minutes');
-  assert.equal(tiktokMarketplaceSource.includes("'/fulfillment/202309/combinable_packages/search'"), true, 'TikTok label creation must discover the platform-approved combined order group.');
+  assert.equal(tiktokMarketplaceSource.includes('async function loadTikTokAwaitingShipmentGroups'), true, 'TikTok order intake must load the platform package queue before mapping orders.');
+  assert.equal(tiktokMarketplaceSource.includes("saveSnapshot('tiktok.fulfillment.awaiting-shipment'"), true, 'TikTok order intake must retain authoritative order and package counts for health comparison.');
+  assert.equal(tiktokMarketplaceSource.includes("body: { order_status: 'AWAITING_SHIPMENT' }"), true, 'TikTok order intake must count the exact awaiting-shipment order queue.');
+  assert.equal(tiktokMarketplaceSource.includes("'/fulfillment/202309/combinable_packages/search'"), true, 'TikTok label creation and intake must discover the platform-approved package groups.');
   assert.equal(tiktokMarketplaceSource.includes("shipType === '3'"), true, 'TikTok label preview must validate combined multi-order packages.');
   assert.equal(tiktokMarketplaceSource.includes('order_list_ids'), true, 'TikTok combined label creation must submit every member order ID.');
   assert.equal(tiktokMarketplaceSource.includes('split_and_combine_tag'), true, 'TikTok package evidence must retain the platform split/combine status.');
@@ -357,7 +360,12 @@ async function main() {
   assert.equal(orderWorkspacesSource.includes('label: isTikTok ? "Print TikTok label" : "Print shipping label"'), true, 'The order Actions menu must identify TikTok-owned labels.');
   assert.equal(orderWorkspacesSource.includes('seller-us.tiktok.com/order/detail?order_no='), true, 'TikTok marketplace order numbers must link to Seller Center.');
   assert.equal(orderWorkspacesSource.includes('TikTok masked these recipient details in the API.'), true, 'TikTok masked recipient addresses must be explained to operators.');
-  assert.equal(orderWorkspacesSource.includes('TikTok combined package'), true, 'Imported TikTok package groups must identify the orders that shipped together.');
+  assert.equal(orderWorkspacesSource.includes('TikTok package awaiting shipment'), true, 'TikTok package assignments must not claim that an awaiting package already shipped.');
+  assert.equal(orderWorkspacesSource.includes('TikTok provides one label for this package ID'), true, 'Imported TikTok package groups must explain package-owned labels.');
+  assert.equal(tiktokChannelSource.includes('TikTok fulfillment queue'), true, 'TikTok channel health must compare source orders and package IDs with DataPlus.');
+  assert.equal(tiktokChannelSource.includes('DataPlus does not create replacement package combinations for TikTok Shipping.'), true, 'TikTok Shipping package ownership must be explicit in the UI.');
+  assert.equal(serverSource.includes('fulfillment.awaiting-shipment'), true, 'TikTok health must read the latest package-count snapshot.');
+  assert.equal(serverSource.includes('remotePackageCount === localPackageCount'), true, 'TikTok health must flag package-count drift.');
   const ordersRouteSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'src', 'components', 'orders-route.tsx'), 'utf8');
   assert.equal(ordersRouteSource.includes('TikTok {tiktokOrderNumber}'), true, 'The main order list must display the TikTok order number.');
   assert.equal(ordersRouteSource.includes('channelOrderUrlFor(row, tiktokOrderNumber)'), true, 'The main order list must link TikTok order numbers to Seller Center.');
@@ -430,6 +438,25 @@ async function main() {
   assert.equal(awaitingShipment.shipments[0].status, 'label_pending');
   assert.equal(awaitingShipment.shipments[0].trackingStatus, 'pre_transit');
   assert.equal(awaitingShipment.shipments[0].lines[0].qtyFulfilled, 0);
+
+  const awaitingPackageAssignment = mapTikTokOrder({
+    ...rawOrder,
+    line_items: [{ ...rawOrder.line_items[0], quantity: 1, package_id: '', display_status: 'AWAITING_SHIPMENT', tracking_number: '' }]
+  }, {
+    packageGroups: new Map([['package-awaiting', {
+      packageId: 'package-awaiting',
+      orderIds: ['576000001', '576000002'],
+      packageStatus: 'AWAITING_SHIPMENT',
+      splitOrCombineTag: 'COMBINE',
+      draft: true
+    }]])
+  });
+  assert.equal(awaitingPackageAssignment.shipmentGroupId, 'tiktok-package:package-awaiting');
+  assert.deepEqual(awaitingPackageAssignment.shipmentGroupOrderIds, ['tiktok-576000001', 'tiktok-576000002']);
+  assert.equal(awaitingPackageAssignment.shipmentGroupPackage.draft, true);
+  assert.equal(awaitingPackageAssignment.shipmentGroupPackage.labelSource, 'TikTok Shop');
+  assert.equal(awaitingPackageAssignment.shipmentGroupPackage.packageStatus, 'AWAITING_SHIPMENT');
+  assert.equal(awaitingPackageAssignment.shipments.length, 0, 'A package assignment must not fabricate a purchased label or shipment.');
 
   const falseExistingShipment = {
     ...awaitingShipment,

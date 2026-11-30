@@ -596,6 +596,19 @@ export function TikTokChannel({
                 <div className="px-4 py-3"><p className="text-xs text-muted-foreground">Last repair</p><p className="mt-1 text-sm font-medium capitalize">{orderHealth.latestRepair?.status || "Not run"}</p><p className="mt-1 text-xs text-muted-foreground">{orderHealth.latestRepair?.updated_at ? dateLabel(String(orderHealth.latestRepair.updated_at)) : "Use the selected date range below."}</p></div>
               </div>
               <div className="border-t px-4 py-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex min-w-0 items-start gap-2"><Boxes className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><div><p className="text-sm font-medium">TikTok fulfillment queue</p><p className="mt-1 text-xs text-muted-foreground">TikTok assigns the package ID. One package ID uses one TikTok label and can contain multiple DataPlus orders.</p></div></div>
+                  <Badge variant={orderHealth.fulfillment?.aligned ? "default" : "secondary"}>{orderHealth.fulfillment?.aligned ? "Counts match" : "Sync needed"}</Badge>
+                </div>
+                <div className="mt-3 grid gap-px overflow-hidden rounded-md border bg-border sm:grid-cols-2 lg:grid-cols-4">
+                  <div className="bg-background p-3"><p className="text-xs text-muted-foreground">TikTok orders awaiting shipment</p><p className="mt-1 text-lg font-semibold">{numberLabel(Number(orderHealth.fulfillment?.remoteOrderCount || 0))}</p></div>
+                  <div className="bg-background p-3"><p className="text-xs text-muted-foreground">TikTok package IDs</p><p className="mt-1 text-lg font-semibold">{numberLabel(Number(orderHealth.fulfillment?.remotePackageCount || 0))}</p></div>
+                  <div className="bg-background p-3"><p className="text-xs text-muted-foreground">DataPlus awaiting orders</p><p className="mt-1 text-lg font-semibold">{numberLabel(Number(orderHealth.fulfillment?.localOrderCount || 0))}</p></div>
+                  <div className="bg-background p-3"><p className="text-xs text-muted-foreground">DataPlus package IDs</p><p className="mt-1 text-lg font-semibold">{numberLabel(Number(orderHealth.fulfillment?.localPackageCount || 0))}</p></div>
+                </div>
+                <p className="mt-2 text-xs text-muted-foreground">{orderHealth.fulfillment?.syncedAt ? `Package membership checked ${dateLabel(String(orderHealth.fulfillment.syncedAt))}.` : "Run Import orders to load TikTok's current package membership."} DataPlus does not create replacement package combinations for TikTok Shipping.</p>
+              </div>
+              <div className="border-t px-4 py-3">
                 <div className="flex flex-wrap gap-2">{(orderHealth.workers || []).map((worker: Json) => <Badge key={worker.lane} variant={worker.online ? "outline" : "destructive"}>{worker.name || worker.lane}: {worker.online ? "online" : "offline"}</Badge>)}{!(orderHealth.workers || []).length && <span className="text-xs text-muted-foreground">Worker status has not loaded.</span>}</div>
                 {(orderHealth.identity?.samples || []).length > 0 && <div className="mt-3 overflow-x-auto"><Table><TableHeader><TableRow><TableHead>Order</TableHead><TableHead>Current SKU</TableHead><TableHead>Saved catalog SKU</TableHead><TableHead>Title</TableHead></TableRow></TableHeader><TableBody>{orderHealth.identity.samples.slice(0, 5).map((row: Json) => <TableRow key={row.lineId}><TableCell><a className="font-medium underline" href={`/orders/${encodeURIComponent(String(row.orderNumber || row.orderId))}`}>{row.orderNumber || row.orderId}</a></TableCell><TableCell className="font-mono text-xs">{row.sku || "-"}</TableCell><TableCell className="font-mono text-xs">{row.catalogSku || "-"}</TableCell><TableCell className="max-w-80 truncate">{row.title || "-"}</TableCell></TableRow>)}</TableBody></Table></div>}
               </div>

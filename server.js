@@ -26184,7 +26184,7 @@ async function runTikTokOrderIdentityRepair(options = {}) {
 }
 
 async function readTikTokOrderHealth({ accountId = "", accountName = "" } = {}) {
-  const [queues, workerStatus, webhookResult, identityResult, repairJobResult] = await Promise.all([
+  const [queues, workerStatus, webhookResult, identityResult, repairJobResult, fulfillmentResult] = await Promise.all([
     postgres.readCriticalOperationQueueHealth().catch(() => []),
     readWorkerStatus(readSystemSettingsStore(dbCache.data?.systemSettings || {})).catch(() => ({ workers: [] })),
     postgres.getPool().query(`
@@ -26223,6 +26223,28 @@ async function readTikTokOrderHealth({ accountId = "", accountName = "" } = {}) 
         and ($1='' or coalesce(raw->'workerPayload'->>'accountId','')=$1)
       order by coalesce(ended_at,updated_at,started_at,created_at) desc
       limit 1
+    `, [accountId]),
+    postgres.getPool().query(`
+      with tiktok_orders as (
+        select order_id,
+          nullif(raw->>'shipmentGroupId','') as package_group_id
+        from order_records
+        where lower(coalesce(nullif(source,''),nullif(channel_source,''),raw->>'salesChannel',''))='tiktok shop'
+          and ($1='' or coalesce(raw->>'channelAccountId','')=$1)
+          and upper(coalesce(raw->'external'->'rawOrder'->>'status',''))='AWAITING_SHIPMENT'
+      ), latest_snapshot as (
+        select data
+        from tiktok_documents
+        where doc_key like 'tiktok.account.%.fulfillment.awaiting-shipment'
+          and ($1='' or coalesce(data->>'accountId','')=$1)
+        order by updated_at desc
+        limit 1
+      )
+      select count(*)::int as local_order_count,
+        count(distinct coalesce(package_group_id, order_id))::int as local_package_count,
+        count(*) filter (where package_group_id is not null)::int as grouped_order_count,
+        coalesce((select data from latest_snapshot),'{}'::jsonb) as snapshot
+      from tiktok_orders
     `, [accountId])
   ]);
   const orderQueue = queues.find((row) => row.task === "tiktok-orders") || {};
@@ -26232,13 +26254,20 @@ async function readTikTokOrderHealth({ accountId = "", accountName = "" } = {}) 
   const oldestPendingAt = webhook.oldest_pending_at?.toISOString?.() || webhook.oldest_pending_at || "";
   const oldestPendingTime = Date.parse(oldestPendingAt);
   const identityRows = identityResult.rows || [];
+  const fulfillment = fulfillmentResult.rows[0] || {};
+  const fulfillmentSnapshot = fulfillment.snapshot && typeof fulfillment.snapshot === "object" ? fulfillment.snapshot : {};
+  const remoteOrderCount = Number(fulfillmentSnapshot.orderCount || 0);
+  const remotePackageCount = Number(fulfillmentSnapshot.packageCount || 0);
+  const localOrderCount = Number(fulfillment.local_order_count || 0);
+  const localPackageCount = Number(fulfillment.local_package_count || 0);
   return {
     checkedAt: new Date().toISOString(),
     account: { id: accountId, name: accountName },
     status: workers.some((worker) => worker.configured !== false && worker.online !== true)
       || Number(orderQueue.queuedCount || 0) > 0
       || Number(webhook.pending_count || 0) > 0
-      || Number(identityRows[0]?.issue_count || 0) > 0 ? "attention" : "healthy",
+      || Number(identityRows[0]?.issue_count || 0) > 0
+      || (Boolean(remoteOrderCount || remotePackageCount) && (remoteOrderCount !== localOrderCount || remotePackageCount !== localPackageCount)) ? "attention" : "healthy",
     orders: {
       lastSuccessfulImportAt: orderQueue.latestSuccessAt || "",
       queued: Number(orderQueue.queuedCount || 0),
@@ -26265,6 +26294,21 @@ async function readTikTokOrderHealth({ accountId = "", accountName = "" } = {}) 
         catalogSku: row.catalog_sku,
         title: row.title
       }))
+    },
+    fulfillment: {
+      remoteOrderCount,
+      remotePackageCount,
+      remoteCombinedPackageCount: Number(fulfillmentSnapshot.combinedPackageCount || 0),
+      remoteGroupedOrderCount: Number(fulfillmentSnapshot.groupedOrderCount || 0),
+      remoteUngroupedOrderCount: Number(fulfillmentSnapshot.ungroupedOrderCount || 0),
+      localOrderCount,
+      localPackageCount,
+      localGroupedOrderCount: Number(fulfillment.grouped_order_count || 0),
+      orderDifference: remoteOrderCount - localOrderCount,
+      packageDifference: remotePackageCount - localPackageCount,
+      aligned: Boolean(remoteOrderCount || remotePackageCount) && remoteOrderCount === localOrderCount && remotePackageCount === localPackageCount,
+      source: fulfillmentSnapshot.source || "",
+      syncedAt: fulfillmentSnapshot.syncedAt || fulfillmentSnapshot.checkedAt || ""
     },
     latestRepair: repairJobResult.rows[0] || null
   };
