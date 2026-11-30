@@ -362,12 +362,12 @@ function SessionDetail({ session, loading, error, references, initialOrders, ini
 
   useEffect(() => {
     if (!session?.id || !studio?.room || session.channel !== "tiktok_live" || window.location.hash !== "#tiktok-performance" || performanceLandingRef.current === session.id) return
-    const frame = window.requestAnimationFrame(() => {
+    const timer = window.setTimeout(() => {
       performanceLandingRef.current = session.id
       document.getElementById("tiktok-performance")?.scrollIntoView({ block: "start" })
-    })
-    return () => window.cancelAnimationFrame(frame)
-  }, [session?.channel, session?.id, studio?.room])
+    }, 250)
+    return () => window.clearTimeout(timer)
+  }, [session?.channel, session?.id, studio?.room?.liveId])
 
   const loadStudio = useCallback(async (refresh = false, quiet = false) => {
     if (!session?.id || session.channel !== "tiktok_live" || studioLoading) return
