@@ -132,6 +132,8 @@ assert.match(serverSource, /smartPurchaseOrderAllocation\(liveSourceInput\.items
 assert.match(serverSource, /sourceRemainingUnits: Math\.max\(0, sourceAvailableUnits - sourceAllocatedUnits\)/);
 assert.match(serverSource, /sessionProfitAndLoss\(\s*nextTarget/);
 assert.match(serverSource, /sourceAvailableCost: liveSourceCost\.cost/);
+assert.match(serverSource, /const currentTarget = liveSessionRecordForKey\(sessions, scope, target\.id\)/);
+assert.doesNotMatch(serverSource, /mutateLiveSessionsAtomically\(\(sessions\) => \{\s*let nextTarget = target;/);
 assert.match(uiSource, /Session P&amp;L/);
 assert.match(uiSource, /COGS uses the exact unit cost inherited from/);
 assert.match(serverSource, /Matching received inventory will be allocated as attributed TikTok orders import/);

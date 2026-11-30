@@ -231,6 +231,38 @@ test("live order matching uses UPC, then manufacturer part number, then supplier
   assert.equal(matchSessionItemToOrderLine(item, { supplierSku: "BUS210787TRV" }).mode, "supplier-sku");
 });
 
+test("LS-105 order 97089 matches PO 141088 after catalog UPC enrichment", () => {
+  const plan = smartPurchaseOrderAllocation([{
+    id: "po-141088-buy06240738",
+    sourceKey: "purchase_order:po-141088:buy06240738",
+    sku: "BUY06240738",
+    manufacturerSku: "48-32-4082",
+    receivedQty: 100,
+    sourceAvailableQty: 100,
+  }], [{
+    id: "tiktok-577722308181790789",
+    orderNumber: "97089",
+    status: "processing",
+    salesOrigin: "tiktok_live",
+    isTikTokLive: true,
+    tiktokLive: { isLive: true, contentIds: ["7713683768711695134"] },
+    items: [{
+      sku: "BUY06240738",
+      originalSku: "11",
+      upc: "045242569465",
+      mfrPartNumber: "48-32-4082",
+      quantity: 1,
+      tiktokLiveContentId: "7713683768711695134",
+    }],
+  }], []);
+
+  assert.equal(plan.summary.orderCount, 1);
+  assert.equal(plan.summary.matchedUnits, 1);
+  assert.equal(plan.summary.exceptionUnits, 0);
+  assert.equal(plan.items[0].sku, "BUY06240738");
+  assert.deepEqual(plan.items[0].smartMatchModes, ["manufacturer-part-number"]);
+});
+
 test("ended LIVE orders plan received PO inventory without manual line selection", () => {
   const plan = smartPurchaseOrderAllocation([{
     id: "po-line-upc",

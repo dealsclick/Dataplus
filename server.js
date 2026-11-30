@@ -64432,14 +64432,18 @@ async function handleApi(req, res) {
         }
       }
       const mutation = await postgres.mutateLiveSessionsAtomically((sessions) => {
-        let nextTarget = target;
+        // Studio reads TikTok before taking the session lock. Re-read the locked
+        // row so a slow metrics request cannot overwrite newer order allocations.
+        const currentTarget = liveSessionRecordForKey(sessions, scope, target.id);
+        if (!currentTarget) throw Object.assign(new Error("Live session not found."), { statusCode: 404 });
+        let nextTarget = currentTarget;
         let workingSessions = sessions;
         if (liveSourceInput) {
           const scopedForAllocation = liveSessionRowsForScope(workingSessions, scope);
-          const availableSourceItems = liveSessionLedger.sourceAvailabilityItems(liveSourceInput.items, scopedForAllocation, { excludeSessionId: target.id });
+          const availableSourceItems = liveSessionLedger.sourceAvailabilityItems(liveSourceInput.items, scopedForAllocation, { excludeSessionId: currentTarget.id });
           const sourceAvailableUnits = availableSourceItems.reduce((sum, item) => sum + Math.max(0, Number(item.allocatableQty || 0)), 0);
-          const plan = liveSessionLedger.smartPurchaseOrderAllocation(liveSourceInput.items, liveSourceInput.orders, scopedForAllocation, { excludeSessionId: target.id });
-          const allocatedItems = liveSessionLedger.allocateRequestedItems(plan.items, workingSessions, { excludeSessionId: target.id });
+          const plan = liveSessionLedger.smartPurchaseOrderAllocation(liveSourceInput.items, liveSourceInput.orders, scopedForAllocation, { excludeSessionId: currentTarget.id });
+          const allocatedItems = liveSessionLedger.allocateRequestedItems(plan.items, workingSessions, { excludeSessionId: currentTarget.id });
           const sourceAllocatedUnits = allocatedItems.reduce((sum, item) => sum + Math.max(0, Number(item.reservedQty || 0)), 0);
           nextTarget = liveSessionLedger.sessionTotals({
             ...nextTarget,
@@ -64459,14 +64463,14 @@ async function handleApi(req, res) {
               ambiguous: plan.ambiguous
             }
           });
-          workingSessions = workingSessions.map((row) => String(row.id) === String(target.id) ? nextTarget : row);
+          workingSessions = workingSessions.map((row) => String(row.id) === String(currentTarget.id) ? nextTarget : row);
         }
         if (shouldFinalize) {
           const scoped = liveSessionRowsForScope(workingSessions, scope);
           const reconciled = liveSessionLedger.reconcileLiveSessions(scoped, liveOrders);
           const reconciledById = new Map(reconciled.map((row) => [String(row.id), row]));
           workingSessions = workingSessions.map((row) => reconciledById.get(String(row.id)) || row);
-          nextTarget = reconciledById.get(String(target.id)) || nextTarget;
+          nextTarget = reconciledById.get(String(currentTarget.id)) || nextTarget;
           if (liveSourceInput) {
             const financials = liveSessionLedger.sessionProfitAndLoss(
               nextTarget,
@@ -64479,7 +64483,7 @@ async function handleApi(req, res) {
                 financials
               }
             };
-            workingSessions = workingSessions.map((row) => String(row.id) === String(target.id) ? nextTarget : row);
+            workingSessions = workingSessions.map((row) => String(row.id) === String(currentTarget.id) ? nextTarget : row);
           }
         }
         const repairedItems = shouldRepairStaleClosure ? (nextTarget.items || []).map((item) => {
@@ -64507,7 +64511,7 @@ async function handleApi(req, res) {
           updatedAt: now
         });
         const persisted = liveSessionWithoutEmbeddedAudit(session);
-        return { sessions: workingSessions.map((row) => String(row.id) === String(target.id) ? persisted : row), result: { session: persisted } };
+        return { sessions: workingSessions.map((row) => String(row.id) === String(currentTarget.id) ? persisted : row), result: { session: persisted } };
       });
       session = mutation?.result?.session || session;
       finalReconciled = shouldFinalize;
