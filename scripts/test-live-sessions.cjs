@@ -119,6 +119,8 @@ assert.match(serverSource, /Automatic PO allocation is available after the TikTo
 assert.match(serverSource, /allocationMode === "live_event_source"/);
 assert.match(serverSource, /sourceReconciliation:\s*postEventPlan[\s\S]*mode: "live_event_source"/);
 assert.match(serverSource, /String\(target\.sourceReconciliation\?\.mode \|\| ""\) === "live_event_source"/);
+assert.match(serverSource, /operation: "manual-session-reconcile"/);
+assert.match(serverSource, /exact-room TikTok order\(s\) checked; \$\{allocatedUnits\} unit\(s\) were allocated/);
 assert.match(serverSource, /smartPurchaseOrderAllocation\(liveSourceInput\.items, liveSourceInput\.orders/);
 assert.match(serverSource, /sourceRemainingUnits: Math\.max\(0, sourceAvailableUnits - sourceAllocatedUnits\)/);
 assert.match(serverSource, /sessionProfitAndLoss\(\s*nextTarget/);

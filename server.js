@@ -65851,6 +65851,44 @@ async function handleApi(req, res) {
     if (action === "complete" && String(existing.sourceReconciliation?.mode || "") === "live_event_source") {
       return sendJson(res, 409, { error: "This session is linked to an active TikTok LIVE source PO. End the broadcast, then use DataPlus Studio final sync so actual event orders are allocated before closing." });
     }
+    const sourceReconciliationMode = String(existing.sourceReconciliation?.mode || "");
+    const previousSourceReconciliationMode = String(existing.sourceReconciliation?.previousMode || "");
+    const sourceLinkedTikTokSession = normalizeLiveInventoryChannel(existing.channel) === "tiktok_live"
+      && (sourceReconciliationMode === "live_event_source" || previousSourceReconciliationMode === "live_event_source");
+    if (action === "reconcile" && sourceLinkedTikTokSession) {
+      const reconciliation = await reconcileTikTokLiveSessionsFromOrders({
+        accountId: existing.channelAccountId,
+        operation: "manual-session-reconcile"
+      });
+      const refreshedRows = await postgres.readEntityDocumentCollectionFast("liveSessions");
+      const refreshed = liveSessionRecordForKey(refreshedRows, scope, existing.id) || existing;
+      const related = await liveSessionOrderFeed(refreshed, { limit: 100, readLimit: 50000 });
+      const sourceSummary = refreshed.sourceReconciliation || {};
+      const allocatedUnits = Math.max(0, Number(sourceSummary.sourceAllocatedUnits || refreshed.reservedUnits || 0));
+      const exceptionUnits = Math.max(0, Number(sourceSummary.exceptionUnits || 0));
+      void recordUserActivity(req, authUser, {
+        eventType: "live_session",
+        action: "Reconciled live session source purchase orders",
+        entityType: "live_session",
+        entityId: refreshed.id || key,
+        metadata: {
+          ordersChecked: related.total,
+          allocatedUnits,
+          exceptionUnits,
+          linkedPurchaseOrders: liveSessionPurchaseOrderLinks(refreshed).length
+        }
+      });
+      return sendJson(res, 200, {
+        session: refreshed,
+        ordersChecked: related.total,
+        orderFeed: related.orders,
+        orderFeedTotal: related.total,
+        reconciliation,
+        message: exceptionUnits > 0
+          ? `${related.total} exact-room TikTok order(s) checked; ${allocatedUnits} unit(s) were allocated and ${exceptionUnits} unit(s) are not part of the linked PO inventory.`
+          : `${related.total} exact-room TikTok order(s) checked; ${allocatedUnits} unit(s) were allocated from the linked PO inventory.`
+      });
+    }
     const linkedAudit = existing.linkedAuditId ? await postgres.readWarehouseAudit(existing.linkedAuditId) : null;
     let liveOrders = [];
     if (["reconcile", "complete"].includes(action)) {
