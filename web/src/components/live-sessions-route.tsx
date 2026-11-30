@@ -362,8 +362,10 @@ function SessionDetail({ session, loading, error, references, initialOrders, ini
 
   useEffect(() => {
     if (!session?.id || !studio?.room || session.channel !== "tiktok_live" || window.location.hash !== "#tiktok-performance" || performanceLandingRef.current === session.id) return
-    performanceLandingRef.current = session.id
-    const frame = window.requestAnimationFrame(() => document.getElementById("tiktok-performance")?.scrollIntoView({ block: "start" }))
+    const frame = window.requestAnimationFrame(() => {
+      performanceLandingRef.current = session.id
+      document.getElementById("tiktok-performance")?.scrollIntoView({ block: "start" })
+    })
     return () => window.cancelAnimationFrame(frame)
   }, [session?.channel, session?.id, studio?.room])
 
