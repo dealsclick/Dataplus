@@ -12605,6 +12605,28 @@ function rowsToCsv(rows = []) {
     .join("\n");
 }
 
+async function productCountExportProducts(lookupKeys = []) {
+  const keys = [...new Set((Array.isArray(lookupKeys) ? lookupKeys : []).map((value) => String(value || "").trim()).filter(Boolean))];
+  if (!keys.length) return [];
+  const matchedProducts = await postgres.readProductsForOrderSkus(keys, { fast: true });
+  const productIds = [...new Set(matchedProducts.map((product) => String(product.id || "").trim()).filter(Boolean))];
+  const hydratedProducts = productIds.length
+    ? await postgres.readProductsByKeys(productIds, { directProductIds: true, includeInventoryLevels: true })
+    : [];
+  const matchedById = new Map(matchedProducts.map((product) => [String(product.id || ""), product]));
+  return hydratedProducts.map((product) => {
+    const matched = matchedById.get(String(product.id || "")) || {};
+    return {
+      ...matched,
+      ...product,
+      aliases: matched.aliases || product.aliases || [],
+      orderIdentifiers: matched.orderIdentifiers || [],
+      supplierSourceSkus: matched.supplierSourceSkus || [],
+      stockLocationRows: Array.isArray(matched.warehouseStock) ? matched.warehouseStock : []
+    };
+  });
+}
+
 const DATA_QUALITY_EXPORT_COLUMNS = [
   "SKU",
   "Title",
@@ -25963,6 +25985,17 @@ function getTikTokMarketplace() {
       await ensureProductsForImportedOrders(db, orders || [], { channel: 'TikTok Shop' });
       return { db, catalogPrepared: true };
     },
+    finalizeOrderBatch: async (orders, options = {}) => {
+      const savedOrders = Array.isArray(orders) ? orders.filter((order) => order?.id) : [];
+      if (!savedOrders.length) return;
+      await reconcilePersistedTerminalOrders(savedOrders, { user: 'TikTok Shop order import' });
+      await queuePaidOrderRoutingCandidates(savedOrders.map((order) => order.id), {
+        immediate: true,
+        source: 'tiktok-orders',
+        sourceJobId: options.jobId || ''
+      });
+      clearOrderApiCache();
+    },
     enrichProductCategoryMappings: enrichTikTokProductCategoryMappings,
     saveProductCategoryMapping: saveTikTokProductCategoryMapping,
     listTikTokProducts: async ({ linkedOnly = false, limit = 1000 } = {}) => {
@@ -26064,9 +26097,9 @@ function getTikTokMarketplace() {
       // New TikTok orders reserve their number through nextOrderNumberAtomic().
       // Do not overwrite that committed sequence with this older state snapshot.
       await postgres.upsertOrdersFromState([order], { replace: false });
-      if (!historicalBackfill) await reconcilePersistedTerminalOrders([order], { user: 'TikTok Shop order import' });
-      if (!historicalBackfill) await queuePaidOrderRoutingCandidates([order.id], { immediate: true, source: 'tiktok-orders', sourceJobId: options.jobId || '' });
-      clearOrderApiCache();
+      if (!historicalBackfill && options.deferPostSave !== true) await reconcilePersistedTerminalOrders([order], { user: 'TikTok Shop order import' });
+      if (!historicalBackfill && options.deferPostSave !== true) await queuePaidOrderRoutingCandidates([order.id], { immediate: true, source: 'tiktok-orders', sourceJobId: options.jobId || '' });
+      if (options.deferPostSave !== true) clearOrderApiCache();
       return { action: existing ? 'updated' : 'imported', order };
     }
   });

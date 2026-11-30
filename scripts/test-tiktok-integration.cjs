@@ -59,6 +59,13 @@ async function main() {
   assert.match(marketplaceSource, /update_time_ge:[\s\S]*update_time_lt:/, 'Routine TikTok order intake should retain update-time reconciliation');
   assert.match(marketplaceSource, /orderTimeField === 'create_time'[\s\S]*create_time_ge:[\s\S]*create_time_lt:/, 'Room-specific TikTok reconciliation should filter orders by creation time');
   assert.match(marketplaceSource, /prepareOrderBatch\(preparedRows\.map/, 'TikTok order pages should prepare catalog identity once before saving individual orders');
+  assert.match(marketplaceSource, /if \(summaryIndex % 25 === 0\) await check\(\)/, 'TikTok order hydration should use bounded cancellation checks instead of querying job state for every order.');
+  assert.match(marketplaceSource, /deferPostSave: true[\s\S]*finalizeOrderBatch\(savedBatchOrders/, 'TikTok order pages should reconcile terminal state, routing, and caches once after the page is saved.');
+  const pageImportSource = marketplaceSource.slice(
+    marketplaceSource.indexOf('const importOrderDetails = async'),
+    marketplaceSource.indexOf('const targetedOrderIds =')
+  );
+  assert.doesNotMatch(pageImportSource, /readChannelOrderForReturn\('TikTok Shop'/, 'TikTok order pages must not duplicate the existing-order lookup already performed by saveOrder.');
   assert.match(marketplaceSource, /failureReasons = new Map\(\)/, 'TikTok order jobs should retain aggregate failure reasons for operator diagnostics');
   assert.match(marketplaceSource, /replace\(\/\\b\\d\{10,\}\\b\/g, '\[identifier\]'\)/, 'TikTok job diagnostics must redact long identifiers from failure summaries');
   assert.match(marketplaceSource, /const importedOrders = \[\]/, 'TikTok order intake should retain the orders saved in the current run for targeted reconciliation');
