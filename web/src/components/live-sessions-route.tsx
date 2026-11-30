@@ -63,7 +63,7 @@ type LiveSession = {
   launch?: { status?: string; readyItems?: number; blockedItems?: number; queuedItems?: number; submittedItems?: number; liveItems?: number; failedItems?: number; blockers?: string[]; jobId?: string; jobNumber?: number; jobStatus?: string; jobPhase?: string; processedItems?: number; totalItems?: number; changedItems?: number; missingItems?: number; progressPercent?: number; merchantSkuDate?: string; message?: string; reviewedAt?: string; queuedAt?: string; updatedAt?: string }
   tiktokCreatorId?: string; tiktokCreatorName?: string; tiktokLiveSync?: { status?: string; creatorId?: string; creatorName?: string; requestedCount?: number; syncedCount?: number; failedCount?: number; warning?: string; syncedAt?: string }
   tiktokStudio?: { liveId?: string; title?: string; status?: string; startTime?: string; endTime?: string; trackingStartedAt?: string; lastSeenAt?: string; matchMode?: string }
-  sourceReconciliation?: { mode?: string; previousMode?: string; purchaseOrderId?: string; purchaseOrderNumber?: string; liveId?: string; linkedAt?: string; matchedAt?: string; orderCount?: number; matchedUnits?: number; shortageUnits?: number; exceptionUnits?: number; unmatchedLines?: number; ambiguousLines?: number; sourceAvailableUnits?: number; sourceAllocatedUnits?: number; sourceRemainingUnits?: number; sourceAvailableCost?: number; sourceCostedUnits?: number; sourceMissingCostUnits?: number; linkedPurchaseOrders?: LiveSessionPurchaseOrderLink[]; unmatched?: LiveSessionSourceException[]; ambiguous?: LiveSessionSourceException[]; financials?: LiveSessionFinancials }
+  sourceReconciliation?: { mode?: string; previousMode?: string; status?: string; reconciliationQueuedAt?: string; reconciliationError?: string; purchaseOrderId?: string; purchaseOrderNumber?: string; liveId?: string; linkedAt?: string; matchedAt?: string; orderCount?: number; matchedUnits?: number; shortageUnits?: number; exceptionUnits?: number; unmatchedLines?: number; ambiguousLines?: number; sourceAvailableUnits?: number; sourceAllocatedUnits?: number; sourceRemainingUnits?: number; sourceAvailableCost?: number; sourceCostedUnits?: number; sourceMissingCostUnits?: number; linkedPurchaseOrders?: LiveSessionPurchaseOrderLink[]; unmatched?: LiveSessionSourceException[]; ambiguous?: LiveSessionSourceException[]; financials?: LiveSessionFinancials }
   tiktokCsvReconciliation?: TikTokCsvReconciliation
   createdAt?: string; createdBy?: string; updatedAt?: string; reconciledAt?: string; audit?: LiveSessionAudit | null
 }
@@ -323,7 +323,7 @@ function TikTokLiveEventDetail({ event, dataPlusSession, orders, orderTotal, loa
   </div>
 }
 
-function SessionDetail({ session, loading, error, references, initialOrders, initialOrderTotal, onReload }: { session: LiveSession | null; loading: boolean; error: string; references: ReferenceData; initialOrders: StudioOrder[]; initialOrderTotal: number; onReload: () => Promise<void> }) {
+function SessionDetail({ session, loading, error, references, initialOrders, initialOrderTotal, onReload }: { session: LiveSession | null; loading: boolean; error: string; references: ReferenceData; initialOrders: StudioOrder[]; initialOrderTotal: number; onReload: (options?: { quiet?: boolean; summary?: boolean }) => Promise<void> }) {
   const isMobile = useIsMobile()
   const [working, setWorking] = useState("")
   const [confirmAction, setConfirmAction] = useState<"complete" | "cancel" | "">("")
@@ -442,6 +442,18 @@ function SessionDetail({ session, loading, error, references, initialOrders, ini
     void loadOrders()
   }, [loadOrders])
 
+  useEffect(() => {
+    if (!session?.id || session.sourceReconciliation?.status !== "reconciliation_queued") return
+    let inFlight = false
+    const refresh = async () => {
+      if (inFlight || document.visibilityState !== "visible") return
+      inFlight = true
+      try { await onReload({ quiet: true, summary: true }) } finally { inFlight = false }
+    }
+    const timer = window.setInterval(() => void refresh(), 3_000)
+    return () => window.clearInterval(timer)
+  }, [onReload, session?.id, session?.sourceReconciliation?.status])
+
   const loadStudio = useCallback(async (refresh = false, quiet = false) => {
     if (!session?.id || session.channel !== "tiktok_live" || studioRequestInFlightRef.current) return
     studioRequestInFlightRef.current = true
@@ -556,16 +568,16 @@ function SessionDetail({ session, loading, error, references, initialOrders, ini
     const addingSource = session.sourceReconciliation?.mode === "live_event_source" || session.sourceReconciliation?.previousMode === "live_event_source"
     setWorking("source-relink")
     try {
-      const result = await api<{ session?: LiveSession; orderFeed?: StudioOrder[]; orderFeedTotal?: number; message?: string }>(`/api/live-sessions/${encodeURIComponent(session.id)}/source`, {
+      const result = await api<{ session?: LiveSession; orderFeedTotal?: number; reconciliationQueued?: boolean; message?: string }>(`/api/live-sessions/${encodeURIComponent(session.id)}/source`, {
         method: "POST",
         body: JSON.stringify({ sourceId: sourcePreview.source.id, mode: addingSource ? "add" : "replace" }),
       })
       toast.success(result.message || "The live session inventory source was updated.")
-      setStudioOrderTotal(Number(result.orderFeedTotal || 0))
+      if (result.orderFeedTotal !== undefined) setStudioOrderTotal(Number(result.orderFeedTotal || 0))
       setSourceOpen(false)
       setSourcePreview(null)
-      await onReload()
-      await loadOrders(true)
+      setWorking("")
+      void Promise.allSettled([onReload({ quiet: true, summary: true }), loadOrders(true)])
     } catch (relinkError) {
       toast.error(relinkError instanceof Error ? relinkError.message : "The purchase order could not be linked to this session.", { duration: 12000 })
     } finally { setWorking("") }
@@ -768,6 +780,8 @@ function SessionDetail({ session, loading, error, references, initialOrders, ini
   const studioPerformance = new Map((studio?.productPerformance || []).map((product) => [String(product.productId || ""), product]))
   const csvReconciliation = session.tiktokCsvReconciliation
   const awaitingEventAllocation = session.sourceReconciliation?.mode === "live_event_source"
+  const sourceReconciliationPending = session.sourceReconciliation?.status === "reconciliation_queued"
+  const sourceReconciliationFailed = session.sourceReconciliation?.status === "reconciliation_failed"
   const completedEventAllocation = session.sourceReconciliation?.previousMode === "live_event_source" && session.sourceReconciliation?.mode === "post_event_orders"
   const canAddSourcePurchaseOrders = awaitingEventAllocation || completedEventAllocation
   const financials = session.sourceReconciliation?.financials
@@ -812,7 +826,8 @@ function SessionDetail({ session, loading, error, references, initialOrders, ini
   }
   return <div className="live-session-detail grid gap-3 md:gap-5">
     <PageHeader eyebrow="Live sessions" title={`${session.sessionNumber || "Session"} · ${session.title || "Live inventory"}`} description={`${session.companyName || references.scope?.companyName || "Company"} · ${session.sourceLabel || "Live inventory"} · ${session.warehouseName || "Warehouse"}`} action={<div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => window.location.assign("/live-sessions")}><ArrowLeft className="size-4" /> Sessions</Button>{scanUrl && <Button onClick={() => window.location.assign(scanUrl)}><ScanBarcode className="size-4" /> Scan items</Button>}<DropdownMenu><DropdownMenuTrigger asChild><Button variant="outline"><MoreHorizontal className="size-4" /> Actions</Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onClick={() => setEditOpen(true)} disabled={!active}>Edit session</DropdownMenuItem>{canMarkReady && <DropdownMenuItem onClick={() => void runAction("ready")}><CheckCircle2 className="size-4" /> Mark ready</DropdownMenuItem>}{["draft", "ready"].includes(String(session.status)) && session.channel !== "tiktok_live" && <DropdownMenuItem onClick={() => void runAction("start")}><Play className="size-4" /> Start session</DropdownMenuItem>}{session.channel === "tiktok_live" && <DropdownMenuItem onClick={() => setStudioOpen(true)}><RadioTower className="size-4" /> Open DataPlus Studio</DropdownMenuItem>}<DropdownMenuItem onClick={() => void runAction("reconcile")} disabled={!session.channel}><RefreshCw className="size-4" /> Reconcile sales</DropdownMenuItem>{Number(session.remainingUnits || 0) > 0 && <DropdownMenuItem onClick={() => window.location.assign(`/live-sessions?sourceType=previous_session&sourceId=${encodeURIComponent(session.id)}`)}><CopyPlus className="size-4" /> Session from remaining</DropdownMenuItem>}{active && <><DropdownMenuSeparator /><DropdownMenuItem onClick={() => setConfirmAction("complete")}><ClipboardCheck className="size-4" /> Complete and release</DropdownMenuItem><DropdownMenuItem className="text-destructive" onClick={() => setConfirmAction("cancel")}><XCircle className="size-4" /> Cancel and release</DropdownMenuItem></>}</DropdownMenuContent></DropdownMenu></div>} />
-    {awaitingEventAllocation && <Alert className="border-emerald-500/40 bg-emerald-500/5"><RadioTower className="size-4" /><AlertTitle>{sourcePurchaseOrders.length} PO source{sourcePurchaseOrders.length === 1 ? "" : "s"} linked</AlertTitle><AlertDescription className="flex flex-wrap items-center justify-between gap-3"><span>As orders for room {session.channelEventId || session.tiktokStudio?.liveId || "ID"} import, DataPlus immediately allocates matching received inventory from the linked POs in priority order using UPC, MPN, then supplier SKU. The final sync catches late orders after TikTok ends.</span><Button size="sm" variant="outline" onClick={() => { setSourcePreview(null); setSourceError(""); setSourceInput(""); setSourceOpen(true) }}><PackagePlus className="size-4" /> Add another PO</Button></AlertDescription></Alert>}
+    {awaitingEventAllocation && <Alert className="border-emerald-500/40 bg-emerald-500/5">{sourceReconciliationPending ? <Loader2 className="size-4 animate-spin" /> : <RadioTower className="size-4" />}<AlertTitle>{sourceReconciliationPending ? "PO linked; matching orders" : `${sourcePurchaseOrders.length} PO source${sourcePurchaseOrders.length === 1 ? "" : "s"} linked`}</AlertTitle><AlertDescription className="flex flex-wrap items-center justify-between gap-3"><span>{sourceReconciliationPending ? "The PO relationship is saved. DataPlus is matching this room's imported orders in the background, so you can keep working while allocation finishes." : `As orders for room ${session.channelEventId || session.tiktokStudio?.liveId || "ID"} import, DataPlus immediately allocates matching received inventory from the linked POs in priority order using UPC, MPN, then supplier SKU. The final sync catches late orders after TikTok ends.`}</span><Button size="sm" variant="outline" onClick={() => { setSourcePreview(null); setSourceError(""); setSourceInput(""); setSourceOpen(true) }}><PackagePlus className="size-4" /> Add another PO</Button></AlertDescription></Alert>}
+    {sourceReconciliationFailed && <Alert variant="destructive"><AlertCircle className="size-4" /><AlertTitle>PO linked; order matching needs a retry</AlertTitle><AlertDescription>{session.sourceReconciliation?.reconciliationError || "The background order match did not finish."} The PO relationship is safe. Use Actions, Reconcile sales to retry the exact-room allocation.</AlertDescription></Alert>}
     {completedEventAllocation && (hasAttributedOrders ? <Alert className="border-blue-500/30 bg-blue-500/5"><CheckCircle2 className="size-4" /><AlertTitle>LIVE inventory reconciled</AlertTitle><AlertDescription className="flex flex-wrap items-center justify-between gap-3"><span>{numberLabel(session.sourceReconciliation?.sourceAllocatedUnits)} sold unit(s) were allocated to this event; {numberLabel(session.sourceReconciliation?.sourceRemainingUnits)} received, unreserved unit(s) remain on {session.sourcePurchaseOrderNumber || "the source PO"}.{Number(session.sourceReconciliation?.exceptionUnits || 0) > 0 ? ` ${numberLabel(session.sourceReconciliation?.exceptionUnits)} unit(s) still need identifier review.` : ""}</span>{sourceLink && <Button size="sm" variant="outline" asChild><a href={sourceLink}>Open source PO</a></Button>}</AlertDescription></Alert> : <Alert className="border-amber-500/40 bg-amber-500/5"><AlertTriangle className="size-4" /><AlertTitle>Order attribution still pending</AlertTitle><AlertDescription>TikTok reported LIVE revenue, but no imported order carries this exact room ID yet. DataPlus left the linked PO inventory untouched; run TikTok LIVE/order sync again after attribution becomes available.</AlertDescription></Alert>)}
     {showEventFinancials && <Card><CardHeader className="border-b"><div className="flex flex-wrap items-start justify-between gap-3"><div><CardTitle className="flex items-center gap-2 text-base"><DollarSign className="size-4" /> Session P&amp;L</CardTitle><CardDescription>{awaitingEventAllocation ? "Revenue and matched PO costs update as attributed orders import. The final sync catches late orders before the result is finalized." : `Revenue is retained from TikTok LIVE GMV or imported order lines. COGS uses the exact unit cost inherited from the linked purchase orders.`}</CardDescription></div><Badge variant={completedEventAllocation && financialsComplete ? "success" : "outline"}>{completedEventAllocation && financialsComplete ? "Finalized" : financialAttributionPending ? "Waiting on orders" : "Live estimate"}</Badge></div></CardHeader><CardContent className="grid gap-3 p-4 sm:grid-cols-2 xl:grid-cols-5"><MetricCard label="Revenue" value={liveRevenueKnown ? moneyLabel(liveRevenue) : "Pending"} icon={ShoppingBag} /><MetricCard label="Eligible PO pool cost" value={moneyLabel(Number(session.sourceReconciliation?.sourceAvailableCost || 0))} icon={Warehouse} /><MetricCard label="Actual COGS" value={financials && !financialAttributionPending ? moneyLabel(Number(financials.costOfGoods || 0)) : "Pending"} icon={Boxes} /><MetricCard label="Gross profit" value={financialsComplete ? moneyLabel(Number(financials?.grossProfit || 0)) : "Pending"} icon={DollarSign} /><MetricCard label="Gross margin" value={financialsComplete ? `${numberLabel(financials?.grossMarginPercent)}%` : "Pending"} icon={Percent} />{awaitingEventAllocation && <Alert className="sm:col-span-2 xl:col-span-5 border-blue-500/30 bg-blue-500/5"><History className="size-4" /><AlertTitle>Live allocation is active</AlertTitle><AlertDescription>The eligible pool cost is reference value, not session COGS. Actual COGS includes only sold units already matched to linked PO inventory and may increase as more orders import.</AlertDescription></Alert>}{financialAttributionPending && <Alert className="sm:col-span-2 xl:col-span-5 border-amber-500/40 bg-amber-500/5"><AlertTriangle className="size-4" /><AlertTitle>Cost and margin are waiting on order attribution</AlertTitle><AlertDescription>Revenue alone cannot determine which PO units were sold. COGS, gross profit, and margin remain pending until exact-room TikTok order lines import.</AlertDescription></Alert>}{Number(financials?.missingCostUnits || session.sourceReconciliation?.sourceMissingCostUnits || 0) > 0 && <Alert className="sm:col-span-2 xl:col-span-5 border-amber-500/40 bg-amber-500/5"><AlertTriangle className="size-4" /><AlertTitle>Cost review required</AlertTitle><AlertDescription>{financials?.missingCostUnits ? `${numberLabel(financials.missingCostUnits)} sold unit(s) do not have a confirmed PO cost, so gross profit and margin remain pending.` : `${numberLabel(session.sourceReconciliation?.sourceMissingCostUnits)} eligible PO unit(s) do not have a confirmed unit cost.`} A valid zero-cost free item is treated as confirmed cost, not missing data.</AlertDescription></Alert>}</CardContent></Card>}
     {Number(session.sourceReconciliation?.exceptionUnits || 0) > 0 && <Alert className="border-amber-500/40 bg-amber-500/5"><AlertTriangle className="size-4" /><AlertTitle>{numberLabel(session.sourceReconciliation?.exceptionUnits)} sold unit(s) need PO review</AlertTitle><AlertDescription className="flex flex-wrap items-center justify-between gap-3"><span>DataPlus left unmatched or ambiguous units unallocated. Filter the session orders to see each affected order and the specific reason.</span><Button size="sm" variant="outline" onClick={() => { setWorkspaceTab("orders"); setOrderReviewFilter("needs_review"); setOrdersPage(1); window.setTimeout(() => document.getElementById("session-orders")?.scrollIntoView({ behavior: "smooth", block: "start" }), 50) }}>Review affected orders</Button></AlertDescription></Alert>}
@@ -1064,8 +1079,11 @@ export function LiveSessionsRoute({ warehouses = [], operatorName = "Warehouse u
     } finally { setReferencesLoading(false) }
   }
 
-  const load = async () => {
-    setLoading(true); setError("")
+  const load = async (options: { quiet?: boolean; summary?: boolean } = {}) => {
+    if (!options.quiet) {
+      setLoading(true)
+      setError("")
+    }
     try {
       if (eventDetail) {
         const result = await api<{ event?: TikTokLiveEvent; dataPlusSession?: LiveSession | null; orderFeed?: StudioOrder[]; orderFeedTotal?: number }>(`/api/live-sessions/events/${encodeURIComponent(eventDetail.accountId)}/${encodeURIComponent(eventDetail.liveId)}`)
@@ -1079,18 +1097,23 @@ export function LiveSessionsRoute({ warehouses = [], operatorName = "Warehouse u
         setSelectedOrders(result.orderFeed || [])
         setSelectedOrderTotal(Number(result.orderFeedTotal || 0))
       } else if (detailKey) {
-        const result = await api<{ session?: LiveSession; orderFeed?: StudioOrder[]; orderFeedTotal?: number }>(`/api/live-sessions/${encodeURIComponent(detailKey)}`)
+        const result = await api<{ session?: LiveSession; orderFeed?: StudioOrder[]; orderFeedTotal?: number }>(`/api/live-sessions/${encodeURIComponent(detailKey)}${options.summary ? "?summary=1" : ""}`)
         setSelectedSession(result.session || null)
-        setSelectedOrders(result.orderFeed || [])
-        setSelectedOrderTotal(Number(result.orderFeedTotal || 0))
+        if (!options.summary) {
+          setSelectedOrders(result.orderFeed || [])
+          setSelectedOrderTotal(Number(result.orderFeedTotal || 0))
+        }
       } else {
         const result = await api<{ sessions?: LiveSession[]; events?: TikTokLiveEvent[]; templates?: LiveSessionTemplate[] }>("/api/live-sessions")
         setSessions(result.sessions || [])
         setEvents(result.events || [])
         setTemplates(result.templates || [])
       }
-    } catch (loadError) { setError(loadError instanceof Error ? loadError.message : "Unable to load live sessions.") }
-    finally { setLoading(false) }
+    } catch (loadError) {
+      if (options.quiet) console.warn("Unable to refresh live session status:", loadError)
+      else setError(loadError instanceof Error ? loadError.message : "Unable to load live sessions.")
+    }
+    finally { if (!options.quiet) setLoading(false) }
   }
 
   const downloadTemplate = async (template: LiveSessionTemplate) => {

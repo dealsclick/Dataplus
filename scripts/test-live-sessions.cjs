@@ -127,6 +127,17 @@ assert.match(serverSource, /sourceReconciliation:\s*postEventPlan[\s\S]*mode: "l
 assert.match(serverSource, /String\(target\.sourceReconciliation\?\.mode \|\| ""\) === "live_event_source"/);
 assert.match(serverSource, /operation: "manual-session-reconcile"/);
 assert.match(serverSource, /sessionId: existing\.id/);
+assert.match(serverSource, /function queueTikTokLiveSessionReconciliation/);
+assert.match(serverSource, /status: "reconciliation_queued"/);
+assert.match(serverSource, /queueTikTokLiveSessionReconciliation\(\{[\s\S]*operation: "source-relink"[\s\S]*queuedAt: changedAt/);
+assert.match(serverSource, /queueTikTokLiveSessionReconciliation\(\{[\s\S]*operation: "live-source-link"[\s\S]*queuedAt: now/);
+const sourceRelinkRoute = serverSource.slice(serverSource.indexOf('parts[3] === "source"'), serverSource.indexOf('req.method === "PATCH" && parts[0] === "api" && parts[1] === "live-sessions"'));
+assert.doesNotMatch(sourceRelinkRoute, /await reconcileTikTokLiveSessionsFromOrders/);
+assert.doesNotMatch(sourceRelinkRoute, /await liveSessionOrderFeed/);
+assert.match(uiSource, /PO linked; matching orders/);
+assert.match(serverSource, /url\.searchParams\.get\("summary"\) === "1"/);
+assert.match(uiSource, /onReload\(\{ quiet: true, summary: true \}\)/);
+assert.match(uiSource, /order matching needs a retry/);
 assert.equal((serverSource.match(/liveSessionRowsForScope\(allSessions, \{\s*tenantId: LEGACY_TENANT,\s*companyId: LEGACY_COMPANY,\s*legacy: true\s*\}\)/g) || []).length, 2);
 assert.match(serverSource, /const requestedEventOrders = requestedSessionId && scopedSessions\.length === 1[\s\S]*relatedLiveSessionOrders\(scopedSessions\[0\], \{ readLimit: 50000 \}\)/);
 assert.match(serverSource, /if \(!liveOrders\) \{[\s\S]*postgres\.listOrders\(\{ channel: "tiktok_live"/);

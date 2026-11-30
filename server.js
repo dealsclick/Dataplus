@@ -14365,6 +14365,46 @@ async function reconcileTikTokLiveSessionsFromOrders(options = {}) {
   };
 }
 
+function queueTikTokLiveSessionReconciliation(options = {}) {
+  const sessionId = String(options.sessionId || "").trim();
+  const queuedAt = String(options.queuedAt || "").trim();
+  if (!sessionId) return;
+  setTimeout(() => {
+    reconcileTikTokLiveSessionsFromOrders({
+      accountId: options.accountId,
+      sessionId,
+      operation: options.operation || "background-session-reconcile"
+    }).catch(async (error) => {
+      console.error(`Background TikTok LIVE reconciliation failed for ${sessionId}:`, error.message || error);
+      try {
+        await postgres.mutateLiveSessionsAtomically((sessions) => {
+          const target = sessions.find((session) => String(session.id || "") === sessionId);
+          if (!target || (queuedAt && String(target.sourceReconciliation?.reconciliationQueuedAt || "") !== queuedAt)) {
+            return { sessions, result: { updated: false } };
+          }
+          const failedAt = new Date().toISOString();
+          const next = liveSessionLedger.sessionTotals({
+            ...target,
+            sourceReconciliation: {
+              ...(target.sourceReconciliation || {}),
+              status: "reconciliation_failed",
+              reconciliationError: String(error.message || "TikTok order reconciliation failed.").slice(0, 500),
+              updatedAt: failedAt
+            },
+            updatedAt: failedAt
+          });
+          return {
+            sessions: sessions.map((session) => String(session.id || "") === sessionId ? next : session),
+            result: { updated: true }
+          };
+        });
+      } catch (statusError) {
+        console.error(`Unable to record TikTok LIVE reconciliation failure for ${sessionId}:`, statusError.message || statusError);
+      }
+    });
+  }, 25);
+}
+
 async function reconcileImportedEbayLiveOrdersAtomically(incomingOrders = []) {
   const imported = (Array.isArray(incomingOrders) ? incomingOrders : []).filter((order) => ebayLiveOrderContext(order).isLive);
   if (!imported.length) return { orders: [], sessions: [] };
@@ -64310,7 +64350,15 @@ async function handleApi(req, res) {
     }
     const scope = liveSessionScope(req);
     if (!scope.legacy) return sendJson(res, 409, { error: "Live inventory operations remain available only for LINQ while company isolation is completed." });
-    const allSessions = await postgres.readEntityDocumentCollectionFast("liveSessions");
+    const sourceRecordPromise = sourceType === "purchase_order"
+      ? postgres.readPurchaseOrderByKey(sourceId)
+      : sourceType === "warehouse_audit"
+        ? postgres.readWarehouseAudit(sourceId)
+        : Promise.resolve(null);
+    const [allSessions, prefetchedSourceRecord] = await Promise.all([
+      postgres.readEntityDocumentCollectionFast("liveSessions"),
+      sourceRecordPromise
+    ]);
     const scopedSessions = liveSessionRowsForScope(allSessions, scope);
     let source = null;
     let sourceItems = [];
@@ -64318,7 +64366,7 @@ async function handleApi(req, res) {
     let smartAllocation = null;
 
     if (sourceType === "purchase_order") {
-      const po = await postgres.readPurchaseOrderByKey(sourceId);
+      const po = prefetchedSourceRecord;
       if (!po) return sendJson(res, 404, { error: "Purchase order not found." });
       if (String(po.fulfillmentMode || "").toLowerCase() === "dropship_per_order" || po.directToCustomer === true) {
         return sendJson(res, 409, { error: "A direct-to-customer PO cannot supply a warehouse live session." });
@@ -64351,7 +64399,7 @@ async function handleApi(req, res) {
         smartAllocation = liveSessionLedger.smartPurchaseOrderAllocation(receivedSourceItems, eventOrders, scopedSessions);
       }
     } else if (sourceType === "warehouse_audit") {
-      const audit = await postgres.readWarehouseAudit(sourceId);
+      const audit = prefetchedSourceRecord;
       if (!audit) return sendJson(res, 404, { error: "Warehouse audit not found." });
       availabilityAudit = audit;
       sourceItems = (audit.lines || [])
@@ -65380,6 +65428,7 @@ async function handleApi(req, res) {
       if (!session) return notFound(res);
       const audit = session.linkedAuditId ? await postgres.readWarehouseAudit(session.linkedAuditId) : null;
       const measured = audit ? liveSessionWithAudit(session, audit) : liveSessionLedger.sessionTotals(session);
+      if (url.searchParams.get("summary") === "1") return sendJson(res, 200, { session: measured });
       const related = await liveSessionOrderFeed(measured, { limit: 100 });
       return sendJson(res, 200, { session: measured, orderFeed: related.orders, orderFeedTotal: related.total });
     }
@@ -65713,7 +65762,8 @@ async function handleApi(req, res) {
           sourceCostedUnits: liveSourceCost.costedUnits,
           sourceMissingCostUnits: liveSourceCost.missingCostUnits,
           linkedPurchaseOrders: [{ id: sourcePurchaseOrderId, number: sourcePurchaseOrderNumber, priority: 0 }],
-          status: "awaiting_event_orders"
+          status: "reconciliation_queued",
+          reconciliationQueuedAt: now
         } : null,
         startedAt: liveEventSource ? (activeSourceEvent?.startTime || schedule.scheduledStartAt || now) : "",
         completedAt: postEventAllocation ? (postEvent?.endTime || now) : "",
@@ -65764,13 +65814,12 @@ async function handleApi(req, res) {
       }
     }
     if (liveEventSource && created) {
-      try {
-        await reconcileTikTokLiveSessionsFromOrders({ accountId: created.channelAccountId, operation: "live-source-link" });
-        const refreshedRows = await postgres.readEntityDocumentCollectionFast("liveSessions");
-        created = liveSessionRecordForKey(refreshedRows, scope, created.id) || created;
-      } catch (reconciliationError) {
-        console.warn("Active-event PO link was saved but existing TikTok LIVE orders could not be allocated immediately:", reconciliationError.message || reconciliationError);
-      }
+      queueTikTokLiveSessionReconciliation({
+        accountId: created.channelAccountId,
+        sessionId: created.id,
+        operation: "live-source-link",
+        queuedAt: now
+      });
     }
     void recordUserActivity(req, authUser, { eventType: "warehouse", action: postEventAllocation ? "Linked ended TikTok LIVE event to purchase order" : liveEventSource ? "Linked active TikTok LIVE event to source purchase order" : `Created live session from ${sourceType.replace(/_/g, " ")}`, entityType: "live_session", entityId: created?.id || "", path: `/live-sessions/${created?.sessionNumber || ""}`, metadata: postEventAllocation || liveEventSource ? { liveId: schedule.channelEventId, purchaseOrderId: sourcePurchaseOrderId, purchaseOrderNumber: sourcePurchaseOrderNumber, soldUnits: Number(created?.soldUnits || 0), shortageUnits: Number(created?.shortageUnits || 0) } : undefined });
     return sendJson(res, 201, {
@@ -66154,6 +66203,9 @@ async function handleApi(req, res) {
           sourceLabel: `${sourcePurchaseOrders.length} linked purchase orders`,
           sourceReconciliation: {
             ...(target.sourceReconciliation || {}),
+            status: "reconciliation_queued",
+            reconciliationQueuedAt: changedAt,
+            reconciliationError: "",
             linkedPurchaseOrders: sourcePurchaseOrders.map((link) => ({ id: link.id, number: link.number, priority: link.priority })),
             sourceAvailableUnits: Number(target.sourceReconciliation?.sourceAvailableUnits || 0) + availableUnits,
             sourceAvailableCost: Number(target.sourceReconciliation?.sourceAvailableCost || 0) + cost.cost,
@@ -66184,21 +66236,30 @@ async function handleApi(req, res) {
       }, { actor, changedAt });
       const next = liveSessionLedger.sessionTotals({
         ...relinked,
-        sourcePurchaseOrders: [{ id: po.id, number: po.poNumber || po.id, label: `Purchase order ${po.poNumber || po.id}`, href: `/purchase-orders/${encodeURIComponent(String(po.id || ""))}`, priority: 0 }]
+        sourcePurchaseOrders: [{ id: po.id, number: po.poNumber || po.id, label: `Purchase order ${po.poNumber || po.id}`, href: `/purchase-orders/${encodeURIComponent(String(po.id || ""))}`, priority: 0 }],
+        sourceReconciliation: {
+          ...(relinked.sourceReconciliation || {}),
+          status: "reconciliation_queued",
+          reconciliationQueuedAt: changedAt,
+          reconciliationError: "",
+          updatedAt: changedAt
+        }
       });
       return {
         sessions: sessions.map((session) => String(session.id || "") === String(target.id || "") ? next : session),
         result: { session: next, added: false }
       };
     });
-    let updated = mutation?.result?.session;
-    let reconciliation = null;
-    if (normalizeLiveInventoryChannel(updated?.channel) === "tiktok_live") {
-      reconciliation = await reconcileTikTokLiveSessionsFromOrders({ accountId: updated.channelAccountId, operation: "source-relink" });
-      const refreshedRows = await postgres.readEntityDocumentCollectionFast("liveSessions");
-      updated = liveSessionRecordForKey(refreshedRows, scope, updated.id) || updated;
+    const updated = mutation?.result?.session;
+    const reconciliationQueued = normalizeLiveInventoryChannel(updated?.channel) === "tiktok_live";
+    if (reconciliationQueued) {
+      queueTikTokLiveSessionReconciliation({
+        accountId: updated.channelAccountId,
+        sessionId: updated.id,
+        operation: "source-relink",
+        queuedAt: changedAt
+      });
     }
-    const related = await liveSessionOrderFeed(updated, { limit: 100, readLimit: 5000 });
     void recordUserActivity(req, authUser, {
       eventType: "live_session",
       action: mutation?.result?.added ? "Added live session source purchase order" : "Changed live session source purchase order",
@@ -66208,16 +66269,17 @@ async function handleApi(req, res) {
         purchaseOrderId: po.id,
         purchaseOrderNumber: po.poNumber || po.id,
         reservedUnits: Number(updated?.reservedUnits || 0),
-        linkedOrders: Number(reconciliation?.linkedOrders || 0)
+        reconciliationQueued
       }
     });
-    return sendJson(res, 200, {
+    return sendJson(res, reconciliationQueued ? 202 : 200, {
       session: updated,
-      orderFeed: related.orders,
-      orderFeedTotal: related.total,
+      reconciliationQueued,
       message: mutation?.result?.added
-        ? `${po.poNumber || po.id} was added to ${updated?.sessionNumber || "the live session"}. Matching TikTok orders will use its received inventory after earlier linked POs.`
-        : `${updated?.sessionNumber || "Live session"} now uses ${po.poNumber || po.id}. Inventory was re-reserved from that PO and TikTok orders were reconciled by UPC, MPN, then supplier SKU.`
+        ? `${po.poNumber || po.id} was added to ${updated?.sessionNumber || "the live session"}. Existing TikTok orders are being matched in the background; new imports will use its received inventory after earlier linked POs.`
+        : reconciliationQueued
+          ? `${updated?.sessionNumber || "Live session"} now uses ${po.poNumber || po.id}. The PO link is saved and TikTok orders are being matched in the background by UPC, MPN, then supplier SKU.`
+          : `${updated?.sessionNumber || "Live session"} now uses ${po.poNumber || po.id}. Inventory was re-reserved from that PO.`
     });
   }
 
