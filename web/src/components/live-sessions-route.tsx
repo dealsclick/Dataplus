@@ -345,6 +345,7 @@ function SessionDetail({ session, loading, error, references, initialOrders, ini
   const [sourceError, setSourceError] = useState("")
   const csvInputRef = useRef<HTMLInputElement>(null)
   const studioLoadedForRef = useRef("")
+  const performanceLandingRef = useRef("")
   const [edit, setEdit] = useState<EditSession>({ title: "", channel: "unassigned", channelAccountId: "", tiktokCreatorId: "", scheduledStartAt: "", scheduledEndAt: "", scheduleTimeZone: browserTimeZone(), channelEventId: "", notes: "", items: [] })
 
   useEffect(() => {
@@ -360,10 +361,11 @@ function SessionDetail({ session, loading, error, references, initialOrders, ini
   }, [initialOrders, initialOrderTotal])
 
   useEffect(() => {
-    if (!session?.id || session.channel !== "tiktok_live" || window.location.hash !== "#tiktok-performance") return
+    if (!session?.id || !studio?.room || session.channel !== "tiktok_live" || window.location.hash !== "#tiktok-performance" || performanceLandingRef.current === session.id) return
+    performanceLandingRef.current = session.id
     const frame = window.requestAnimationFrame(() => document.getElementById("tiktok-performance")?.scrollIntoView({ block: "start" }))
     return () => window.cancelAnimationFrame(frame)
-  }, [session?.channel, session?.id])
+  }, [session?.channel, session?.id, studio?.room])
 
   const loadStudio = useCallback(async (refresh = false, quiet = false) => {
     if (!session?.id || session.channel !== "tiktok_live" || studioLoading) return
