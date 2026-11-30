@@ -14115,9 +14115,15 @@ async function reconcileTikTokLiveSessionsFromOrders(options = {}) {
     return status === "completed" && Number.isFinite(endedAt) && endedAt >= now - 7 * 86_400_000;
   });
   if (!scopedSessions.length) return { sessions: 0, orders: 0, linkedOrders: 0 };
-  const starts = scopedSessions.map((session) => Date.parse(String(session.startedAt || session.scheduledStartAt || session.createdAt || ""))).filter(Number.isFinite);
-  const earliest = starts.length ? Math.min(...starts) : now - 7 * 86_400_000;
-  const liveOrders = await postgres.listOrders({ channel: "tiktok_live", dateFrom: new Date(earliest - 86_400_000).toISOString().slice(0, 10), includeOpenWork: true, limit: 50000 });
+  const requestedEventOrders = requestedSessionId && scopedSessions.length === 1
+    ? await relatedLiveSessionOrders(scopedSessions[0], { readLimit: 50000 })
+    : null;
+  let liveOrders = requestedEventOrders;
+  if (!liveOrders) {
+    const starts = scopedSessions.map((session) => Date.parse(String(session.startedAt || session.scheduledStartAt || session.createdAt || ""))).filter(Number.isFinite);
+    const earliest = starts.length ? Math.min(...starts) : now - 7 * 86_400_000;
+    liveOrders = await postgres.listOrders({ channel: "tiktok_live", dateFrom: new Date(earliest - 86_400_000).toISOString().slice(0, 10), includeOpenWork: true, limit: 50000 });
+  }
   const priorLinkSignatures = new Map(liveOrders.map((order) => [stableLiveOrderKey(order), liveSessionOrderLinkSignature(order)]));
   await enrichLiveOrderCatalogIdentities(liveOrders, "tiktok_live");
   const sourceLinkedInputs = new Map();
@@ -14128,7 +14134,9 @@ async function reconcileTikTokLiveSessionsFromOrders(options = {}) {
   }).map(async (session) => {
     const [sourcePool, eventOrders] = await Promise.all([
       liveSessionPurchaseOrderPool(session),
-      relatedLiveSessionOrders(session, { readLimit: 50000 })
+      requestedEventOrders && String(session.id || "").toLowerCase() === requestedSessionId
+        ? Promise.resolve(requestedEventOrders)
+        : relatedLiveSessionOrders(session, { readLimit: 50000 })
     ]);
     sourceLinkedInputs.set(String(session.id || ""), { sourcePool, eventOrders });
   }));
