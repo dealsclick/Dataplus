@@ -15453,18 +15453,21 @@ async function findPurchaseOrderByExternalReference(vendorId, reference) {
 async function searchUniversal(query, options = {}) {
   const client = getPool();
   const value = nullableString(query);
-  if (!client || !value) return { products: [], orders: [], purchaseOrders: [] };
+  if (!client || !value) return { products: [], orders: [], purchaseOrders: [], batches: [] };
   await initRelationalSchema();
 
   const limit = Math.max(1, Math.min(12, Number(options.limit || 6)));
   const normalized = value.toLowerCase();
+  const compactSearch = normalized.replace(/[^a-z0-9]+/g, "");
+  const compactBatchNumber = compactSearch.replace(/^batch/, "");
+  const normalizedBatchSearch = /^\d+$/.test(compactBatchNumber) ? `batch${compactBatchNumber}` : compactSearch;
   if (/^[a-z0-9][a-z0-9._#\/-]*$/i.test(value)) {
     const [quickProducts, quickOperations] = await Promise.all([
       quickSearchProducts(value, { limit }),
       quickSearchOperations(value, { limit })
     ]);
-    if (quickProducts.length || quickOperations.orders.length || quickOperations.purchaseOrders.length) {
-      return { products: quickProducts, orders: quickOperations.orders, purchaseOrders: quickOperations.purchaseOrders };
+    if (quickProducts.length || quickOperations.orders.length || quickOperations.purchaseOrders.length || quickOperations.batches.length) {
+      return { products: quickProducts, orders: quickOperations.orders, purchaseOrders: quickOperations.purchaseOrders, batches: quickOperations.batches };
     }
   }
   const contains = `%${normalized}%`;
@@ -15517,7 +15520,7 @@ async function searchUniversal(query, options = {}) {
     productRows.push(...fuzzyProduct.rows);
   }
 
-  const [orders, purchaseOrders] = await Promise.all([
+  const [orders, purchaseOrders, batches] = await Promise.all([
     client.query(`
       select o.order_id, o.order_number, o.internal_order_number, o.marketplace_order_id,
         o.buyer, o.buyer_email, o.tracking_number, o.status, o.source, o.channel_source,
@@ -15569,10 +15572,23 @@ async function searchUniversal(query, options = {}) {
       order by case when lower(coalesce(po.po_number, '')) = $3 then 0 else 1 end,
         coalesce(po.created_at, po.updated_at) desc
       limit $4
-    `, [startsWith, contains, normalized, limit])
+    `, [startsWith, contains, normalized, limit]),
+    client.query(`
+      select b.batch_id, b.batch_number, b.status, b.phase, b.warehouse_status,
+        b.created_at, b.updated_at,
+        (select count(*)::int from fulfillment_label_batch_rows r where r.batch_id = b.batch_id) as label_count
+      from fulfillment_label_batches b
+      where lower(coalesce(b.batch_number, '')) like $1
+        or lower(coalesce(b.batch_id, '')) like $1
+        or regexp_replace(lower(coalesce(b.batch_number, b.batch_id, '')), '[^a-z0-9]+', '', 'g') like $3
+      order by case when lower(coalesce(b.batch_number, '')) = $2
+          or regexp_replace(lower(coalesce(b.batch_number, b.batch_id, '')), '[^a-z0-9]+', '', 'g') = $4 then 0 else 1 end,
+        coalesce(b.created_at, b.updated_at) desc
+      limit $5
+    `, [startsWith, normalized, `${normalizedBatchSearch}%`, normalizedBatchSearch, limit])
   ]);
 
-  return { products: productRows, orders: orders.rows, purchaseOrders: purchaseOrders.rows };
+  return { products: productRows, orders: orders.rows, purchaseOrders: purchaseOrders.rows, batches: batches.rows };
 }
 
 async function quickSearchProducts(query, options = {}) {
@@ -15665,7 +15681,7 @@ async function quickSearchProducts(query, options = {}) {
 async function quickSearchOperations(query, options = {}) {
   const client = getPool();
   const value = nullableString(query);
-  if (!client || !value) return { orders: [], purchaseOrders: [], audits: [] };
+  if (!client || !value) return { orders: [], purchaseOrders: [], audits: [], batches: [] };
   await initRelationalSchema();
 
   const limit = Math.max(1, Math.min(20, Number(options.limit || 10)));
@@ -15678,7 +15694,10 @@ async function quickSearchOperations(query, options = {}) {
   const auditCompact = compact.replace(/^audit/, "a");
   const normalizedAuditCompact = /^\d+$/.test(auditCompact) ? `a${auditCompact}` : auditCompact;
   const auditStartsWith = /^a\d+$/.test(normalizedAuditCompact) ? `${normalizedAuditCompact}%` : "__no_warehouse_audit_match__%";
-  const [orders, purchaseOrders, audits] = await Promise.all([
+  const batchNumber = compact.replace(/^batch/, "");
+  const normalizedBatchCompact = /^\d+$/.test(batchNumber) ? `batch${batchNumber}` : compact;
+  const batchStartsWith = normalizedBatchCompact ? `${normalizedBatchCompact}%` : "__no_shipping_batch_match__%";
+  const [orders, purchaseOrders, audits, batches] = await Promise.all([
     client.query(`
       select o.order_id, o.order_number, o.internal_order_number, o.marketplace_order_id,
         o.buyer, o.status, o.source, o.channel_source,
@@ -15753,9 +15772,20 @@ async function quickSearchOperations(query, options = {}) {
       ) = $2 then 0 else 1 end,
         coalesce(a.updated_at, a.created_at) desc
       limit $3
-    `, [auditStartsWith, normalizedAuditCompact, limit])
+    `, [auditStartsWith, normalizedAuditCompact, limit]),
+    client.query(`
+      select b.batch_id, b.batch_number, b.status, b.phase, b.warehouse_status,
+        b.created_at, b.updated_at,
+        (select count(*)::int from fulfillment_label_batch_rows r where r.batch_id = b.batch_id) as label_count,
+        'Shipping batch' as match_label
+      from fulfillment_label_batches b
+      where regexp_replace(lower(coalesce(b.batch_number, b.batch_id, '')), '[^a-z0-9]+', '', 'g') like $1
+      order by case when regexp_replace(lower(coalesce(b.batch_number, b.batch_id, '')), '[^a-z0-9]+', '', 'g') = $2 then 0 else 1 end,
+        coalesce(b.created_at, b.updated_at) desc
+      limit $3
+    `, [batchStartsWith, normalizedBatchCompact, limit])
   ]);
-  return { orders: orders.rows, purchaseOrders: purchaseOrders.rows, audits: audits.rows };
+  return { orders: orders.rows, purchaseOrders: purchaseOrders.rows, audits: audits.rows, batches: batches.rows };
 }
 
 function normalizedPurchaseOrderLookupNumber(value) {

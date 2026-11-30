@@ -81,6 +81,7 @@ const LiveSessionsRoute = lazy(() => import("./components/live-sessions-route").
 const loadFulfillmentRoute = () => import("./components/fulfillment-route")
 const FulfillmentPage = lazy(() => loadFulfillmentRoute().then((module) => ({ default: module.FulfillmentPage })))
 const ShippingBatchesPage = lazy(() => loadFulfillmentRoute().then((module) => ({ default: module.ShippingBatchesPage })))
+const ShippingBatchDetailPage = lazy(() => loadFulfillmentRoute().then((module) => ({ default: module.ShippingBatchDetailPage })))
 const JobsPage = lazy(() => import("./components/jobs-route").then((module) => ({ default: module.JobsPage })))
 const JobDetailPage = lazy(() => import("./components/jobs-route").then((module) => ({ default: module.JobDetailPage })))
 const OverviewPage = lazy(() => import("./components/overview-route").then((module) => ({ default: module.OverviewPage })))
@@ -247,7 +248,7 @@ export type WorkerStatus = {
 }
 
 type UniversalSearchResult = {
-  type: "product" | "order" | "purchase-order" | "draft" | "vendor" | "return"
+  type: "product" | "order" | "purchase-order" | "shipping-batch" | "draft" | "vendor" | "return"
   id: string
   title: string
   subtitle?: string
@@ -280,7 +281,7 @@ export type QuickProductResult = {
 }
 
 type QuickOperationResult = {
-  type: "order" | "purchase-order" | "audit"
+  type: "order" | "purchase-order" | "audit" | "shipping-batch"
   id: string
   title: string
   marketplaceNumber?: string
@@ -2933,6 +2934,7 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
     { label: "Sales reports", view: "sales-reports" as AppView, path: "/reports/sales" },
     { label: "Shipping report", view: "shipping-reports" as AppView, path: "/reports/shipping" },
     { label: "Fulfillment", view: "fulfillment" as AppView, path: "/fulfillment" },
+    { label: "Shipping batches", view: "fulfillment" as AppView, path: "/fulfillment/batches" },
     { label: "Purchasing", view: "purchasing" as AppView, path: "/purchasing" },
     { label: "Supplier PO reconciliation", view: "purchasing" as AppView, path: "/purchasing/reconciliation" },
     { label: "Products", view: "catalog" as AppView, path: "/products" },
@@ -2970,7 +2972,7 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
     const query = quickFindQuery.trim()
     const operation = quickOperationsResults[0]
     const product = quickFindProducts[0]
-    const operationsFirst = /^\d|^(?:po|ctech|a|audit|ret|rma|vr|job)(?:\s|[-#])/i.test(query) || (operation?.type === "purchase-order" && /ctech/i.test(operation.matchLabel || ""))
+    const operationsFirst = /^\d|^(?:po|ctech|a|audit|batch|ret|rma|vr|job)(?:\s|[-#])/i.test(query) || (operation?.type === "purchase-order" && /ctech/i.test(operation.matchLabel || ""))
     if (operationsFirst && operation) return window.location.assign(operation.href)
     if (product) return window.location.assign(`/products/${encodeURIComponent(product.sku)}`)
     if (operation) window.location.assign(operation.href)
@@ -3085,7 +3087,7 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
                   <PopoverTrigger asChild>
                     <div className="relative min-w-0 flex-1 sm:w-56 sm:flex-none lg:w-72">
                       <Search className="pointer-events-none absolute left-2.5 top-2.5 size-4 text-muted-foreground" />
-                      <Input value={quickFindQuery} onFocus={() => setQuickFindOpen(true)} onChange={(event) => { setQuickFindQuery(event.target.value); setQuickFindOpen(true) }} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); openFirstQuickFindResult() } }} className="h-9 bg-background pl-8 pr-16 text-sm" placeholder="Quick find SKU, order, CTech PO, or audit" aria-label="Quick find SKU, order, CTech PO, or audit" />
+                      <Input value={quickFindQuery} onFocus={() => setQuickFindOpen(true)} onChange={(event) => { setQuickFindQuery(event.target.value); setQuickFindOpen(true) }} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); openFirstQuickFindResult() } }} className="h-9 bg-background pl-8 pr-16 text-sm" placeholder="Quick find SKU, order, PO, audit, or batch" aria-label="Quick find SKU, order, purchase order, audit, or shipping batch" />
                       <div className="absolute right-1 top-1 flex items-center gap-0.5">
                         {quickFindSearching ? <span className="grid size-6 place-items-center"><Loader2 className="pointer-events-none size-3.5 animate-spin text-muted-foreground" /></span> : quickFindQuery ? <button type="button" className="grid size-6 place-items-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground" title="Clear quick find" aria-label="Clear quick find" onClick={(event) => { event.stopPropagation(); setQuickFindQuery(""); setQuickFindProducts([]); setQuickOperationsResults([]) }}><X className="size-3.5" /></button> : null}
                         <QuickFindBarcodeScanner onScan={(barcode) => { void quickFindScannedBarcode(barcode) }} />
@@ -3093,7 +3095,7 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
                     </div>
                   </PopoverTrigger>
                   <PopoverContent align="end" onOpenAutoFocus={(event) => event.preventDefault()} className="w-[min(34rem,calc(100vw-1rem))] p-0">
-                    <div className="max-h-96 overflow-y-auto p-1">{quickFindQuery.trim().length < 2 ? <p className="p-3 text-sm text-muted-foreground">Type or scan a SKU, alias, internal order, marketplace order, DataPlus or CTech PO, or audit number.</p> : quickFindSearching ? <p className="flex items-center gap-2 p-3 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Searching...</p> : quickFindProducts.length || quickOperationsResults.length ? <>{quickOperationsResults.length ? <div><p className="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase text-muted-foreground">Orders, POs, and audits</p>{quickOperationsResults.map((result) => <button key={`${result.type}-${result.id}`} type="button" className="flex w-full items-center gap-3 rounded-sm px-3 py-2 text-left hover:bg-muted" onClick={() => window.location.assign(result.href)}>{result.type === "purchase-order" ? <Boxes className="size-4 shrink-0 text-muted-foreground" /> : result.type === "audit" ? <CheckCircle2 className="size-4 shrink-0 text-muted-foreground" /> : <ShoppingBag className="size-4 shrink-0 text-muted-foreground" />}<div className="min-w-0 flex-1"><div className="flex items-center gap-2"><span className="font-medium">{result.title}</span><Badge variant="outline" className="px-1.5 py-0 text-[10px]">{result.matchLabel || (result.type === "purchase-order" ? "PO" : result.type === "audit" ? "Audit" : "Order")}</Badge></div>{result.channelOrderId ? <p className="truncate text-xs text-muted-foreground">Walmart order {result.channelOrderId}</p> : null}{result.channelPoNumber ? <p className="truncate text-xs text-muted-foreground">Walmart PO {result.channelPoNumber}</p> : result.marketplaceNumber && result.marketplaceNumber !== result.title ? <p className="truncate text-xs text-muted-foreground">Marketplace {result.marketplaceNumber}</p> : null}<p className="truncate text-xs text-muted-foreground">{result.subtitle || "No additional details"}</p></div></button>)}</div> : null}{quickFindProducts.length ? <div><p className="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase text-muted-foreground">Products</p>{quickFindProducts.map((product) => <button key={product.id || product.sku} type="button" className="flex w-full items-center gap-3 rounded-sm px-3 py-2 text-left hover:bg-muted" onClick={() => window.location.assign(`/products/${encodeURIComponent(product.sku)}`)}><PackageSearch className="size-4 shrink-0 text-muted-foreground" /><div className="min-w-0 flex-1"><div className="flex items-center gap-2"><span className="font-mono text-xs font-semibold">{product.sku}</span><Badge variant="outline" className="px-1.5 py-0 text-[10px]">{product.matchLabel || "Product"}</Badge></div><p className="truncate text-sm">{product.title}</p><p className="truncate text-xs text-muted-foreground">{[product.brand, product.supplier].filter(Boolean).join(" · ") || "Catalog product"}</p></div><span className="shrink-0 text-xs text-muted-foreground">{numberLabel(product.qty)} available</span></button>)}</div> : null}</> : <p className="p-3 text-sm text-muted-foreground">No matching SKU, order, purchase order, or audit.</p>}</div>
+                    <div className="max-h-96 overflow-y-auto p-1">{quickFindQuery.trim().length < 2 ? <p className="p-3 text-sm text-muted-foreground">Type or scan a SKU, alias, internal order, marketplace order, DataPlus or CTech PO, audit number, or batch number.</p> : quickFindSearching ? <p className="flex items-center gap-2 p-3 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Searching...</p> : quickFindProducts.length || quickOperationsResults.length ? <>{quickOperationsResults.length ? <div><p className="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase text-muted-foreground">Orders, POs, audits, and batches</p>{quickOperationsResults.map((result) => <button key={`${result.type}-${result.id}`} type="button" className="flex w-full items-center gap-3 rounded-sm px-3 py-2 text-left hover:bg-muted" onClick={() => window.location.assign(result.href)}>{result.type === "purchase-order" ? <Boxes className="size-4 shrink-0 text-muted-foreground" /> : result.type === "audit" ? <CheckCircle2 className="size-4 shrink-0 text-muted-foreground" /> : result.type === "shipping-batch" ? <Truck className="size-4 shrink-0 text-muted-foreground" /> : <ShoppingBag className="size-4 shrink-0 text-muted-foreground" />}<div className="min-w-0 flex-1"><div className="flex items-center gap-2"><span className="font-medium">{result.title}</span><Badge variant="outline" className="px-1.5 py-0 text-[10px]">{result.matchLabel || (result.type === "purchase-order" ? "PO" : result.type === "audit" ? "Audit" : result.type === "shipping-batch" ? "Batch" : "Order")}</Badge></div>{result.channelOrderId ? <p className="truncate text-xs text-muted-foreground">Walmart order {result.channelOrderId}</p> : null}{result.channelPoNumber ? <p className="truncate text-xs text-muted-foreground">Walmart PO {result.channelPoNumber}</p> : result.marketplaceNumber && result.marketplaceNumber !== result.title ? <p className="truncate text-xs text-muted-foreground">Marketplace {result.marketplaceNumber}</p> : null}<p className="truncate text-xs text-muted-foreground">{result.subtitle || "No additional details"}</p></div></button>)}</div> : null}{quickFindProducts.length ? <div><p className="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase text-muted-foreground">Products</p>{quickFindProducts.map((product) => <button key={product.id || product.sku} type="button" className="flex w-full items-center gap-3 rounded-sm px-3 py-2 text-left hover:bg-muted" onClick={() => window.location.assign(`/products/${encodeURIComponent(product.sku)}`)}><PackageSearch className="size-4 shrink-0 text-muted-foreground" /><div className="min-w-0 flex-1"><div className="flex items-center gap-2"><span className="font-mono text-xs font-semibold">{product.sku}</span><Badge variant="outline" className="px-1.5 py-0 text-[10px]">{product.matchLabel || "Product"}</Badge></div><p className="truncate text-sm">{product.title}</p><p className="truncate text-xs text-muted-foreground">{[product.brand, product.supplier].filter(Boolean).join(" · ") || "Catalog product"}</p></div><span className="shrink-0 text-xs text-muted-foreground">{numberLabel(product.qty)} available</span></button>)}</div> : null}</> : <p className="p-3 text-sm text-muted-foreground">No matching SKU, order, purchase order, audit, or shipping batch.</p>}</div>
                   </PopoverContent>
                 </Popover>
                 <Button variant="ghost" size="icon" className="md:hidden" onClick={() => setCommandOpen(true)} title="Search workspace" aria-label="Search workspace"><Search className="size-5" /></Button>
@@ -3148,9 +3150,9 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
 
           <Dialog open={commandOpen} onOpenChange={(open) => { setCommandOpen(open); if (!open) setUniversalQuery("") }}>
             <DialogContent className="app-command-dialog overflow-hidden p-0 sm:max-w-xl">
-              <DialogHeader className="sr-only"><DialogTitle>Search DataPlus</DialogTitle><DialogDescription>Search products, orders, customers, tracking numbers, purchase orders, and draft quotes.</DialogDescription></DialogHeader>
+              <DialogHeader className="sr-only"><DialogTitle>Search DataPlus</DialogTitle><DialogDescription>Search products, orders, customers, tracking numbers, purchase orders, shipping batches, and draft quotes.</DialogDescription></DialogHeader>
               <Command shouldFilter={false}>
-                <CommandInput autoFocus value={universalQuery} onValueChange={setUniversalQuery} placeholder="Search SKU, UPC, customer, tracking, order, or PO..." />
+                <CommandInput autoFocus value={universalQuery} onValueChange={setUniversalQuery} placeholder="Search SKU, customer, tracking, order, PO, or batch..." />
                 <CommandList>
                   {!universalQuery.trim() && <>
                     <CommandGroup heading="Navigate">
@@ -3163,11 +3165,11 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
                   </>}
                   {universalQuery.trim().length === 1 && <p className="px-3 py-6 text-center text-sm text-muted-foreground">Type at least two characters to search records.</p>}
                   {universalQuery.trim().length >= 2 && universalSearching && <p className="flex items-center gap-2 px-3 py-4 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Searching DataPlus...</p>}
-                  {universalQuery.trim().length >= 2 && !universalSearching && universalResults.length === 0 && <CommandEmpty>No matching products, orders, customers, tracking numbers, POs, quotes, vendors, or returns.</CommandEmpty>}
+                  {universalQuery.trim().length >= 2 && !universalSearching && universalResults.length === 0 && <CommandEmpty>No matching products, orders, customers, tracking numbers, POs, batches, quotes, vendors, or returns.</CommandEmpty>}
                   {universalResults.length > 0 && <CommandGroup heading="Records">
                     {universalResults.map((result) => {
-                      const ResultIcon = result.type === "product" ? PackageSearch : result.type === "order" ? ShoppingBag : result.type === "purchase-order" ? Boxes : result.type === "vendor" ? Store : result.type === "return" ? Archive : FileText
-                      const label = result.type === "purchase-order" ? "Purchase order" : result.type === "draft" ? "Draft quote" : result.type
+                      const ResultIcon = result.type === "product" ? PackageSearch : result.type === "order" ? ShoppingBag : result.type === "purchase-order" ? Boxes : result.type === "shipping-batch" ? Truck : result.type === "vendor" ? Store : result.type === "return" ? Archive : FileText
+                      const label = result.type === "purchase-order" ? "Purchase order" : result.type === "shipping-batch" ? "Shipping batch" : result.type === "draft" ? "Draft quote" : result.type
                       return <CommandItem key={`${result.type}-${result.id}`} value={`${result.title} ${result.subtitle || ""}`} onSelect={() => { setCommandOpen(false); window.location.assign(result.href) }}>
                         <ResultIcon className="size-4 shrink-0 text-muted-foreground" />
                         <div className="min-w-0 flex-1"><div className="flex min-w-0 items-center gap-2"><p className="truncate font-medium">{highlightSearchMatch(result.title, universalQuery)}</p>{result.matchLabel && <Badge variant="outline" className="shrink-0 px-1.5 py-0 text-[10px] font-medium">Matched {result.matchLabel}</Badge>}</div><p className="truncate text-xs text-muted-foreground">{highlightSearchMatch(result.subtitle || "No additional details", universalQuery)}</p></div>
@@ -3265,7 +3267,7 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
                 {view === "shipping-reports" && <ShippingReportsPage />}
                 {view === "warehouse" && <WarehouseWorkspace warehouses={state.warehouses || []} />}
                 {view === "live-sessions" && <LiveSessionsRoute warehouses={state.warehouses || []} operatorName={authUser.name || authUser.username || "Warehouse user"} />}
-                {view === "fulfillment" && (window.location.pathname.replace(/\/+$/, "") === "/fulfillment/batches" ? <ShippingBatchesPage /> : <FulfillmentPage />)}
+                {view === "fulfillment" && (/^\/fulfillment\/batches\/[^/]+\/?$/.test(window.location.pathname) ? <ShippingBatchDetailPage /> : window.location.pathname.replace(/\/+$/, "") === "/fulfillment/batches" ? <ShippingBatchesPage /> : <FulfillmentPage />)}
                 {view === "purchasing" && <PurchasingRouter operatorName={authUser.name || authUser.username || "Buyer"} />}
                 {view === "po-detail" && <PurchaseOrderDetailPage operatorName={authUser.name || authUser.username || "Buyer"} />}
                 {view === "order-detail" && <OrderDetailWorkspace />}

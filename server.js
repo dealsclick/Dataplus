@@ -61938,7 +61938,7 @@ async function handleApi(req, res) {
     const query = String(url.searchParams.get("q") || "").trim();
     const limit = Math.max(1, Math.min(20, Number(url.searchParams.get("limit") || 10) || 10));
     if (query.length < 2) return sendJson(res, 200, { results: [] });
-    let rows = { orders: [], purchaseOrders: [], audits: [] };
+    let rows = { orders: [], purchaseOrders: [], audits: [], batches: [] };
     if (postgres.isPostgresEnabled()) {
       rows = await postgres.quickSearchOperations(query, { limit });
     } else {
@@ -61960,6 +61960,12 @@ async function handleApi(req, res) {
         const auditReference = shortWarehouseAuditReference(audit.auditNumber, audit.id).toLowerCase();
         return auditReference.startsWith(auditNeedle) || [audit.auditNumber, audit.id].some(startsWithLookup);
       }).slice(0, limit);
+      const batchNeedle = /^\d+$/.test(compactNeedle) ? `batch${compactNeedle}` : compactNeedle;
+      rows.batches = (db.fulfillmentLabelBatches || []).filter((batch) => [batch.batchNumber, batch.id]
+        .some((value) => {
+          const compactValue = String(value || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+          return compactValue.startsWith(batchNeedle);
+        })).slice(0, limit);
     }
     const results = [
       ...(rows.orders || []).map((order) => ({
@@ -61994,7 +62000,20 @@ async function handleApi(req, res) {
           matchLabel: String(audit.match_label || "Warehouse audit"),
           href: `/warehouse/audits/${encodeURIComponent(title || id)}`
         };
-      })
+      }),
+      ...(rows.batches || []).map((batch) => ({
+        type: "shipping-batch",
+        id: String(batch.batch_id || batch.id || ""),
+        title: String(batch.batch_number || batch.batchNumber || "Shipping batch"),
+        marketplaceNumber: "",
+        subtitle: [
+          Number(batch.label_count || 0) ? `${Number(batch.label_count).toLocaleString()} label${Number(batch.label_count) === 1 ? "" : "s"}` : "",
+          String(batch.warehouse_status || batch.warehouseStatus || "open") === "closed" ? "Closed" : "Open",
+          String(batch.status || "").replace(/_/g, " ")
+        ].filter(Boolean).join(" · "),
+        matchLabel: String(batch.match_label || "Shipping batch"),
+        href: `/fulfillment/batches/${encodeURIComponent(String(batch.batch_number || batch.batchNumber || batch.batch_id || batch.id || ""))}`
+      }))
     ].filter((result) => result.id).slice(0, limit * 2);
     return sendJson(res, 200, { results });
   }
@@ -62003,14 +62022,14 @@ async function handleApi(req, res) {
     const query = String(url.searchParams.get("q") || "").trim();
     const limit = Math.max(1, Math.min(12, Number(url.searchParams.get("limit") || 6) || 6));
     if (query.length < 2) return sendJson(res, 200, { results: [] });
-    const cacheKey = `dataplus:universal-search:v6:${crypto.createHash("sha1").update(`${query.toLowerCase()}:${limit}`).digest("hex")}`;
+    const cacheKey = `dataplus:universal-search:v7:${crypto.createHash("sha1").update(`${query.toLowerCase()}:${limit}`).digest("hex")}`;
     const cached = await redisCache.getJson(cacheKey);
     if (cached) return sendJson(res, 200, { ...cached, cached: true });
 
     const needle = query.toLowerCase();
     const includes = (value) => String(value || "").toLowerCase().includes(needle);
     const matchedField = (fields) => fields.find(([, value]) => includes(value))?.[0] || "Record";
-    let relational = { products: [], orders: [], purchaseOrders: [] };
+    let relational = { products: [], orders: [], purchaseOrders: [], batches: [] };
     let drafts = [];
     let vendors = [];
     let returns = [];
@@ -62026,6 +62045,7 @@ async function handleApi(req, res) {
       relational.products = (db.inventory || []).filter((item) => [item.sku, item.title, item.marketplaceTitle, item.barcode, item.vendorSku].some(includes)).slice(0, limit);
       relational.orders = (db.orders || []).filter((order) => [order.orderNumber, order.internalOrderNumber, order.marketplaceOrderId, order.marketplaceOrderNumber, order.external?.customerOrderId, order.external?.purchaseOrderId, order.buyer, order.buyerEmail, order.trackingNumber].some(includes)).slice(0, limit);
       relational.purchaseOrders = (db.purchaseOrders || []).filter((po) => [po.poNumber, po.supplier].some(includes)).slice(0, limit);
+      relational.batches = (db.fulfillmentLabelBatches || []).filter((batch) => [batch.batchNumber, batch.id].some(includes)).slice(0, limit);
       drafts = db.orderDrafts || [];
       vendors = db.vendors || [];
       returns = db.returns || [];
@@ -62064,6 +62084,18 @@ async function handleApi(req, res) {
         subtitle: [po.supplier, po.ctech_id ? `CTech ${po.ctech_id}` : "", po.supplier_order_number ? `Supplier ${po.supplier_order_number}` : "", po.warehouse_name, po.status].filter(Boolean).join(" · "),
         matchLabel: String(po.match_label || matchedField([["PO number", po.po_number || po.poNumber], ["Supplier", po.supplier]])),
         href: `/purchase-orders/${encodeURIComponent(String(po.po_id || po.id || ""))}`
+      })),
+      ...(relational.batches || []).map((batch) => ({
+        type: "shipping-batch",
+        id: String(batch.batch_id || batch.id || ""),
+        title: String(batch.batch_number || batch.batchNumber || "Shipping batch"),
+        subtitle: [
+          Number(batch.label_count || 0) ? `${Number(batch.label_count).toLocaleString()} label${Number(batch.label_count) === 1 ? "" : "s"}` : "",
+          String(batch.warehouse_status || batch.warehouseStatus || "open") === "closed" ? "Closed" : "Open",
+          String(batch.status || "").replace(/_/g, " ")
+        ].filter(Boolean).join(" · "),
+        matchLabel: String(batch.match_label || matchedField([["Batch number", batch.batch_number || batch.batchNumber], ["Batch ID", batch.batch_id || batch.id]])),
+        href: `/fulfillment/batches/${encodeURIComponent(String(batch.batch_number || batch.batchNumber || batch.batch_id || batch.id || ""))}`
       })),
       ...draftRows.map((draft) => ({
         type: "draft",
@@ -62365,6 +62397,19 @@ async function handleApi(req, res) {
     return sendJson(res, 410, {
       error: "This legacy fulfillment feed has been retired.",
       replacement: "/api/fulfillment/console"
+    });
+  }
+
+  const shippingBatchDetailMatch = url.pathname.match(/^\/api\/fulfillment\/shipping-batches\/([^/]+)$/);
+  if (req.method === "GET" && shippingBatchDetailMatch && postgres.isPostgresEnabled()) {
+    const reference = decodeURIComponent(shippingBatchDetailMatch[1] || "").trim();
+    const state = await readFulfillmentLabelPurchaseState(reference);
+    const batch = state.batches?.[0] || null;
+    if (!batch) return sendJson(res, 404, { error: `Shipping batch ${reference || "requested"} was not found.` });
+    return sendJson(res, 200, {
+      batch: batchSummary(batch),
+      printQueue: state.printQueue || [],
+      generatedAt: new Date().toISOString()
     });
   }
 
@@ -69646,8 +69691,7 @@ async function handleApi(req, res) {
     }
     if (invalidatedRates) await postgres.writeStateDocuments({ fulfillmentLabelBatches: fulfillmentState.batches.slice(0, 1000) });
     invalidateFulfillmentConsoleSnapshot(affectedOrderIds);
-    const projectionUpdated = await drainFulfillmentConsoleProjectionPatches();
-    return sendJson(res, 200, { order, route, package: order.package, shipmentGroupPackage: order.shipmentGroupPackage || null, affectedOrderIds, productDefault, warning: productDefaultWarning, projectionUpdated, message: body.markReady === true ? "Order is ready to ship. A pick list is optional." : shipmentGroupId ? `Final package saved for all ${affectedOrderIds.length} orders in shipment group ${shipmentGroupId}.` : productDefault ? `Package details saved as the default for ${productDefault.sku}. Readiness is updated.` : productDefaultWarning || "Package details saved. Readiness is updated." });
+    return sendJson(res, 200, { order, route, package: order.package, shipmentGroupPackage: order.shipmentGroupPackage || null, affectedOrderIds, productDefault, warning: productDefaultWarning, projectionUpdated: false, projectionPending: true, message: body.markReady === true ? "Order is ready to ship. A pick list is optional." : shipmentGroupId ? `Final package saved for all ${affectedOrderIds.length} orders in shipment group ${shipmentGroupId}.` : productDefault ? `Package details saved as the default for ${productDefault.sku}. Readiness is updated.` : productDefaultWarning || "Package details saved. Readiness is updated." });
   }
 
   if (req.method === "POST" && parts[0] === "api" && parts[1] === "fulfillment" && parts[2] === "exceptions" && parts[3] && parts[4] === "resolve" && postgres.isPostgresEnabled()) {
@@ -71515,12 +71559,11 @@ async function handleApi(req, res) {
     }
     const affectedOrderIds = [...existingMembers, ...groupOrders].map((candidate) => candidate.id);
     invalidateFulfillmentConsoleSnapshot(affectedOrderIds);
-    const projectionUpdated = await drainFulfillmentConsoleProjectionPatches();
     const primaryRouteIds = (Array.isArray(primaryOrder.fulfillmentRoutes) ? primaryOrder.fulfillmentRoutes : [])
       .filter((route) => String(route.type || "warehouse").toLowerCase() === "warehouse" && !["shipped", "fulfilled", "delivered", "canceled", "cancelled"].includes(String(route.status || "").toLowerCase()))
       .map((route) => String(route.id || "").trim())
       .filter(Boolean);
-    return sendJson(res, 200, { groupId, primaryOrderId, primaryRouteIds, orders: groupOrders, packageAssessment, cartonizationPreview, projectionUpdated, message: `${groupOrders.length} orders grouped for one shipment. ${cartonizationPreview.reason || "Review the final carton before buying the label."}` });
+    return sendJson(res, 200, { groupId, primaryOrderId, primaryRouteIds, orders: groupOrders, packageAssessment, cartonizationPreview, projectionUpdated: false, projectionPending: true, message: `${groupOrders.length} orders grouped for one shipment. ${cartonizationPreview.reason || "Review the final carton before buying the label."}` });
   }
 
   if (req.method === "POST" && parts[0] === "api" && parts[1] === "orders" && parts[2] && parts[3] === "shipment-group" && parts[4] === "apply-shipment" && postgres.isPostgresEnabled()) {
