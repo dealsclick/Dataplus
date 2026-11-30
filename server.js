@@ -59861,13 +59861,12 @@ async function handleApi(req, res) {
     }
     const settings = await readRuntimeSystemSettings(dbCache.data?.systemSettings || {});
     const user = credentialType === "pin" ? systemUserByUsername(settings.systemUsers, login) : systemUserByLogin(settings.systemUsers, login);
-    const warehousePinAllowed = credentialType === "pin" && body.warehouseLogin === true && userCanOperateWarehouse(user || {});
     const credentialsValid = user?.status === "active" && (credentialType === "pin"
-      ? warehousePinAllowed && verifyWarehousePin(user, credential)
+      ? verifyWarehousePin(user, credential)
       : verifyUserPassword(user, credential));
     if (!credentialsValid) {
       recordAuthLoginFailure(failureKey);
-      return sendJson(res, 401, { error: credentialType === "pin" ? "Invalid username or warehouse PIN." : "Invalid username or password." });
+      return sendJson(res, 401, { error: credentialType === "pin" ? "Invalid username or PIN." : "Invalid username or password." });
     }
     clearAuthLoginFailures(failureKey);
     const token = crypto.randomBytes(32).toString("base64url");
@@ -59890,7 +59889,7 @@ async function handleApi(req, res) {
     if (dbCache.data) dbCache.data.systemSettings = systemSettings;
     setAuthCookie(res, token, credentialType === "pin" ? 12 * 60 * 60 : 14 * 24 * 60 * 60);
     const nextUser = systemSettings.systemUsers.find((candidate) => candidate.id === user.id) || user;
-    void recordUserActivity(req, nextUser, { eventType: "sign_in", action: credentialType === "pin" ? "Signed in with warehouse PIN" : "Signed in", sessionId: authSessionPublicId(token), scope: { tenantId: LEGACY_TENANT, companyId: LEGACY_COMPANY } });
+    void recordUserActivity(req, nextUser, { eventType: "sign_in", action: credentialType === "pin" ? "Signed in with PIN" : "Signed in", sessionId: authSessionPublicId(token), scope: { tenantId: LEGACY_TENANT, companyId: LEGACY_COMPANY } });
     return sendJson(res, 200, { authenticated: true, user: publicAuthUser(nextUser, await authFeatureAccess(nextUser)), permissionAreas: AUTH_PERMISSION_AREAS });
   }
 
@@ -59957,8 +59956,11 @@ async function handleApi(req, res) {
   }
   const ownPasswordMatch = req.method === "POST" && url.pathname.match(/^\/api\/users\/([^/]+)\/password$/);
   const changingOwnPassword = Boolean(ownPasswordMatch && decodeURIComponent(ownPasswordMatch[1]) === authUser.id);
+  const ownPinMatch = req.method === "POST" && url.pathname.match(/^\/api\/users\/([^/]+)\/warehouse-credentials$/);
+  const creatingOwnPin = Boolean(ownPinMatch && decodeURIComponent(ownPinMatch[1]) === authUser.id);
+  const changingOwnCredentials = changingOwnPassword || creatingOwnPin;
   const { area: requiredArea, action: requiredAction } = authRequirementForRequest(req, url, parts);
-  if (!changingOwnPassword && !userCan(authUser, requiredArea, requiredAction)) {
+  if (!changingOwnCredentials && !userCan(authUser, requiredArea, requiredAction)) {
     return sendJson(res, 403, {
       error: `Your account does not have ${requiredAction} access for ${requiredArea || "this area"}.`,
       missingPermission: { area: requiredArea || "", action: requiredAction || "view" }
@@ -59994,11 +59996,11 @@ async function handleApi(req, res) {
   const isSharedSystemRequest = url.pathname === "/api/system/releases"
     || url.pathname.startsWith("/api/system/extensions")
     || (req.method === "GET" && url.pathname === "/api/shipping-providers");
-  if (!changingOwnPassword && !isCollaborationRequest && !isSharedSystemRequest && !isSharedCarrierCredentialRequest && await companyOperationsHandler(req,res,url,authUser)) return;
-  if (!changingOwnPassword && isSharedCarrierCredentialRequest && (postgres.isPostgresEnabled() || companySelection(req))) {
+  if (!changingOwnCredentials && !isCollaborationRequest && !isSharedSystemRequest && !isSharedCarrierCredentialRequest && await companyOperationsHandler(req,res,url,authUser)) return;
+  if (!changingOwnCredentials && isSharedCarrierCredentialRequest && (postgres.isPostgresEnabled() || companySelection(req))) {
     try { await companyStore.authorize(authUser, notificationScope(req)); }
     catch (error) { return sendJson(res, error.statusCode || 503, { error: error.statusCode ? error.message : "Company access could not be verified.", companyWorkspace: "/organization" }); }
-  } else if (!changingOwnPassword && !isSharedSystemRequest && (postgres.isPostgresEnabled() || companySelection(req))) {
+  } else if (!changingOwnCredentials && !isSharedSystemRequest && (postgres.isPostgresEnabled() || companySelection(req))) {
     try {
       if (isCollaborationRequest) await companyStore.authorize(authUser, notificationScope(req));
       else await companyStore.legacyAccess(authUser, companySelection(req));
@@ -60507,8 +60509,9 @@ async function handleApi(req, res) {
 
   const warehouseCredentialsMatch = url.pathname.match(/^\/api\/users\/([^/]+)\/warehouse-credentials$/);
   if (warehouseCredentialsMatch && req.method === "POST") {
-    if (!userCan(authUser, "users.accounts", "passwords")) return sendJson(res, 403, { error: "User credential management access is required." });
     const userId = decodeURIComponent(warehouseCredentialsMatch[1] || "");
+    const settingOwnPin = String(authUser.id || "") === String(userId || "");
+    if (!settingOwnPin && !userCan(authUser, "users.accounts", "passwords")) return sendJson(res, 403, { error: "User credential management access is required." });
     const body = await parseBody(req);
     const pin = String(body.pin || "").trim();
     if (!/^\d{4,8}$/.test(pin)) return sendJson(res, 400, { error: "Warehouse PIN must contain 4 to 8 digits." });
@@ -60516,6 +60519,9 @@ async function handleApi(req, res) {
     const existing = (current.systemUsers || []).find((candidate) => String(candidate.id || "") === userId);
     if (!existing) return notFound(res);
     if (existing.status !== "active") return sendJson(res, 409, { error: "Activate this user before creating warehouse credentials." });
+    if (settingOwnPin && existing.warehousePinHash && existing.warehousePinSalt) {
+      return sendJson(res, 409, { error: "Your PIN is already configured. Ask an administrator to reset it if you need a new one." });
+    }
     const hashedPin = hashUserPassword(pin);
     const updated = {
       ...existing,
@@ -60530,19 +60536,19 @@ async function handleApi(req, res) {
       targetType: "user",
       targetId: updated.id,
       targetName: updated.name || updated.username,
-      message: `Updated the warehouse PIN for ${updated.name || updated.username}.`,
+      message: settingOwnPin ? `Created a sign-in PIN for ${updated.name || updated.username}.` : `Updated the warehouse PIN for ${updated.name || updated.username}.`,
     });
     const systemSettings = writeSystemSettingsStore(current);
     publicStateJsonCache = null;
     if (dbCache.data) dbCache.data.systemSettings = systemSettings;
     void recordUserActivity(req, authUser, {
       eventType: "security",
-      action: "Updated warehouse PIN",
+      action: settingOwnPin ? "Created sign-in PIN" : "Updated warehouse PIN",
       entityType: "user",
       entityId: updated.id,
       metadata: { targetName: updated.name || updated.username },
     });
-    return sendJson(res, 200, { user: publicSystemUser(updated), users: systemSettings.systemUsers.map(publicSystemUser) });
+    return sendJson(res, 200, { user: publicSystemUser(updated), ...(settingOwnPin ? {} : { users: systemSettings.systemUsers.map(publicSystemUser) }) });
   }
 
   const resetPasswordMatch = url.pathname.match(/^\/api\/users\/([^/]+)\/password$/);

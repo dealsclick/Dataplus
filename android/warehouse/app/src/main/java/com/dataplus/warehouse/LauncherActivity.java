@@ -95,6 +95,7 @@ public class LauncherActivity extends Activity {
     private TextView accountButton;
     private TextView backButton;
     private TextView offlineBanner;
+    private LinearLayout pinSetupBanner;
     private TextView scannerStatus;
     private EditText scannerCapture;
     private String screen = "loading";
@@ -293,6 +294,18 @@ public class LauncherActivity extends Activity {
         toolbar.addView(accountButton);
         root.addView(toolbar, Ui.matchWrap());
 
+        pinSetupBanner = Ui.row(this);
+        pinSetupBanner.setGravity(Gravity.CENTER_VERTICAL);
+        pinSetupBanner.setPadding(Ui.dp(this, 12), Ui.dp(this, 9), Ui.dp(this, 10), Ui.dp(this, 9));
+        pinSetupBanner.setBackgroundColor(0xFFFFF7D6);
+        TextView pinSetupMessage = Ui.text(this, "Create your sign-in PIN to use fast login.", 13, 0xFF854D0E, true);
+        pinSetupBanner.addView(pinSetupMessage, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        Button pinSetupAction = Ui.button(this, "Create PIN", false);
+        pinSetupAction.setOnClickListener(view -> showPinSetupDialog());
+        pinSetupBanner.addView(pinSetupAction, new LinearLayout.LayoutParams(Ui.dp(this, 112), Ui.dp(this, 42)));
+        pinSetupBanner.setVisibility(View.GONE);
+        root.addView(pinSetupBanner, Ui.matchWrap());
+
         contentHost = new FrameLayout(this);
         root.addView(contentHost, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 
@@ -365,6 +378,7 @@ public class LauncherActivity extends Activity {
     private void showLogin() {
         screen = "login";
         user = null;
+        refreshPinSetupBanner();
         bottomNav.setVisibility(View.GONE);
         backButton.setVisibility(View.GONE);
         toolbarTitle.setText("Warehouse");
@@ -4426,7 +4440,7 @@ public class LauncherActivity extends Activity {
         page.addView(subtitle);
 
         LinearLayout card = Ui.card(this);
-        card.addView(Ui.text(this, "DataPlus Warehouse 2.4.5", 17, Ui.TEXT, true));
+        card.addView(Ui.text(this, "DataPlus Warehouse 2.4.6", 17, Ui.TEXT, true));
         TextView device = Ui.text(this, "Optimized for G47 · Android " + Build.VERSION.RELEASE, 13, Ui.MUTED, false);
         Ui.margin(device, 0, 5, 0, 15);
         card.addView(device);
@@ -4448,6 +4462,7 @@ public class LauncherActivity extends Activity {
         if (SCREEN_RETURN_RECEIPT.equals(screen)) captureReturnDraftFields();
         PopupMenu menu = new PopupMenu(this, anchor);
         menu.getMenu().add("Refresh");
+        if (!user.optBoolean("warehousePinConfigured")) menu.getMenu().add("Create sign-in PIN");
         menu.getMenu().add("Switch operator");
         menu.getMenu().add("Open full DataPlus");
         menu.getMenu().add("Sign out");
@@ -4460,7 +4475,8 @@ public class LauncherActivity extends Activity {
                 else if (SCREEN_RETURNS.equals(screen)) showReturnsDashboard(true);
                 else if (SCREEN_SCANNER.equals(screen) && currentAudit != null) openAudit(currentAudit.optString("id"));
                 else showDashboard(dashboardMode, true);
-            } else if ("Switch operator".equals(title)) showOperatorSwitcher();
+            } else if ("Create sign-in PIN".equals(title)) showPinSetupDialog();
+            else if ("Switch operator".equals(title)) showOperatorSwitcher();
             else if ("Open full DataPlus".equals(title)) openWeb("/warehouse/mobile");
             else if ("Sign out".equals(title)) signOut();
             return true;
@@ -4654,12 +4670,78 @@ public class LauncherActivity extends Activity {
     private void updateAccountLabel() {
         if (user == null) {
             accountButton.setText("Sign in");
+            refreshPinSetupBanner();
             return;
         }
         String name = user.optString("firstName");
         if (name.isEmpty()) name = user.optString("name", user.optString("username", "Account"));
         accountButton.setText(name + "  ▾");
         accountButton.setVisibility(View.VISIBLE);
+        refreshPinSetupBanner();
+    }
+
+    private void refreshPinSetupBanner() {
+        if (pinSetupBanner == null) return;
+        pinSetupBanner.setVisibility(user != null && !user.optBoolean("warehousePinConfigured") ? View.VISIBLE : View.GONE);
+    }
+
+    private void showPinSetupDialog() {
+        if (user == null || user.optBoolean("warehousePinConfigured")) return;
+        modalOpen = true;
+        EditText pin = input("4 to 8 digit PIN", true);
+        pin.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        EditText confirm = input("Confirm PIN", true);
+        confirm.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        LinearLayout wrapper = Ui.column(this, 0);
+        wrapper.setPadding(Ui.dp(this, 20), Ui.dp(this, 4), Ui.dp(this, 20), 0);
+        wrapper.addView(Ui.text(this, "Use this PIN with your username on desktop and warehouse devices.", 13, Ui.MUTED, false));
+        Ui.margin(pin, 0, 12, 0, 0);
+        wrapper.addView(pin, Ui.matchWrap());
+        Ui.margin(confirm, 0, 10, 0, 0);
+        wrapper.addView(confirm, Ui.matchWrap());
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("Create your sign-in PIN")
+            .setView(wrapper)
+            .setPositiveButton("Save PIN", null)
+            .setNegativeButton("Not now", null)
+            .create();
+        dialog.setOnShowListener(value -> {
+            Button save = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            save.setOnClickListener(view -> {
+                String valuePin = pin.getText().toString();
+                if (!valuePin.matches("\\d{4,8}")) {
+                    pin.setError("PIN must contain 4 to 8 digits.");
+                    return;
+                }
+                if (!valuePin.equals(confirm.getText().toString())) {
+                    confirm.setError("PIN entries do not match.");
+                    return;
+                }
+                save.setEnabled(false);
+                save.setText("Saving…");
+                hideKeyboard(confirm);
+                JSONObject body = new JSONObject();
+                try { body.put("pin", valuePin); } catch (Exception ignored) {}
+                api.post("/api/users/" + Uri.encode(user.optString("id")) + "/warehouse-credentials", body, new ApiClient.Callback() {
+                    @Override public void onSuccess(JSONObject response) {
+                        try { user.put("warehousePinConfigured", true); } catch (Exception ignored) {}
+                        refreshPinSetupBanner();
+                        dialog.dismiss();
+                        Toast.makeText(LauncherActivity.this, "PIN created. You can now use fast login.", Toast.LENGTH_LONG).show();
+                    }
+                    @Override public void onError(ApiClient.ApiException error) {
+                        save.setEnabled(true);
+                        save.setText("Save PIN");
+                        pin.setError(error.getMessage());
+                        feedback(false);
+                    }
+                });
+            });
+            pin.requestFocus();
+            dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        });
+        dialog.setOnDismissListener(value -> { modalOpen = false; focusScanner(); });
+        dialog.show();
     }
 
     private void updateNavSelection(String active) {
