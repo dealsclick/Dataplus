@@ -101,6 +101,7 @@ public class LauncherActivity extends Activity {
     private String dashboardMode = SCREEN_RECEIVING;
     private JSONObject user;
     private JSONObject currentAudit;
+    private String scannerWorkspaceTab = "scan";
     private JSONArray audits = new JSONArray();
     private JSONArray warehouses = new JSONArray();
     private JSONArray receivingVendors = new JSONArray();
@@ -490,6 +491,7 @@ public class LauncherActivity extends Activity {
         screen = mode;
         dashboardMode = mode;
         currentAudit = null;
+        scannerWorkspaceTab = "scan";
         modalOpen = false;
         resetScanBuffer();
         bottomNav.setVisibility(View.VISIBLE);
@@ -1055,6 +1057,7 @@ public class LauncherActivity extends Activity {
                     showRetry("Audit not found", "DataPlus did not return this audit.", () -> showDashboard(dashboardMode, false));
                     return;
                 }
+                scannerWorkspaceTab = "scan";
                 dashboardMode = isReceivingReason(currentAudit.optString("reason")) ? SCREEN_RECEIVING : SCREEN_AUDITS;
                 showScanner();
             }
@@ -1070,6 +1073,8 @@ public class LauncherActivity extends Activity {
         screen = SCREEN_SCANNER;
         modalOpen = false;
         busy = false;
+        scannerCapture = null;
+        scannerStatus = null;
         bottomNav.setVisibility(View.GONE);
         backButton.setVisibility(View.VISIBLE);
         accountButton.setVisibility(View.VISIBLE);
@@ -1094,6 +1099,13 @@ public class LauncherActivity extends Activity {
         Ui.margin(counted, 0, 12, 0, 0);
         auditCard.addView(counted);
         page.addView(auditCard, Ui.matchWrap());
+
+        boolean purchaseOrderReceiving = "purchase_order_receipt".equalsIgnoreCase(currentAudit.optString("reason"));
+        if (purchaseOrderReceiving) addReceivingWorkspaceTabs(page);
+
+        if (purchaseOrderReceiving && "items".equals(scannerWorkspaceTab)) {
+            addPurchaseOrderItems(page);
+        } else {
 
         LinearLayout scannerCard = Ui.card(this);
         scannerCard.setBackground(Ui.bordered(Ui.SURFACE, 0xFFBFDBFE, 18, this));
@@ -1158,11 +1170,153 @@ public class LauncherActivity extends Activity {
         Ui.margin(recentTitle, 2, 20, 0, 8);
         page.addView(recentTitle);
         addRecentItems(page);
+        }
 
         scroll.addView(page);
         setScreen(scroll);
         page.requestFocus();
-        focusScanner();
+        if (!purchaseOrderReceiving || "scan".equals(scannerWorkspaceTab)) focusScanner();
+    }
+
+    private void addReceivingWorkspaceTabs(LinearLayout page) {
+        JSONArray expected = currentAudit.optJSONArray("purchaseOrderExpectedLines");
+        int itemCount = expected == null ? 0 : expected.length();
+        LinearLayout tabs = Ui.row(this);
+        tabs.setPadding(Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4));
+        tabs.setBackground(Ui.rounded(0xFFEFF3F8, 15, this));
+        Button scanTab = Ui.button(this, "Scan", "scan".equals(scannerWorkspaceTab));
+        scanTab.setOnClickListener(view -> {
+            if (!"scan".equals(scannerWorkspaceTab)) {
+                scannerWorkspaceTab = "scan";
+                showScanner();
+            }
+        });
+        tabs.addView(scanTab, new LinearLayout.LayoutParams(0, Ui.dp(this, 46), 1));
+        Button itemsTab = Ui.button(this, "PO items (" + itemCount + ")", "items".equals(scannerWorkspaceTab));
+        itemsTab.setOnClickListener(view -> {
+            if (!"items".equals(scannerWorkspaceTab)) {
+                scannerWorkspaceTab = "items";
+                showScanner();
+            }
+        });
+        LinearLayout.LayoutParams itemParams = new LinearLayout.LayoutParams(0, Ui.dp(this, 46), 1.25f);
+        itemParams.setMargins(Ui.dp(this, 6), 0, 0, 0);
+        tabs.addView(itemsTab, itemParams);
+        LinearLayout.LayoutParams tabsParams = Ui.matchWrap();
+        tabsParams.setMargins(0, Ui.dp(this, 12), 0, 0);
+        page.addView(tabs, tabsParams);
+    }
+
+    private void addPurchaseOrderItems(LinearLayout page) {
+        JSONArray expected = currentAudit.optJSONArray("purchaseOrderExpectedLines");
+        String poNumber = currentAudit.optString("linkedPurchaseOrderNumber", "Purchase order");
+        int expectedUnits = 0;
+        int receivedThisSession = 0;
+        if (expected != null) {
+            for (int index = 0; index < expected.length(); index++) {
+                JSONObject line = expected.optJSONObject(index);
+                if (line == null) continue;
+                expectedUnits += Math.max(0, line.optInt("expectedQty", 0));
+                receivedThisSession += purchaseOrderLineSessionQuantity(line);
+            }
+        }
+
+        LinearLayout summary = Ui.card(this);
+        LinearLayout summaryHeading = Ui.row(this);
+        LinearLayout summaryCopy = Ui.column(this, 0);
+        summaryCopy.addView(Ui.text(this, "Items on " + poNumber, 17, Ui.TEXT, true));
+        TextView supplier = Ui.text(this, currentAudit.optString("supplierName", "PO supplier"), 13, Ui.MUTED, false);
+        Ui.margin(supplier, 0, 3, 0, 0);
+        summaryCopy.addView(supplier);
+        summaryHeading.addView(summaryCopy, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        summaryHeading.addView(Ui.chip(this, receivedThisSession + " / " + expectedUnits, receivedThisSession >= expectedUnits ? Ui.SUCCESS : Ui.PRIMARY, receivedThisSession >= expectedUnits ? Ui.SUCCESS_SOFT : 0xFFEFF6FF));
+        summary.addView(summaryHeading);
+        TextView guidance = Ui.text(this, "Mixed delivery? Check the PO number on each item below. If a scan belongs to another open PO, DataPlus will stop and offer to switch POs.", 12, Ui.MUTED, false);
+        Ui.margin(guidance, 0, 12, 0, 0);
+        summary.addView(guidance);
+        LinearLayout.LayoutParams summaryParams = Ui.matchWrap();
+        summaryParams.setMargins(0, Ui.dp(this, 12), 0, 0);
+        page.addView(summary, summaryParams);
+
+        if (expected == null || expected.length() == 0) {
+            LinearLayout empty = Ui.card(this);
+            TextView message = Ui.text(this, "No open PO items were returned for this receiving session.", 14, Ui.MUTED, false);
+            message.setGravity(Gravity.CENTER);
+            empty.addView(message);
+            LinearLayout.LayoutParams emptyParams = Ui.matchWrap();
+            emptyParams.setMargins(0, Ui.dp(this, 10), 0, 0);
+            page.addView(empty, emptyParams);
+            return;
+        }
+
+        for (int index = 0; index < expected.length(); index++) {
+            JSONObject line = expected.optJSONObject(index);
+            if (line == null) continue;
+            int openQuantity = Math.max(0, line.optInt("expectedQty", 0));
+            int sessionQuantity = purchaseOrderLineSessionQuantity(line);
+            int remainingQuantity = Math.max(0, openQuantity - sessionQuantity);
+            int orderedQuantity = Math.max(0, line.optInt("orderedQty", openQuantity));
+            int previouslyReceived = Math.max(0, line.optInt("receivedQty", 0));
+            String sku = line.optString("sku", line.optString("vendorItemNumber", "PO item"));
+            String title = line.optString("title", line.optString("description", sku));
+
+            LinearLayout card = Ui.card(this);
+            LinearLayout first = Ui.row(this);
+            first.addView(Ui.text(this, sku.isEmpty() ? "PO item" : sku, 15, Ui.TEXT, true), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            String status = sessionQuantity <= 0 ? "Awaiting" : remainingQuantity > 0 ? "Partial" : "Complete";
+            int statusColor = sessionQuantity <= 0 ? Ui.MUTED : remainingQuantity > 0 ? Ui.WARNING : Ui.SUCCESS;
+            int statusBackground = sessionQuantity <= 0 ? 0xFFF1F5F9 : remainingQuantity > 0 ? Ui.WARNING_SOFT : Ui.SUCCESS_SOFT;
+            first.addView(Ui.chip(this, status, statusColor, statusBackground));
+            card.addView(first);
+            TextView itemTitle = Ui.text(this, title, 13, Ui.MUTED, false);
+            Ui.margin(itemTitle, 0, 6, 0, 0);
+            card.addView(itemTitle);
+            TextView po = Ui.text(this, "PO " + poNumber, 12, Ui.PRIMARY, true);
+            Ui.margin(po, 0, 8, 0, 0);
+            card.addView(po);
+
+            LinearLayout quantities = Ui.row(this);
+            quantities.addView(factCard("Ordered", String.valueOf(orderedQuantity)), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            quantities.addView(new Space(this), new LinearLayout.LayoutParams(Ui.dp(this, 6), 1));
+            quantities.addView(factCard("This delivery", String.valueOf(sessionQuantity)), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            quantities.addView(new Space(this), new LinearLayout.LayoutParams(Ui.dp(this, 6), 1));
+            quantities.addView(factCard("Remaining", String.valueOf(remainingQuantity)), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            Ui.margin(quantities, 0, 10, 0, 0);
+            card.addView(quantities);
+
+            String identifiers = "Received before: " + previouslyReceived;
+            if (!line.optString("upc").isEmpty()) identifiers += " · UPC " + line.optString("upc");
+            if (!line.optString("vendorItemNumber").isEmpty()) identifiers += " · Vendor " + line.optString("vendorItemNumber");
+            if (!line.optString("manufacturerSku").isEmpty()) identifiers += " · Mfr " + line.optString("manufacturerSku");
+            TextView metadata = Ui.text(this, identifiers, 11, Ui.MUTED, false);
+            Ui.margin(metadata, 0, 9, 0, 0);
+            card.addView(metadata);
+
+            LinearLayout.LayoutParams cardParams = Ui.matchWrap();
+            cardParams.setMargins(0, Ui.dp(this, 9), 0, 0);
+            page.addView(card, cardParams);
+        }
+    }
+
+    private int purchaseOrderLineSessionQuantity(JSONObject expectedLine) {
+        if (expectedLine == null || currentAudit == null) return 0;
+        JSONArray countedLines = currentAudit.optJSONArray("lines");
+        if (countedLines == null) return 0;
+        String expectedId = expectedLine.optString("id");
+        int expectedIndex = expectedLine.optInt("lineIndex", -1);
+        String expectedSku = expectedLine.optString("sku").trim();
+        int quantity = 0;
+        for (int index = 0; index < countedLines.length(); index++) {
+            JSONObject counted = countedLines.optJSONObject(index);
+            if (counted == null) continue;
+            String countedId = counted.optString("receivingPurchaseOrderLineId");
+            int countedIndex = counted.optInt("receivingPurchaseOrderLineIndex", -2);
+            boolean exact = !expectedId.isEmpty() && expectedId.equals(countedId);
+            boolean indexed = expectedIndex >= 0 && expectedIndex == countedIndex;
+            boolean skuFallback = expectedId.isEmpty() && expectedIndex < 0 && !expectedSku.isEmpty() && expectedSku.equalsIgnoreCase(counted.optString("sku"));
+            if (exact || indexed || skuFallback) quantity += Math.max(0, counted.optInt("countedQty", counted.optInt("count", 0)));
+        }
+        return quantity;
     }
 
     private void addRecentItems(LinearLayout page) {
@@ -1479,8 +1633,14 @@ public class LauncherActivity extends Activity {
             @Override public void onSuccess(JSONObject response) {
                 busy = false;
                 if (response.optBoolean("matched", false)) {
-                    feedback(true);
-                    showScanConfirmation(barcode, response);
+                    boolean linkedPurchaseOrder = "purchase_order_receipt".equalsIgnoreCase(currentAudit.optString("reason"));
+                    if (linkedPurchaseOrder && !response.optBoolean("purchaseOrderLineMatched", false)) {
+                        feedback(false);
+                        showPurchaseOrderMismatch(barcode, response);
+                    } else {
+                        feedback(true);
+                        showScanConfirmation(barcode, response);
+                    }
                 } else {
                     feedback(false);
                     showUnknownBarcode(barcode, response.optString("message", "Product not found."));
@@ -1494,6 +1654,116 @@ public class LauncherActivity extends Activity {
                     feedback(false);
                     focusScanner();
                 }
+            }
+        });
+    }
+
+    private void showPurchaseOrderMismatch(String barcode, JSONObject response) {
+        modalOpen = true;
+        Dialog dialog = bottomDialog();
+        LinearLayout sheet = Ui.column(this, 0);
+        sheet.setPadding(Ui.dp(this, 20), Ui.dp(this, 12), Ui.dp(this, 20), Ui.dp(this, 24));
+        sheet.setBackground(Ui.rounded(Ui.SURFACE, 24, this));
+        View handle = new View(this);
+        handle.setBackground(Ui.rounded(0xFFD1D5DB, 99, this));
+        LinearLayout.LayoutParams handleParams = new LinearLayout.LayoutParams(Ui.dp(this, 44), Ui.dp(this, 5));
+        handleParams.gravity = Gravity.CENTER_HORIZONTAL;
+        sheet.addView(handle, handleParams);
+        String currentPo = currentAudit.optString("linkedPurchaseOrderNumber", "this PO");
+        TextView title = Ui.text(this, "Not on " + currentPo, 20, Ui.TEXT, true);
+        Ui.margin(title, 0, 17, 0, 5);
+        sheet.addView(title);
+        JSONObject product = response.optJSONObject("product");
+        String sku = product == null ? barcode : product.optString("sku", barcode);
+        String productTitle = product == null ? "Catalog item" : product.optString("title", "Catalog item");
+        sheet.addView(Ui.text(this, sku + " · " + productTitle, 14, Ui.MUTED, false));
+        TextView warning = Ui.text(this, "Nothing was received. This prevents a mixed delivery item from being posted to the wrong purchase order.", 13, Ui.WARNING, true);
+        warning.setPadding(Ui.dp(this, 13), Ui.dp(this, 12), Ui.dp(this, 13), Ui.dp(this, 12));
+        warning.setBackground(Ui.bordered(Ui.WARNING_SOFT, 0xFFFCD34D, 13, this));
+        Ui.margin(warning, 0, 14, 0, 0);
+        sheet.addView(warning);
+
+        JSONArray candidates = response.optJSONArray("otherPurchaseOrders");
+        if (candidates != null && candidates.length() > 0) {
+            TextView found = Ui.text(this, "Open PO matches", 13, Ui.TEXT, true);
+            Ui.margin(found, 0, 16, 0, 7);
+            sheet.addView(found);
+            int limit = Math.min(4, candidates.length());
+            for (int index = 0; index < limit; index++) {
+                JSONObject candidate = candidates.optJSONObject(index);
+                if (candidate == null) continue;
+                String number = candidate.optString("purchaseOrderNumber", candidate.optString("purchaseOrderId", "Open PO"));
+                String detail = candidate.optString("supplier", "Supplier") + " · " + Math.max(0, candidate.optInt("remainingQty", 0)) + " open";
+                JSONObject selected = candidate;
+                LinearLayout option = receivingChoice("PO", number, detail, Ui.PRIMARY, 0xFFEFF6FF, () -> {
+                    dialog.dismiss();
+                    openReceivingPurchaseOrderForScan(selected, barcode);
+                });
+                if (index > 0) Ui.margin(option, 0, 7, 0, 0);
+                sheet.addView(option);
+            }
+        } else {
+            TextView help = Ui.text(this, "Open the correct PO from Receiving, or review this item as an extra in the full DataPlus workflow.", 13, Ui.MUTED, false);
+            Ui.margin(help, 0, 14, 0, 0);
+            sheet.addView(help);
+        }
+
+        LinearLayout actions = Ui.row(this);
+        Button stay = Ui.button(this, "Stay on this PO", false);
+        stay.setOnClickListener(view -> dialog.dismiss());
+        actions.addView(stay, new LinearLayout.LayoutParams(0, Ui.dp(this, 50), 1));
+        Button receiving = Ui.button(this, "All receiving", true);
+        receiving.setOnClickListener(view -> {
+            dialog.dismiss();
+            showDashboard(SCREEN_RECEIVING, true);
+        });
+        LinearLayout.LayoutParams receivingParams = new LinearLayout.LayoutParams(0, Ui.dp(this, 50), 1);
+        receivingParams.setMargins(Ui.dp(this, 8), 0, 0, 0);
+        actions.addView(receiving, receivingParams);
+        Ui.margin(actions, 0, 16, 0, 0);
+        sheet.addView(actions);
+        dialog.setContentView(sheet);
+        dialog.setOnDismissListener(value -> {
+            modalOpen = false;
+            busy = false;
+            focusScanner();
+        });
+        dialog.show();
+        sizeBottomDialog(dialog);
+    }
+
+    private void openReceivingPurchaseOrderForScan(JSONObject candidate, String barcode) {
+        if (candidate == null || busy) return;
+        String purchaseOrderId = candidate.optString("purchaseOrderId");
+        if (purchaseOrderId.isEmpty()) return;
+        busy = true;
+        showLoading("Opening " + candidate.optString("purchaseOrderNumber", "purchase order") + "…");
+        JSONObject body = new JSONObject();
+        try {
+            body.put("warehouseId", currentAudit == null ? "" : currentAudit.optString("warehouseId"));
+            body.put("warehouseName", currentAudit == null ? "" : currentAudit.optString("warehouseName"));
+            body.put("reason", "purchase_order_receipt");
+            body.put("purchaseOrderId", purchaseOrderId);
+            body.put("user", user == null ? "Warehouse" : user.optString("name", user.optString("username", "Warehouse")));
+        } catch (Exception ignored) {}
+        api.post("/api/warehouse-audits", body, new ApiClient.Callback() {
+            @Override public void onSuccess(JSONObject response) {
+                busy = false;
+                JSONObject audit = response.optJSONObject("audit");
+                if (audit == null || audit.optString("id").isEmpty()) {
+                    showRetry("PO receiving unavailable", "DataPlus did not return the receiving session.", () -> openReceivingPurchaseOrderForScan(candidate, barcode));
+                    return;
+                }
+                currentAudit = audit;
+                scannerWorkspaceTab = "scan";
+                dashboardMode = SCREEN_RECEIVING;
+                showScanner();
+                scannerSubmitHandler.postDelayed(() -> lookupBarcode(barcode), 180);
+            }
+            @Override public void onError(ApiClient.ApiException error) {
+                busy = false;
+                if (error.isUnauthorized()) showLogin();
+                else showRetry("Unable to open purchase order", error.getMessage(), () -> openReceivingPurchaseOrderForScan(candidate, barcode));
             }
         });
     }
@@ -3280,6 +3550,10 @@ public class LauncherActivity extends Activity {
         } else if (SCREEN_OUTBOUND_SCANNER.equals(screen)) {
             if (activeOutboundPackage == null) recordOutboundPackage(barcode);
             else recordOutboundItem(barcode);
+        } else if (SCREEN_SCANNER.equals(screen) && "items".equals(scannerWorkspaceTab)) {
+            scannerWorkspaceTab = "scan";
+            showScanner();
+            scannerSubmitHandler.postDelayed(() -> lookupBarcode(barcode), 120);
         } else {
             lookupBarcode(barcode);
         }
@@ -4105,7 +4379,7 @@ public class LauncherActivity extends Activity {
         page.addView(subtitle);
 
         LinearLayout card = Ui.card(this);
-        card.addView(Ui.text(this, "DataPlus Warehouse 2.4.3", 17, Ui.TEXT, true));
+        card.addView(Ui.text(this, "DataPlus Warehouse 2.4.4", 17, Ui.TEXT, true));
         TextView device = Ui.text(this, "Optimized for G47 · Android " + Build.VERSION.RELEASE, 13, Ui.MUTED, false);
         Ui.margin(device, 0, 5, 0, 15);
         card.addView(device);

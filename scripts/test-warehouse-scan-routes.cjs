@@ -4,7 +4,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../server.js'), 'utf8');
 
-async function run(route, { product = null, closed = false, unknowns = [], lines = [], expectedLines = [], originalBin, omitSku = false } = {}) {
+async function run(route, { product = null, closed = false, unknowns = [], lines = [], expectedLines = [], originalBin, omitSku = false, forceNoExpectedLine = false } = {}) {
   const marker = `parts[1] === "warehouse-audits" && parts[2] && parts[3] === "${route}"`;
   const location = source.indexOf(marker);
   assert.ok(location > 0);
@@ -31,8 +31,10 @@ async function run(route, { product = null, closed = false, unknowns = [], lines
     parseBody: async () => body,
     readDbFast: () => { throw Error('Scanner must not load global inventory summaries'); },
     warehouseReceivingActor: () => 'Test counter',
-    resolveWarehouseAuditBarcode: async () => ({ product, sourceItem: null, purchaseOrderExpectedLine: expectedLines[0] || null }),
-    purchaseOrderAuditExpectedLine: () => expectedLines[0] || null,
+    resolveWarehouseAuditBarcode: async () => ({ product, sourceItem: null, purchaseOrderExpectedLine: forceNoExpectedLine ? null : expectedLines[0] || null }),
+    purchaseOrderAuditExpectedLine: () => forceNoExpectedLine ? null : expectedLines[0] || null,
+    warehouseAuditOpenPoLookupKeys: line => [line.sku].filter(Boolean),
+    RECENT_RECEIVING_PO_WINDOW_DAYS: 45,
     resolveScannedCatalogBarcode: async () => ({ product, sourceItem: null }),
     purchaseOrderAuditSupplierSelection: () => ({}),
     syncPurchaseOrderReceivingProgress: async () => null,
@@ -84,6 +86,10 @@ async function run(route, { product = null, closed = false, unknowns = [], lines
       readStateField: async key => { assert.equal(key, 'warehouseAudits'); return [audit]; },
       readStateFields: async keys => { assert.deepEqual(Array.from(keys), ['warehouses']); warehouseReads++; return { warehouses: [{ id: 'physical', name: 'Physical', isPhysical: true }] }; },
       readVendorCatalogSupplierCoverageBySkus: async () => [],
+      findOpenPurchaseOrdersExpectingSkus: async () => [{
+        purchaseOrderId: 'po-2', purchaseOrderNumber: 'PO-2', supplier: 'True Value',
+        warehouseName: 'Physical', lookupSku: product?.sku || '', sku: product?.sku || '', remainingQty: 4
+      }],
       readProductByKey: async () => null,
       nextWarehouseSkuAtomic: async () => 'DPS10001',
       upsertProductsFromState: async rows => { created = rows[0]; },
@@ -126,6 +132,14 @@ async function run(route, { product = null, closed = false, unknowns = [], lines
   assert.equal(expectedScan.atomicInput.line.countedQty, undefined);
   assert.equal(expectedScan.audit.lines[0].countedQty, 2);
   assert.equal(expectedScan.unknownWrites, 0);
+  const mixedPoLookup = await run('lookup', {
+    expectedLines: [unresolvedPoLine],
+    product: { id: 'other-product', sku: 'OTHER-PO-SKU', title: 'Item from another PO', uom: 'EA', uomQty: 1 },
+    forceNoExpectedLine: true
+  });
+  assert.equal(mixedPoLookup.result.status, 200);
+  assert.equal(mixedPoLookup.result.data.purchaseOrderLineMatched, false);
+  assert.equal(mixedPoLookup.result.data.otherPurchaseOrders[0].purchaseOrderNumber, 'PO-2');
   const lookup = await run('lookup', { product: { id: 'product', sku: 'EXISTING', title: 'Existing product', uom: 'CS', uomQty: 24 } });
   assert.equal(lookup.result.status, 200);
   assert.equal(lookup.result.data.product.uom, 'CS');

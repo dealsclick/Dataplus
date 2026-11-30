@@ -6,7 +6,7 @@ DataPlus Warehouse 2 is a native Android scanner for receiving, warehouse audits
 
 - App name: DataPlus Warehouse
 - Package name: `com.dataplus.warehouse`
-- Version: `2.4.3` (`versionCode 14`)
+- Version: `2.4.4` (`versionCode 15`)
 - Minimum Android version: Android 7 / API 24
 - Target: Android API 36; the warehouse G47 runs Android 14
 - Server: `https://dataplusapp.duckdns.org`
@@ -62,7 +62,7 @@ npm run android:build:signed
 ## Publish the direct download
 
 ```powershell
-npm run android:publish -- android/warehouse/app-release-signed.apk 2.4.3
+npm run android:publish -- android/warehouse/app-release-signed.apk 2.4.4
 ```
 
 Publishing validates the APK container, copies it to `release-assets/warehouse/dataplus-warehouse.apk`, and records its SHA-256 checksum. Authenticated warehouse users download it from the existing **Install Warehouse APK** option in the name menu. `GET /api/mobile/warehouse-apk/status` reports availability and `GET /api/mobile/warehouse-apk` serves the installer with the Android APK MIME type.
@@ -81,7 +81,7 @@ git diff --check
 
 On the G47:
 
-1. If the installed version predates the replacement-signed 2.4.2 release, uninstall it once. Install 2.4.3; devices already on 2.4.2 can update normally.
+1. If the installed version predates the replacement-signed 2.4.2 release, uninstall it once. Install 2.4.4; devices already on 2.4.2 or newer can update normally.
 2. Sign in, close the app, reopen it, and confirm the session persists.
 3. Open a test receipt and choose a bin.
 4. Scan with both physical triggers. Confirm one trigger press opens one native confirmation sheet.

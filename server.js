@@ -67004,7 +67004,8 @@ async function handleApi(req, res) {
     if (!barcode) return sendJson(res, 400, { error: "Scan a UPC or SKU first." });
     const lookup = await resolveWarehouseAuditBarcode(audit, barcode);
     const product = lookup.product || null;
-    const purchaseOrderExpectedLine = lookup.purchaseOrderExpectedLine || null;
+    const purchaseOrderExpectedLine = lookup.purchaseOrderExpectedLine
+      || (product ? purchaseOrderAuditExpectedLine(audit, product, barcode) : null);
     const displayProduct = product || (purchaseOrderExpectedLine ? {
       sku: purchaseOrderExpectedLine.sku || purchaseOrderExpectedLine.vendorItemNumber || purchaseOrderExpectedLine.manufacturerSku || barcode,
       title: purchaseOrderExpectedLine.title || purchaseOrderExpectedLine.description || purchaseOrderExpectedLine.sku || barcode,
@@ -67016,6 +67017,21 @@ async function handleApi(req, res) {
       uom: displayProduct.uom || lookup.sourceItem?.uom,
       uomQty: displayProduct.uomQty || displayProduct.uom_qty || lookup.sourceItem?.uomQty || lookup.sourceItem?.uom_qty,
     }) : null;
+    const otherPurchaseOrders = String(audit.reason || "") === "purchase_order_receipt" && displayProduct && !purchaseOrderExpectedLine
+      ? await postgres.findOpenPurchaseOrdersExpectingSkus(
+        warehouseAuditOpenPoLookupKeys({
+          sku: displayProduct.sku,
+          selectedSupplierSku: lookup.sourceItem?.sourceSku,
+          selectedVendorSku: lookup.sourceItem?.vendorSku,
+          selectedManufacturerSku: displayProduct.mfrPartNumber || displayProduct.manufacturerPartNumber || displayProduct.mpn
+        }),
+        {
+          excludePurchaseOrderId: audit.linkedPurchaseOrderId,
+          createdWithinDays: RECENT_RECEIVING_PO_WINDOW_DAYS,
+          warehouseReceivingOnly: true
+        }
+      ).then((rows) => [...new Map(rows.map((row) => [String(row.purchaseOrderId || ""), row])).values()].slice(0, 8))
+      : [];
     return sendJson(res, 200, {
       matched: Boolean(displayProduct),
       purchaseOrderLineMatched: Boolean(purchaseOrderExpectedLine),
@@ -67029,6 +67045,7 @@ async function handleApi(req, res) {
         casePack: uomInfo.qty,
         uomDisplay: uomInfo.display,
       } : null,
+      otherPurchaseOrders,
       message: product
         ? `${product.sku} found in the catalog.`
         : purchaseOrderExpectedLine

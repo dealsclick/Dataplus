@@ -20,7 +20,7 @@
     "path": "./android.keystore",
     "alias": "datapluswarehouse"
   },
-  "appVersionName": "2.4.3",
+  "appVersionName": "2.4.4",
   "appVersionCode": 14,
   "shortcuts": [
     {
@@ -74,5 +74,5 @@
     "standalone",
     "minimal-ui"
   ],
-  "appVersion": "2.4.3"
+  "appVersion": "2.4.4"
 }
