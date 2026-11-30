@@ -21,6 +21,7 @@ assert.match(app, /Number\(row\.labelPrintCount \|\| 0\) > 0 \|\| Boolean\(row\.
 assert.match(server, /const shipmentSupplierNames = \(order, shipmentLines = \[\]\) =>/, "the fulfillment snapshot must resolve shipment suppliers");
 assert.match(server, /supplierNames,\s*\n\s*supplierName: supplierNames\.join\(", "\)/, "shipment rows must expose supplier names to the filter bar");
 assert.match(app, /Filter TikTok LIVE labels by session date/, "TikTok LIVE labels must be filterable by broadcast date");
+assert.match(app, /toLocaleDateString\(undefined, \{ month: "short", day: "numeric", year: "numeric" \}\)/, "LIVE date choices must not display a misleading time");
 assert.match(app, /params\.set\("liveSessionDate", liveSessionDateFilter\)/, "the LIVE date must remain attached to paginated fulfillment requests");
 assert.match(server, /liveSessionDate: url\.searchParams\.get\("liveSessionDate"\)/, "the fulfillment API must pass the LIVE date to PostgreSQL");
 assert.match(database, /coalesce\(data->>'liveSessionDate', ''\) =/, "the fulfillment projection must filter rows by LIVE date");
