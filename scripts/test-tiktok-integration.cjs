@@ -324,7 +324,11 @@ async function main() {
   assert.equal(tiktokMarketplaceSource.includes('knownGroups: awaitingShipmentPackages.groups'), true, 'Known awaiting package groups must not trigger duplicate TikTok package-detail calls.');
   assert.match(tiktokMarketplaceSource, /if \(packageEvidence\.groups\.size\)[\s\S]*packageEvidence\.groups\.values\(\)/, 'Only newly discovered package evidence may trigger a second order save.');
   assert.match(tiktokMarketplaceSource, /tiktokOrderReconciliationMinutes, 10, 60, 10/, 'Operational TikTok order reconciliation must default to ten minutes');
-  assert.equal(tiktokMarketplaceSource.includes('async function loadTikTokAwaitingShipmentGroups'), true, 'TikTok order intake must load the platform package queue before mapping orders.');
+  assert.equal(tiktokMarketplaceSource.includes('async function loadTikTokAwaitingShipmentGroups'), true, 'TikTok order intake must retain the platform package queue for post-save reconciliation.');
+  assert.match(tiktokMarketplaceSource, /payload\.queuedEndDate = text\(payload\.queuedEndDate \|\| queuedEndDate\)[\s\S]*payload\.endDate = runtimeEndDate/, 'A delayed scheduled TikTok order job must extend its range through the time the worker actually starts.');
+  const orderRunSource = tiktokMarketplaceSource.slice(tiktokMarketplaceSource.indexOf("} else if (operation === 'orders') {"), tiktokMarketplaceSource.indexOf("} else if (operation === 'returns') {"));
+  assert.ok(orderRunSource.indexOf('await importOrderWindowRange(payload.startDate, primaryRangeEnd)') < orderRunSource.indexOf('await refreshAwaitingShipmentPackages()'), 'Current TikTok orders must save before the full awaiting-shipment package crawl.');
+  assert.match(orderRunSource, /await importOrderWindowRange\(primaryRangeEnd, tailEnd, 'Tail range'\)/, 'A long-running scheduled TikTok import must catch orders that arrived while package reconciliation was running.');
   assert.equal(tiktokMarketplaceSource.includes("saveSnapshot('tiktok.fulfillment.awaiting-shipment'"), true, 'TikTok order intake must retain authoritative order and package counts for health comparison.');
   assert.equal(tiktokMarketplaceSource.includes("body: { order_status: 'AWAITING_SHIPMENT' }"), true, 'TikTok order intake must count the exact awaiting-shipment order queue.');
   assert.equal(tiktokMarketplaceSource.includes("operation: 'Read TikTok orders awaiting shipment'"), true, 'TikTok intake must page through every awaiting-shipment order instead of reading only the total.');
