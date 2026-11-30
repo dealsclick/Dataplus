@@ -26184,18 +26184,24 @@ async function runTikTokOrderIdentityRepair(options = {}) {
 }
 
 async function readTikTokOrderHealth({ accountId = "", accountName = "" } = {}) {
-  const [queues, workerStatus, webhookResult, identityResult, repairJobResult, fulfillmentResult] = await Promise.all([
-    postgres.readCriticalOperationQueueHealth().catch(() => []),
-    readWorkerStatus(readSystemSettingsStore(dbCache.data?.systemSettings || {})).catch(() => ({ workers: [] })),
-    postgres.getPool().query(`
+  const pool = postgres.getPool();
+  const healthQuery = (sql, values, fallbackRows = []) => pool.query({
+    text: sql,
+    values,
+    query_timeout: 5_000
+  }).catch(() => ({ rows: fallbackRows }));
+  const [queues, workerStatus, webhookResult, identityResult, repairJobResult, fulfillmentSnapshotResult, fulfillmentResult] = await Promise.all([
+    resolveWithin(postgres.readCriticalOperationQueueHealth().catch(() => []), 5_000, []),
+    resolveWithin(readWorkerStatus(readSystemSettingsStore(dbCache.data?.systemSettings || {})).catch(() => ({ workers: [] })), 5_000, { workers: [] }),
+    healthQuery(`
       select min(updated_at) filter (where data->>'state'='pending') as oldest_pending_at,
         count(*) filter (where data->>'state'='pending')::int as pending_count,
         max(updated_at) as last_received_at
       from tiktok_documents
       where doc_key like 'tiktok.webhook.event.%'
         and ($1='' or coalesce(data->>'accountId','')=$1)
-    `, [accountId]),
-    postgres.getPool().query(`
+    `, [accountId], [{}]),
+    healthQuery(`
       select count(*) over()::int as issue_count, orders.order_id, orders.order_number,
         orders.marketplace_order_id, lines.line_id, lines.sku, lines.title,
         coalesce(lines.raw->'catalogIdentityMatch'->>'catalogSku','') as catalog_sku
@@ -26213,7 +26219,7 @@ async function readTikTokOrderHealth({ accountId = "", accountName = "" } = {}) 
       order by orders.updated_at desc, lines.line_index
       limit 25
     `, [accountId]),
-    postgres.getPool().query(`
+    healthQuery(`
       select job_id,job_number,status,created_at,started_at,updated_at,ended_at,message,
         coalesce((raw->>'processedRows')::int,0) as processed_rows,
         coalesce((raw->>'changed')::int,0) as changed_rows,
@@ -26224,7 +26230,15 @@ async function readTikTokOrderHealth({ accountId = "", accountName = "" } = {}) 
       order by coalesce(ended_at,updated_at,started_at,created_at) desc
       limit 1
     `, [accountId]),
-    postgres.getPool().query(`
+    healthQuery(`
+      select data
+      from tiktok_documents
+      where doc_key like 'tiktok.account.%.fulfillment.awaiting-shipment'
+        and ($1='' or coalesce(data->>'accountId','')=$1)
+      order by updated_at desc
+      limit 1
+    `, [accountId], [{}]),
+    healthQuery(`
       with tiktok_orders as (
         select order_id,
           nullif(raw->>'shipmentGroupId','') as package_group_id
@@ -26232,20 +26246,12 @@ async function readTikTokOrderHealth({ accountId = "", accountName = "" } = {}) 
         where lower(coalesce(nullif(source,''),nullif(channel_source,''),raw->>'salesChannel',''))='tiktok shop'
           and ($1='' or coalesce(raw->>'channelAccountId','')=$1)
           and upper(coalesce(raw->'external'->'rawOrder'->>'status',''))='AWAITING_SHIPMENT'
-      ), latest_snapshot as (
-        select data
-        from tiktok_documents
-        where doc_key like 'tiktok.account.%.fulfillment.awaiting-shipment'
-          and ($1='' or coalesce(data->>'accountId','')=$1)
-        order by updated_at desc
-        limit 1
       )
       select count(*)::int as local_order_count,
         count(distinct coalesce(package_group_id, order_id))::int as local_package_count,
-        count(*) filter (where package_group_id is not null)::int as grouped_order_count,
-        coalesce((select data from latest_snapshot),'{}'::jsonb) as snapshot
+        count(*) filter (where package_group_id is not null)::int as grouped_order_count
       from tiktok_orders
-    `, [accountId])
+    `, [accountId], [{}])
   ]);
   const orderQueue = queues.find((row) => row.task === "tiktok-orders") || {};
   const webhookQueue = queues.find((row) => row.task === "tiktok-webhook") || {};
@@ -26255,7 +26261,7 @@ async function readTikTokOrderHealth({ accountId = "", accountName = "" } = {}) 
   const oldestPendingTime = Date.parse(oldestPendingAt);
   const identityRows = identityResult.rows || [];
   const fulfillment = fulfillmentResult.rows[0] || {};
-  const fulfillmentSnapshot = fulfillment.snapshot && typeof fulfillment.snapshot === "object" ? fulfillment.snapshot : {};
+  const fulfillmentSnapshot = fulfillmentSnapshotResult.rows?.[0]?.data && typeof fulfillmentSnapshotResult.rows[0].data === "object" ? fulfillmentSnapshotResult.rows[0].data : {};
   const remoteOrderCount = Number(fulfillmentSnapshot.orderCount || 0);
   const remotePackageCount = Number(fulfillmentSnapshot.packageCount || 0);
   const localOrderCount = Number(fulfillment.local_order_count || 0);

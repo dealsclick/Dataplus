@@ -369,6 +369,9 @@ async function main() {
   assert.equal(tiktokChannelSource.includes('DataPlus does not create replacement package combinations for TikTok Shipping.'), true, 'TikTok Shipping package ownership must be explicit in the UI.');
   assert.equal(serverSource.includes('fulfillment.awaiting-shipment'), true, 'TikTok health must read the latest package-count snapshot.');
   assert.equal(serverSource.includes('remotePackageCount === localPackageCount'), true, 'TikTok health must flag package-count drift.');
+  assert.equal(serverSource.includes('query_timeout: 5_000'), true, 'TikTok health queries must not leave the Sync workspace stuck behind a slow audit query.');
+  assert.equal(serverSource.includes('resolveWithin(postgres.readCriticalOperationQueueHealth().catch(() => []), 5_000, [])'), true, 'TikTok health must bound queue diagnostics independently from fulfillment totals.');
+  assert.equal(serverSource.includes('fulfillmentSnapshotResult.rows?.[0]?.data'), true, 'Remote TikTok package totals must load independently from the slower local-order comparison.');
   const ordersRouteSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'src', 'components', 'orders-route.tsx'), 'utf8');
   assert.equal(ordersRouteSource.includes('TikTok {tiktokOrderNumber}'), true, 'The main order list must display the TikTok order number.');
   assert.equal(ordersRouteSource.includes('channelOrderUrlFor(row, tiktokOrderNumber)'), true, 'The main order list must link TikTok order numbers to Seller Center.');
