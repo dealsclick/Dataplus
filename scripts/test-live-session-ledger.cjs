@@ -275,6 +275,39 @@ test("post-event PO planning leaves ambiguous and missing identifiers for review
   assert.deepEqual(plan.ambiguous[0].candidateSkus, ["SUPPLIER-A", "SUPPLIER-B"]);
 });
 
+test("linked PO allocation uses source priority and spills into the next PO", () => {
+  const plan = smartPurchaseOrderAllocation([{
+    id: "po-one-line",
+    sourceKey: "purchase_order:po-1:line-1",
+    sourcePurchaseOrderId: "po-1",
+    sourcePriority: 0,
+    sku: "CEI-TOOL",
+    upc: "0045242411986",
+    sourceAvailableQty: 2,
+  }, {
+    id: "po-two-line",
+    sourceKey: "purchase_order:po-2:line-1",
+    sourcePurchaseOrderId: "po-2",
+    sourcePriority: 1,
+    sku: "TRV-TOOL",
+    upc: "0045242411986",
+    sourceAvailableQty: 5,
+  }], [{
+    id: "live-order-1",
+    orderNumber: "577675716042199081",
+    status: "paid",
+    items: [{ upc: "0045242411986", quantity: 4 }],
+  }]);
+
+  assert.equal(plan.summary.ambiguousLines, 0);
+  assert.equal(plan.summary.matchedUnits, 4);
+  assert.equal(plan.summary.allocatableUnits, 4);
+  assert.deepEqual(plan.items.map((item) => [item.sourcePurchaseOrderId, item.requestedQty]), [
+    ["po-1", 2],
+    ["po-2", 2],
+  ]);
+});
+
 test("the recorded import match mode preserves an original manufacturer SKU", () => {
   const match = matchSessionItemToOrderLine({ manufacturerSku: "48-32-4013" }, {
     originalSku: "48-32-4013",

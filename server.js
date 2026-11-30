@@ -13982,6 +13982,50 @@ function liveSessionRevenueContext(tiktokRecord = {}, orders = []) {
   };
 }
 
+function liveSessionPurchaseOrderLinks(session = {}) {
+  const explicit = Array.isArray(session.sourcePurchaseOrders) ? session.sourcePurchaseOrders : [];
+  const legacyId = String(session.sourcePurchaseOrderId || (session.sourceType === "purchase_order" ? session.sourceId : "") || "").trim();
+  const legacyNumber = String(session.sourcePurchaseOrderNumber || (session.sourceType === "purchase_order" ? session.sourceNumber : "") || "").trim();
+  const rows = explicit.length ? explicit : legacyId || legacyNumber ? [{ id: legacyId, number: legacyNumber }] : [];
+  const seen = new Set();
+  return rows.flatMap((row, index) => {
+    const id = String(row?.id || row?.purchaseOrderId || "").trim();
+    const number = String(row?.number || row?.purchaseOrderNumber || "").trim();
+    const key = String(id || number).toLowerCase();
+    if (!key || seen.has(key)) return [];
+    seen.add(key);
+    return [{
+      ...row,
+      id,
+      number,
+      label: String(row?.label || `Purchase order ${number || id}`),
+      priority: Number.isFinite(Number(row?.priority)) ? Math.max(0, Number(row.priority)) : index,
+      href: String(row?.href || (id ? `/purchase-orders/${encodeURIComponent(id)}` : ""))
+    }];
+  }).sort((left, right) => left.priority - right.priority);
+}
+
+async function liveSessionPurchaseOrderPool(session = {}) {
+  const links = liveSessionPurchaseOrderLinks(session);
+  const resolved = await Promise.all(links.map(async (link, index) => {
+    const purchaseOrder = await postgres.readPurchaseOrderByKey(link.id || link.number);
+    if (!purchaseOrder) return { link, purchaseOrder: null, items: [] };
+    const items = (purchaseOrder.items || []).map((line, lineIndex) => ({
+      ...liveSessionItemFromPurchaseOrderLine(purchaseOrder, line, lineIndex, new Map()),
+      sourcePriority: index,
+      sourcePurchaseOrderId: String(purchaseOrder.id || link.id || ""),
+      sourcePurchaseOrderNumber: String(purchaseOrder.poNumber || link.number || purchaseOrder.id || "")
+    })).map((item) => ({ ...item, incomingQty: 0, sourceAvailableQty: Math.max(0, Number(item.receivedQty || 0)), requestedQty: 0 }));
+    return { link, purchaseOrder, items };
+  }));
+  return {
+    links,
+    missing: resolved.filter((row) => !row.purchaseOrder).map((row) => row.link),
+    items: resolved.flatMap((row) => row.items),
+    purchaseOrders: resolved.filter((row) => row.purchaseOrder).map((row) => row.purchaseOrder)
+  };
+}
+
 async function relatedLiveSessionOrders(session = {}, options = {}) {
   const channel = normalizeLiveInventoryChannel(session.channel);
   if (!channel) return [];
@@ -14068,18 +14112,114 @@ async function reconcileTikTokLiveSessionsFromOrders(options = {}) {
   const liveOrders = await postgres.listOrders({ channel: "tiktok_live", dateFrom: new Date(earliest - 86_400_000).toISOString().slice(0, 10), includeOpenWork: true, limit: 50000 });
   const priorLinkSignatures = new Map(liveOrders.map((order) => [stableLiveOrderKey(order), liveSessionOrderLinkSignature(order)]));
   await enrichLiveOrderCatalogIdentities(liveOrders, "tiktok_live");
+  const sourceLinkedInputs = new Map();
+  await Promise.all(scopedSessions.filter((session) => {
+    const mode = String(session.sourceReconciliation?.mode || "");
+    const previousMode = String(session.sourceReconciliation?.previousMode || "");
+    return mode === "live_event_source" || previousMode === "live_event_source";
+  }).map(async (session) => {
+    const [sourcePool, eventOrders] = await Promise.all([
+      liveSessionPurchaseOrderPool(session),
+      relatedLiveSessionOrders(session, { readLimit: 50000 })
+    ]);
+    sourceLinkedInputs.set(String(session.id || ""), { sourcePool, eventOrders });
+  }));
   const mutation = await postgres.mutateLiveSessionsAtomically((sessions) => {
     const scopedIds = new Set(scopedSessions.map((session) => String(session.id || "")));
-    const currentScoped = sessions.filter((session) => scopedIds.has(String(session.id || "")));
-    const reconciled = liveSessionLedger.reconcileLiveSessions(currentScoped, liveOrders);
+    let workingSessions = sessions;
+    const exceptionNotices = [];
+    for (const [sessionId, input] of sourceLinkedInputs.entries()) {
+      const target = workingSessions.find((session) => String(session.id || "") === sessionId);
+      if (!target || String(target.status || "").toLowerCase() === "canceled" || !input.sourcePool.items.length) continue;
+      const currentScoped = workingSessions.filter((session) => scopedIds.has(String(session.id || "")));
+      const availableSourceItems = liveSessionLedger.sourceAvailabilityItems(input.sourcePool.items, currentScoped, { excludeSessionId: target.id });
+      const sourceAvailableUnits = availableSourceItems.reduce((sum, item) => sum + Math.max(0, Number(item.allocatableQty || 0)), 0);
+      const sourceCost = liveSessionLedger.inventoryCostSummary(availableSourceItems, "allocatableQty");
+      const plan = liveSessionLedger.smartPurchaseOrderAllocation(input.sourcePool.items, input.eventOrders, currentScoped, { excludeSessionId: target.id });
+      const allocatedItems = liveSessionLedger.allocateRequestedItems(plan.items, workingSessions, { excludeSessionId: target.id });
+      const sourceAllocatedUnits = allocatedItems.reduce((sum, item) => sum + Math.max(0, Number(item.reservedQty || 0)), 0);
+      const linkedPurchaseOrders = input.sourcePool.links.map((link) => {
+        const sourceRows = availableSourceItems.filter((item) => String(item.sourcePurchaseOrderId || item.sourceId || "") === String(link.id || ""));
+        const cost = liveSessionLedger.inventoryCostSummary(sourceRows, "allocatableQty");
+        return {
+          ...link,
+          availableUnits: sourceRows.reduce((sum, item) => sum + Math.max(0, Number(item.allocatableQty || 0)), 0),
+          availableCost: cost.cost,
+          costedUnits: cost.costedUnits,
+          missingCostUnits: cost.missingCostUnits
+        };
+      });
+      const nextTarget = liveSessionLedger.sessionTotals({
+        ...target,
+        items: allocatedItems,
+        sourcePurchaseOrders: linkedPurchaseOrders,
+        sourceLabel: linkedPurchaseOrders.length > 1 ? `${linkedPurchaseOrders.length} linked purchase orders` : target.sourceLabel,
+        sourceReconciliation: {
+          ...(target.sourceReconciliation || {}),
+          status: input.eventOrders.length ? "allocating_live_orders" : "awaiting_event_orders",
+          updatedAt: new Date().toISOString(),
+          sourceAvailableUnits,
+          sourceAllocatedUnits,
+          sourceRemainingUnits: Math.max(0, sourceAvailableUnits - sourceAllocatedUnits),
+          sourceAvailableCost: sourceCost.cost,
+          sourceCostedUnits: sourceCost.costedUnits,
+          sourceMissingCostUnits: sourceCost.missingCostUnits,
+          linkedPurchaseOrders,
+          ...plan.summary,
+          unmatched: plan.unmatched,
+          ambiguous: plan.ambiguous
+        }
+      });
+      workingSessions = workingSessions.map((session) => String(session.id || "") === sessionId ? nextTarget : session);
+      if (Number(plan.summary.exceptionUnits || 0) > 0) {
+        exceptionNotices.push({ session: nextTarget, unmatched: plan.unmatched, ambiguous: plan.ambiguous, summary: plan.summary });
+      }
+    }
+    const currentScoped = workingSessions.filter((session) => scopedIds.has(String(session.id || "")));
+    let reconciled = liveSessionLedger.reconcileLiveSessions(currentScoped, liveOrders);
+    reconciled = reconciled.map((session) => {
+      const input = sourceLinkedInputs.get(String(session.id || ""));
+      if (!input) return session;
+      return {
+        ...session,
+        sourceReconciliation: {
+          ...(session.sourceReconciliation || {}),
+          financials: liveSessionLedger.sessionProfitAndLoss(session, {
+            ...liveSessionRevenueContext({}, input.eventOrders),
+            calculatedAt: new Date().toISOString()
+          })
+        }
+      };
+    });
     const byId = new Map(reconciled.map((session) => [String(session.id || ""), session]));
     const changedOrders = liveOrders.filter((order) => priorLinkSignatures.get(stableLiveOrderKey(order)) !== liveSessionOrderLinkSignature(order));
     return {
-      sessions: sessions.map((session) => byId.get(String(session.id || "")) || session),
+      sessions: workingSessions.map((session) => byId.get(String(session.id || "")) || session),
       orders: changedOrders,
-      result: { sessions: reconciled, orders: liveOrders }
+      result: { sessions: reconciled, orders: liveOrders, exceptionNotices }
     };
   });
+  for (const notice of mutation?.result?.exceptionNotices || []) {
+    const rows = [...(notice.unmatched || []), ...(notice.ambiguous || [])];
+    const signature = crypto.createHash("sha256").update(rows.map((row) => `${row.orderId || row.orderNumber}:${row.lineIndex}:${row.sku}:${row.quantity}`).sort().join("|")).digest("hex").slice(0, 16);
+    const notOnPoUnits = (notice.unmatched || []).reduce((sum, row) => sum + Math.max(0, Number(row.quantity || 0)), 0);
+    const ambiguousUnits = (notice.ambiguous || []).reduce((sum, row) => sum + Math.max(0, Number(row.quantity || 0)), 0);
+    await postgres.createSystemNotification({
+      tenantId: notice.session.tenantId || LEGACY_TENANT,
+      companyId: notice.session.companyId || LEGACY_COMPANY,
+      severity: "warning",
+      category: "channel",
+      title: `${notice.session.sessionNumber || "Live session"} has order inventory that needs review`,
+      message: `${notOnPoUnits} sold unit(s) are not part of the linked PO inventory${ambiguousUnits ? ` and ${ambiguousUnits} unit(s) match more than one linked PO SKU` : ""}. Link another PO or review the SKU identifiers.`,
+      source: "live-session-po-allocation",
+      entityType: "live_session",
+      entityId: notice.session.id,
+      actionUrl: `/live-sessions/${encodeURIComponent(notice.session.sessionNumber || notice.session.id)}`,
+      actorName: "DataPlus system",
+      dedupeKey: `live-session-po-exception:${notice.session.id}:${signature}`,
+      raw: { summary: notice.summary, unmatched: (notice.unmatched || []).slice(0, 50), ambiguous: (notice.ambiguous || []).slice(0, 50) }
+    }).catch((error) => console.error("Unable to record live-session PO exception notification", error.message || error));
+  }
   const reconciledOrders = mutation?.result?.orders || liveOrders;
   return {
     sessions: scopedSessions.length,
@@ -14193,6 +14333,8 @@ function liveSessionItemFromPurchaseOrderLine(po = {}, line = {}, index = 0, req
     sourceType: "purchase_order",
     sourceId: String(po.id || ""),
     sourceNumber: String(po.poNumber || po.id || ""),
+    sourcePurchaseOrderId: String(po.id || ""),
+    sourcePurchaseOrderNumber: String(po.poNumber || po.id || ""),
     sourceLineId,
     sourceKey: `purchase_order:${po.id}:${sourceLineId}`,
     productId: String(line.productId || ""),
@@ -64224,17 +64366,12 @@ async function handleApi(req, res) {
         const createdAt = new Date(target.startedAt || target.createdAt || Date.now());
         liveOrders = await postgres.listOrders({ channel: "tiktok_live", dateFrom: new Date(createdAt.getTime() - 86_400_000).toISOString().slice(0, 10), includeOpenWork: true, limit: 50000 });
         if (String(target.sourceReconciliation?.mode || "") === "live_event_source") {
-          const purchaseOrderKey = String(target.sourcePurchaseOrderId || target.sourceId || target.sourcePurchaseOrderNumber || "").trim();
-          const purchaseOrder = purchaseOrderKey ? await postgres.readPurchaseOrderByKey(purchaseOrderKey) : null;
-          if (!purchaseOrder) return sendJson(res, 409, { error: "The source purchase order for this TikTok LIVE session could not be found." });
+          const sourcePool = await liveSessionPurchaseOrderPool(target);
+          if (!sourcePool.items.length) return sendJson(res, 409, { error: "The linked purchase orders for this TikTok LIVE session could not be found." });
           const eventOrders = await relatedLiveSessionOrders(target, { readLimit: 50000 });
           liveSourceInput = {
-            items: (purchaseOrder.items || []).map((line, index) => liveSessionItemFromPurchaseOrderLine(purchaseOrder, line, index, new Map())).map((item) => ({
-              ...item,
-              incomingQty: 0,
-              sourceAvailableQty: Math.max(0, Number(item.receivedQty || 0)),
-              requestedQty: 0
-            })),
+            items: sourcePool.items,
+            links: sourcePool.links,
             orders: eventOrders
           };
         }
@@ -65019,6 +65156,17 @@ async function handleApi(req, res) {
         title: String(body.title || "").trim().slice(0, 160) || `${sessionNumber} ${sourceLabel}`,
         status: postEventAllocation ? "completed" : liveEventSource ? "live" : "draft", sourceType, sourceId: sourceType === "previous_session" ? String(parentSession?.id || "") : sourceId,
         sourceNumber, sourceLabel, sourcePurchaseOrderId, sourcePurchaseOrderNumber,
+        sourcePurchaseOrders: liveEventSource && sourcePurchaseOrderId ? [{
+          id: sourcePurchaseOrderId,
+          number: sourcePurchaseOrderNumber,
+          label: `Purchase order ${sourcePurchaseOrderNumber || sourcePurchaseOrderId}`,
+          href: `/purchase-orders/${encodeURIComponent(sourcePurchaseOrderId)}`,
+          priority: 0,
+          availableUnits: liveSourceAvailableUnits,
+          availableCost: liveSourceCost.cost,
+          costedUnits: liveSourceCost.costedUnits,
+          missingCostUnits: liveSourceCost.missingCostUnits
+        }] : undefined,
         linkedAuditId: sourceType === "warehouse_audit" ? String(linkedSourceAudit?.id || "") : "",
         linkedAuditNumber: sourceType === "warehouse_audit" ? String(linkedSourceAudit?.auditNumber || linkedSourceAudit?.id || "") : "",
         parentSessionId: sourceType === "previous_session" ? String(parentSession?.id || "") : "",
@@ -65065,6 +65213,7 @@ async function handleApi(req, res) {
           sourceAvailableCost: liveSourceCost.cost,
           sourceCostedUnits: liveSourceCost.costedUnits,
           sourceMissingCostUnits: liveSourceCost.missingCostUnits,
+          linkedPurchaseOrders: [{ id: sourcePurchaseOrderId, number: sourcePurchaseOrderNumber, priority: 0 }],
           status: "awaiting_event_orders"
         } : null,
         startedAt: liveEventSource ? (activeSourceEvent?.startTime || schedule.scheduledStartAt || now) : "",
@@ -65100,7 +65249,7 @@ async function handleApi(req, res) {
       } : null;
       return { sessions: [...allocationRows, session], orders: postEventAllocation ? postEventOrders : [], result: { session }, warehouseAudit };
     });
-    const created = mutation?.result?.session;
+    let created = mutation?.result?.session;
     if ((postEventAllocation || liveEventSource) && created) {
       try {
         await getTikTokMarketplace().mergeLiveEvent(requestedAccountId, {
@@ -65115,6 +65264,15 @@ async function handleApi(req, res) {
         console.warn(`${liveEventSource ? "Active-event PO link" : "Post-event PO allocation"} was saved but TikTok LIVE history could not be updated:`, eventError.message || eventError);
       }
     }
+    if (liveEventSource && created) {
+      try {
+        await reconcileTikTokLiveSessionsFromOrders({ accountId: created.channelAccountId, operation: "live-source-link" });
+        const refreshedRows = await postgres.readEntityDocumentCollectionFast("liveSessions");
+        created = liveSessionRecordForKey(refreshedRows, scope, created.id) || created;
+      } catch (reconciliationError) {
+        console.warn("Active-event PO link was saved but existing TikTok LIVE orders could not be allocated immediately:", reconciliationError.message || reconciliationError);
+      }
+    }
     void recordUserActivity(req, authUser, { eventType: "warehouse", action: postEventAllocation ? "Linked ended TikTok LIVE event to purchase order" : liveEventSource ? "Linked active TikTok LIVE event to source purchase order" : `Created live session from ${sourceType.replace(/_/g, " ")}`, entityType: "live_session", entityId: created?.id || "", path: `/live-sessions/${created?.sessionNumber || ""}`, metadata: postEventAllocation || liveEventSource ? { liveId: schedule.channelEventId, purchaseOrderId: sourcePurchaseOrderId, purchaseOrderNumber: sourcePurchaseOrderNumber, soldUnits: Number(created?.soldUnits || 0), shortageUnits: Number(created?.shortageUnits || 0) } : undefined });
     return sendJson(res, 201, {
       session: created,
@@ -65122,7 +65280,7 @@ async function handleApi(req, res) {
       message: postEventAllocation
         ? `${created?.sessionNumber || "Live session"} linked to ${sourcePurchaseOrderNumber}. ${Number(created?.soldUnits || 0)} sold unit(s) were matched to received PO inventory${Number(created?.shortageUnits || 0) ? `; ${Number(created.shortageUnits)} unit(s) need review` : ""}.`
         : liveEventSource
-          ? `${created?.sessionNumber || "Live session"} linked room ${schedule.channelEventId} to ${sourcePurchaseOrderNumber}. SKU quantities will be allocated from attributed TikTok orders after the LIVE ends.`
+          ? `${created?.sessionNumber || "Live session"} linked room ${schedule.channelEventId} to ${sourcePurchaseOrderNumber}. Matching received inventory will be allocated as attributed TikTok orders import.`
         : `${created?.sessionNumber || "Live session"} created with ${Number(created?.reservedUnits || 0)} reserved unit(s)${Number(created?.shortageUnits || 0) ? ` and ${Number(created.shortageUnits)} shortage unit(s)` : ""}.`
     });
   }
@@ -65418,8 +65576,9 @@ async function handleApi(req, res) {
     const scope = liveSessionScope(req);
     if (!scope.legacy) return sendJson(res, 409, { error: "Live inventory operations remain available only for LINQ while company isolation is completed." });
     const key = decodeURIComponent(parts[2]);
+    const sourceMode = String(body.mode || body.action || "replace").trim().toLowerCase() === "add" ? "add" : "replace";
     const sourceId = String(body.sourceId || body.purchaseOrderId || body.poNumber || "").trim();
-    if (!sourceId) return sendJson(res, 400, { error: "Enter the replacement purchase order number or ID." });
+    if (!sourceId) return sendJson(res, 400, { error: "Enter the purchase order number or ID." });
     const [po, db] = await Promise.all([
       postgres.readPurchaseOrderByKey(sourceId),
       readDbFast({ skipInventory: true })
@@ -65440,20 +65599,86 @@ async function handleApi(req, res) {
       const target = scoped.find((session) => String(session.id || "").toLowerCase() === key.toLowerCase()
         || canonicalLiveSessionReference(session.sessionNumber, session.id).toLowerCase() === canonicalKey);
       if (!target) throw Object.assign(new Error("Live session not found."), { statusCode: 404 });
-      if (liveSessionLedger.sessionIsTerminal(target)) throw Object.assign(new Error("Completed or canceled sessions cannot change their inventory source."), { statusCode: 409 });
-      if (String(target.sourcePurchaseOrderId || (target.sourceType === "purchase_order" ? target.sourceId : "")) === String(po.id || "")) {
+      const existingLinks = liveSessionPurchaseOrderLinks(target);
+      const reconciliationMode = String(target.sourceReconciliation?.mode || "");
+      const previousReconciliationMode = String(target.sourceReconciliation?.previousMode || "");
+      const sourceLinkedSession = reconciliationMode === "live_event_source" || previousReconciliationMode === "live_event_source";
+      const terminalStatus = String(target.status || "").toLowerCase();
+      if (terminalStatus === "canceled" || (terminalStatus === "completed" && !(sourceMode === "add" && sourceLinkedSession))) {
+        throw Object.assign(new Error("Completed or canceled sessions cannot replace their inventory source."), { statusCode: 409 });
+      }
+      const alreadyLinked = existingLinks.some((link) => String(link.id || "") === String(po.id || "") || String(link.number || "").toLowerCase() === String(po.poNumber || "").toLowerCase());
+      if (alreadyLinked) {
         throw Object.assign(new Error(`${po.poNumber || "This purchase order"} is already the inventory source for this session.`), { statusCode: 409 });
       }
-      const next = liveSessionLedger.relinkSessionToPurchaseOrder(target, sourceItems, scoped, {
+      if (sourceMode === "add") {
+        if (!sourceLinkedSession) {
+          throw Object.assign(new Error("Additional purchase orders can be added to a source-linked TikTok LIVE session."), { statusCode: 409 });
+        }
+        const receivedSourceItems = sourceItems.map((item) => ({
+          ...item,
+          incomingQty: 0,
+          sourcePriority: existingLinks.length,
+          sourceAvailableQty: Math.max(0, Number(item.receivedQty || 0)),
+          requestedQty: 0
+        }));
+        const availability = liveSessionLedger.sourceAvailabilityItems(receivedSourceItems, scoped, { excludeSessionId: target.id });
+        const availableUnits = availability.reduce((sum, item) => sum + Math.max(0, Number(item.allocatableQty || 0)), 0);
+        const cost = liveSessionLedger.inventoryCostSummary(availability, "allocatableQty");
+        const sourcePurchaseOrders = [...existingLinks, {
+          id: String(po.id || ""),
+          number: String(po.poNumber || po.id || ""),
+          label: `Purchase order ${po.poNumber || po.id}`,
+          href: `/purchase-orders/${encodeURIComponent(String(po.id || ""))}`,
+          priority: existingLinks.length,
+          availableUnits,
+          availableCost: cost.cost,
+          costedUnits: cost.costedUnits,
+          missingCostUnits: cost.missingCostUnits,
+          linkedAt: changedAt,
+          linkedBy: actor
+        }];
+        const next = liveSessionLedger.sessionTotals({
+          ...target,
+          sourcePurchaseOrders,
+          sourceLabel: `${sourcePurchaseOrders.length} linked purchase orders`,
+          sourceReconciliation: {
+            ...(target.sourceReconciliation || {}),
+            linkedPurchaseOrders: sourcePurchaseOrders.map((link) => ({ id: link.id, number: link.number, priority: link.priority })),
+            sourceAvailableUnits: Number(target.sourceReconciliation?.sourceAvailableUnits || 0) + availableUnits,
+            sourceAvailableCost: Number(target.sourceReconciliation?.sourceAvailableCost || 0) + cost.cost,
+            sourceCostedUnits: Number(target.sourceReconciliation?.sourceCostedUnits || 0) + cost.costedUnits,
+            sourceMissingCostUnits: Number(target.sourceReconciliation?.sourceMissingCostUnits || 0) + cost.missingCostUnits,
+            updatedAt: changedAt
+          },
+          sourceHistory: [...(Array.isArray(target.sourceHistory) ? target.sourceHistory : []), {
+            type: "purchase_order_added",
+            at: changedAt,
+            user: actor,
+            toId: String(po.id || ""),
+            toNumber: String(po.poNumber || po.id || "")
+          }].slice(-50),
+          updatedAt: changedAt
+        });
+        return {
+          sessions: sessions.map((session) => String(session.id || "") === String(target.id || "") ? next : session),
+          result: { session: next, added: true }
+        };
+      }
+      const relinked = liveSessionLedger.relinkSessionToPurchaseOrder(target, sourceItems, scoped, {
         id: po.id,
         number: po.poNumber || po.id,
         label: `Purchase order ${po.poNumber || po.id}`,
         warehouseId: po.warehouseId || warehouse?.id || target.warehouseId,
         warehouseName: po.warehouseName || warehouse?.name || target.warehouseName
       }, { actor, changedAt });
+      const next = liveSessionLedger.sessionTotals({
+        ...relinked,
+        sourcePurchaseOrders: [{ id: po.id, number: po.poNumber || po.id, label: `Purchase order ${po.poNumber || po.id}`, href: `/purchase-orders/${encodeURIComponent(String(po.id || ""))}`, priority: 0 }]
+      });
       return {
         sessions: sessions.map((session) => String(session.id || "") === String(target.id || "") ? next : session),
-        result: { session: next }
+        result: { session: next, added: false }
       };
     });
     let updated = mutation?.result?.session;
@@ -65466,7 +65691,7 @@ async function handleApi(req, res) {
     const related = await liveSessionOrderFeed(updated, { limit: 100, readLimit: 5000 });
     void recordUserActivity(req, authUser, {
       eventType: "live_session",
-      action: "Changed live session source purchase order",
+      action: mutation?.result?.added ? "Added live session source purchase order" : "Changed live session source purchase order",
       entityType: "live_session",
       entityId: updated?.id || key,
       metadata: {
@@ -65480,7 +65705,9 @@ async function handleApi(req, res) {
       session: updated,
       orderFeed: related.orders,
       orderFeedTotal: related.total,
-      message: `${updated?.sessionNumber || "Live session"} now uses ${po.poNumber || po.id}. Inventory was re-reserved from that PO and TikTok orders were reconciled by UPC, MPN, then supplier SKU.`
+      message: mutation?.result?.added
+        ? `${po.poNumber || po.id} was added to ${updated?.sessionNumber || "the live session"}. Matching TikTok orders will use its received inventory after earlier linked POs.`
+        : `${updated?.sessionNumber || "Live session"} now uses ${po.poNumber || po.id}. Inventory was re-reserved from that PO and TikTok orders were reconciled by UPC, MPN, then supplier SKU.`
     });
   }
 
