@@ -278,6 +278,8 @@ async function main() {
   assert.equal(tiktokMarketplaceSource.includes('endMissingCreatorLiveEvents'), true, 'A detected LIVE room must remain in history and transition to ended when TikTok no longer reports it active.');
   assert.equal(liveSessionsSource.includes('TikTok LIVE events'), true, 'The Live Sessions workspace must show durable TikTok LIVE event history.');
   assert.equal(liveSessionsSource.includes('Event orders'), true, 'A TikTok LIVE event detail page must show its attributed orders.');
+  assert.equal(liveSessionsSource.includes('Download product counts'), true, 'TikTok LIVE event history must provide a product-count CSV export.');
+  assert.equal(serverSource.includes('parts[5] === "products.csv"'), true, 'The product-count export must be scoped to one exact TikTok LIVE room.');
   assert.equal(liveSessionsSource.includes('No DataPlus session assigned'), true, 'TikTok LIVE event details must clearly show when no DataPlus inventory session is assigned.');
   assert.equal(liveSessionsSource.includes('!event.assigned && <Button onClick={() => onCreate(event)}'), true, 'An unassigned TikTok LIVE event must expose Create session for active or post-LIVE reconciliation.');
   assert.equal(liveSessionsSource.includes('scheduledEndAt: localDateTimeValue(String(broadcast.endTime || ""))'), true, 'Creating from a historical TikTok LIVE event must retain its end time.');

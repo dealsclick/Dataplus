@@ -24,6 +24,7 @@ const { createCompanyStore, LEGACY_TENANT, LEGACY_COMPANY } = require("./lib/com
 const { buildOrderIdentity } = require("./lib/order-identity");
 const liveSessionLedger = require("./lib/live-sessions");
 const liveSessionCsv = require("./lib/live-session-csv");
+const liveEventProductExport = require("./lib/live-event-product-export");
 const { SUPERUSER_FEATURES, isSuperuser: isSuperuserAccount, normalizedFeatureSettings, featureAccessForUser } = require("./lib/superuser-access");
 const { channelIsEnabled } = require("./lib/channel-enabled");
 const { applyWalmartSettings, walmartIsSettlementOnly } = require("./lib/walmart-settings");
@@ -65098,7 +65099,51 @@ async function handleApi(req, res) {
     });
   }
 
-  if (req.method === "GET" && parts[0] === "api" && parts[1] === "live-sessions" && parts[2] === "events" && parts[3] && parts[4] && postgres.isPostgresEnabled()) {
+  if (req.method === "GET" && parts[0] === "api" && parts[1] === "live-sessions" && parts[2] === "events" && parts[3] && parts[4] && parts[5] === "products.csv" && postgres.isPostgresEnabled()) {
+    const scope = liveSessionScope(req);
+    if (!scope.legacy) return sendJson(res, 409, { error: "Live inventory operations remain available only for LINQ while company isolation is completed." });
+    const accountId = decodeURIComponent(String(parts[3] || "")).trim();
+    const liveId = decodeURIComponent(String(parts[4] || "")).trim();
+    const event = await getTikTokMarketplace().liveEvent(accountId, liveId);
+    if (!event) return notFound(res);
+    const sessions = liveSessionRowsForScope(await postgres.readEntityDocumentCollectionFast("liveSessions"), scope);
+    const assignedSession = dataPlusSessionForTikTokLiveEvent(event, sessions);
+    const orders = await tiktokLiveEventOrders(event, assignedSession, { readLimit: 50000 });
+    const lookupKeys = liveEventProductExport.liveEventProductLookupKeys(orders);
+    const matchedProducts = lookupKeys.length
+      ? await postgres.readProductsForOrderSkus(lookupKeys, { fast: true })
+      : [];
+    const productIds = [...new Set(matchedProducts.map((product) => String(product.id || "").trim()).filter(Boolean))];
+    const hydratedProducts = productIds.length
+      ? await postgres.readProductsByKeys(productIds, { directProductIds: true, includeInventoryLevels: true })
+      : [];
+    const matchedById = new Map(matchedProducts.map((product) => [String(product.id || ""), product]));
+    const products = hydratedProducts.map((product) => {
+      const matched = matchedById.get(String(product.id || "")) || {};
+      return {
+        ...matched,
+        ...product,
+        aliases: matched.aliases || product.aliases || [],
+        orderIdentifiers: matched.orderIdentifiers || [],
+        supplierSourceSkus: matched.supplierSourceSkus || [],
+        stockLocationRows: Array.isArray(matched.warehouseStock) ? matched.warehouseStock : []
+      };
+    });
+    const warehouses = await postgres.readStateField("warehouses") || [];
+    const rows = liveEventProductExport.buildLiveEventProductCountRows({ orders, products, warehouses });
+    const csvRows = rows.length ? rows : [liveEventProductExport.emptyLiveEventProductCountRow()];
+    void recordUserActivity(req, authUser, {
+      eventType: "live_session",
+      action: "Exported TikTok LIVE product counts",
+      entityType: "tiktok_live_event",
+      entityId: liveId,
+      path: `/live-sessions/events/${encodeURIComponent(accountId)}/${encodeURIComponent(liveId)}`,
+      metadata: { accountId, liveId, orderCount: orders.length, productCount: rows.length }
+    });
+    return sendCsv(res, rowsToCsv(csvRows), `tiktok-live-${liveId}-product-counts.csv`);
+  }
+
+  if (req.method === "GET" && parts[0] === "api" && parts[1] === "live-sessions" && parts[2] === "events" && parts[3] && parts[4] && !parts[5] && postgres.isPostgresEnabled()) {
     const scope = liveSessionScope(req);
     if (!scope.legacy) return sendJson(res, 409, { error: "Live inventory operations remain available only for LINQ while company isolation is completed." });
     const accountId = decodeURIComponent(String(parts[3] || "")).trim();
