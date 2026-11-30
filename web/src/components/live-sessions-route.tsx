@@ -203,6 +203,13 @@ function liveEventUrl(event: Pick<TikTokLiveEvent, "accountId" | "liveId">) {
   return `/live-sessions/events/${encodeURIComponent(String(event.accountId || ""))}/${encodeURIComponent(String(event.liveId || ""))}`
 }
 
+function liveEventWorkspaceUrl(event: TikTokLiveEvent) {
+  const sessionReference = String(event.dataPlusSessionNumber || event.dataPlusSessionId || "").trim()
+  return event.assigned && sessionReference
+    ? `/live-sessions/${encodeURIComponent(sessionReference)}#tiktok-performance`
+    : liveEventUrl(event)
+}
+
 function defaultsFromUrl() {
   const params = new URLSearchParams(window.location.search)
   const sourceType = String(params.get("sourceType") || "extra_items")
@@ -276,7 +283,7 @@ function ItemIdentity({ item }: { item: LiveSessionItem }) {
 }
 
 function ActiveBroadcastCard({ broadcast, onAssign, onCreate }: { broadcast: ActiveBroadcast; onAssign: (broadcast: ActiveBroadcast) => void; onCreate: (broadcast: ActiveBroadcast) => void }) {
-  const sessionUrl = broadcast.sessionNumber || broadcast.sessionId ? `/live-sessions/${encodeURIComponent(String(broadcast.sessionNumber || broadcast.sessionId))}` : ""
+  const sessionUrl = broadcast.sessionNumber || broadcast.sessionId ? `/live-sessions/${encodeURIComponent(String(broadcast.sessionNumber || broadcast.sessionId))}#tiktok-performance` : ""
   const eventUrl = liveEventUrl(broadcast)
   return <Card className="border-emerald-500/50 bg-emerald-500/5">
     <CardContent className="flex flex-wrap items-center justify-between gap-4 p-4">
@@ -289,8 +296,7 @@ function ActiveBroadcastCard({ broadcast, onAssign, onCreate }: { broadcast: Act
         </div>
       </div>
       <div className="flex flex-wrap gap-2">
-        <Button asChild size="sm"><a href={eventUrl}>Open LIVE event</a></Button>
-        {sessionUrl && <Button asChild size="sm" variant="outline"><a href={sessionUrl}>Open {broadcast.sessionNumber || "session"}</a></Button>}
+        <Button asChild size="sm"><a href={sessionUrl || eventUrl}>{sessionUrl ? `Open ${broadcast.sessionNumber || "session"}` : "Review LIVE event"}</a></Button>
         {!broadcast.matched && <Button size="sm" onClick={() => onAssign(broadcast)}><Link2 className="size-4" /> Assign session</Button>}
         {!broadcast.matched && <Button size="sm" variant="outline" onClick={() => onCreate(broadcast)}><PackagePlus className="size-4" /> Create session</Button>}
         {broadcast.openUrl && <Button asChild size="sm" variant="outline"><a href={broadcast.openUrl} target="_blank" rel="noreferrer">Open TikTok<ExternalLink className="size-3.5" /></a></Button>}
@@ -319,7 +325,7 @@ function SessionDetail({ session, loading, error, references, initialOrders, ini
   const [confirmAction, setConfirmAction] = useState<"complete" | "cancel" | "">("")
   const [editOpen, setEditOpen] = useState(false)
   const [publishOpen, setPublishOpen] = useState(false)
-  const [studioOpen, setStudioOpen] = useState(false)
+  const [studioOpen, setStudioOpen] = useState(() => window.location.hash === "#tiktok-performance")
   const [studioLoading, setStudioLoading] = useState(false)
   const [studioError, setStudioError] = useState("")
   const [studio, setStudio] = useState<StudioData | null>(null)
@@ -352,6 +358,12 @@ function SessionDetail({ session, loading, error, references, initialOrders, ini
     setStudioOrders(initialOrders)
     setStudioOrderTotal(initialOrderTotal)
   }, [initialOrders, initialOrderTotal])
+
+  useEffect(() => {
+    if (!session?.id || session.channel !== "tiktok_live" || window.location.hash !== "#tiktok-performance") return
+    const frame = window.requestAnimationFrame(() => document.getElementById("tiktok-performance")?.scrollIntoView({ block: "start" }))
+    return () => window.cancelAnimationFrame(frame)
+  }, [session?.channel, session?.id])
 
   const loadStudio = useCallback(async (refresh = false, quiet = false) => {
     if (!session?.id || session.channel !== "tiktok_live" || studioLoading) return
@@ -749,8 +761,16 @@ function SessionDetail({ session, loading, error, references, initialOrders, ini
         </> : <div className="rounded-md border border-dashed px-5 py-8 text-center"><FileUp className="mx-auto size-7 text-muted-foreground" /><p className="mt-3 font-medium">No TikTok product CSV has been matched yet</p><p className="mt-1 text-sm text-muted-foreground">Use this for a file another operator uploaded directly to TikTok.</p></div>}
       </CardContent>
     </Card>}
-    {session.channel === "tiktok_live" && <Card>
-      <CardHeader className="border-b"><div className="flex flex-wrap items-start justify-between gap-3"><div><CardTitle className="flex items-center gap-2 text-base"><RadioTower className="size-4" /> DataPlus Studio</CardTitle><CardDescription>Track the official TikTok LIVE room, sales performance, and product tray. Start the video broadcast in TikTok; DataPlus Studio detects it and begins tracking automatically.</CardDescription></div><div className="flex flex-wrap items-center gap-2">{studio && <Badge variant={studioLive ? "success" : "outline"}>{studioLive ? "LIVE" : studioStatus.replaceAll("_", " ")}</Badge>}<Button size="sm" variant={studioOpen ? "outline" : "default"} disabled={studioLoading} onClick={() => { const next = !studioOpen; setStudioOpen(next); if (next && !studio) void loadStudio() }}>{studioLoading ? <Loader2 className="size-4 animate-spin" /> : <RadioTower className="size-4" />}{studioOpen ? "Close Studio" : "Open Studio"}</Button></div></div></CardHeader>
+    {session.channel === "tiktok_live" && <Card id="tiktok-performance" className="scroll-mt-4">
+      <CardHeader className="border-b"><div className="flex flex-wrap items-start justify-between gap-3"><div><CardTitle className="flex items-center gap-2 text-base"><RadioTower className="size-4" /> TikTok LIVE performance</CardTitle><CardDescription>This is the TikTok room linked to this DataPlus session. Review room analytics, product performance, and LIVE controls here.</CardDescription></div><div className="flex flex-wrap items-center gap-2">{studio && <Badge variant={studioLive ? "success" : "outline"}>{studioLive ? "LIVE" : studioStatus.replaceAll("_", " ")}</Badge>}<Button size="sm" variant={studioOpen ? "outline" : "default"} disabled={studioLoading} onClick={() => { const next = !studioOpen; setStudioOpen(next); if (next && !studio) void loadStudio() }}>{studioLoading ? <Loader2 className="size-4 animate-spin" /> : <RadioTower className="size-4" />}{studioOpen ? "Hide performance" : "View performance"}</Button></div></div></CardHeader>
+      {!studioOpen && studio?.room && <CardContent className="grid gap-3 p-4 sm:grid-cols-3 xl:grid-cols-6">{[
+        ["GMV", moneyLabel(Number(studio.metrics?.gmv || 0))],
+        ["Orders", numberLabel(studio.metrics?.mainOrders || studio.metrics?.skuOrders)],
+        ["Units sold", numberLabel(studio.metrics?.itemsSold)],
+        ["Viewers", numberLabel(studio.metrics?.viewers)],
+        ["Views", numberLabel(studio.metrics?.views)],
+        ["Product clicks", numberLabel(studio.metrics?.productClicks)]
+      ].map(([label, value]) => <div key={label} className="min-w-0 border-l-2 border-muted pl-3"><p className="text-xs font-medium uppercase text-muted-foreground">{label}</p><p className="mt-1 truncate text-lg font-semibold">{value}</p></div>)}</CardContent>}
       {studioOpen && <CardContent className="grid gap-5 p-5">
         <div className="flex flex-wrap items-center justify-between gap-3"><div className="flex flex-wrap items-center gap-2"><Badge variant="outline">{studio?.creator?.username ? `@${studio.creator.username}` : session.tiktokCreatorName || "Official LIVE account"}</Badge>{studio?.room?.liveId && <Badge variant="outline">Room {studio.room.liveId}</Badge>}{studio?.room?.title && <span className="text-sm font-medium">{studio.room.title}</span>}</div><div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={studioLoading} onClick={() => void loadStudio(true)}>{studioLoading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />} Refresh now</Button><Button size="sm" variant="outline" asChild><a href={`/api/live-sessions/${encodeURIComponent(session.id)}/studio/products.csv`}><Download className="size-3.5" /> Download loaded products</a></Button><Button size="sm" variant="outline" asChild><a href={`/api/live-sessions/${encodeURIComponent(session.id)}/studio/report.csv`}><Download className="size-3.5" /> Report</a></Button>{studio?.openUrl && <Button size="sm" variant="outline" asChild><a href={studio.openUrl} target="_blank" rel="noreferrer">Open on TikTok<ExternalLink className="size-3.5" /></a></Button>}</div></div>
         {studioError && <Alert variant="destructive"><AlertCircle className="size-4" /><AlertTitle>Studio connection needs attention</AlertTitle><AlertDescription>{studioError}</AlertDescription></Alert>}
@@ -945,6 +965,11 @@ export function LiveSessionsRoute({ warehouses = [], operatorName = "Warehouse u
     try {
       if (eventDetail) {
         const result = await api<{ event?: TikTokLiveEvent; dataPlusSession?: LiveSession | null; orderFeed?: StudioOrder[]; orderFeedTotal?: number }>(`/api/live-sessions/events/${encodeURIComponent(eventDetail.accountId)}/${encodeURIComponent(eventDetail.liveId)}`)
+        const linkedSessionReference = String(result.event?.dataPlusSessionNumber || result.dataPlusSession?.sessionNumber || result.event?.dataPlusSessionId || result.dataPlusSession?.id || "").trim()
+        if (result.event?.assigned && linkedSessionReference) {
+          window.location.replace(`/live-sessions/${encodeURIComponent(linkedSessionReference)}#tiktok-performance`)
+          return
+        }
         setSelectedEvent(result.event || null)
         setSelectedEventSession(result.dataPlusSession || null)
         setSelectedOrders(result.orderFeed || [])
@@ -1241,7 +1266,7 @@ export function LiveSessionsRoute({ warehouses = [], operatorName = "Warehouse u
         {loading ? <div className="flex min-h-40 items-center justify-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Loading TikTok LIVE history...</div> : events.length ? <MobileTables><Table>
           <TableHeader><TableRow><TableHead>LIVE event</TableHead><TableHead>Shop / creator</TableHead><TableHead className="text-right">GMV</TableHead><TableHead className="text-right">Orders</TableHead><TableHead>DataPlus session</TableHead><TableHead>Status</TableHead><TableHead>Started</TableHead></TableRow></TableHeader>
           <TableBody>{events.map((event) => <TableRow key={`${event.accountId}-${event.liveId}`} className={event.status === "live" ? "bg-emerald-500/5" : ""}>
-            <TableCell><a className="font-medium text-primary hover:underline" href={liveEventUrl(event)}>{event.title || "TikTok LIVE"}</a><p className="font-mono text-xs text-muted-foreground">Room {event.liveId || "-"}</p></TableCell>
+            <TableCell><a className="font-medium text-primary hover:underline" href={liveEventWorkspaceUrl(event)}>{event.title || "TikTok LIVE"}</a><p className="font-mono text-xs text-muted-foreground">Room {event.liveId || "-"}</p></TableCell>
             <TableCell><p>{event.accountName || "TikTok Shop"}</p><p className="text-xs text-muted-foreground">@{event.creatorName || "official account"}</p></TableCell>
             <TableCell className="text-right font-medium">{moneyLabel(Number(event.gmv || 0))}</TableCell>
             <TableCell className="text-right">{numberLabel(event.mainOrders)}</TableCell>

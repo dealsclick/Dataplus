@@ -108,6 +108,11 @@ assert.match(serverSource, /const audit = session\.linkedAuditId \? await postgr
 assert.match(serverSource, /const \{ items, audit, \.\.\.summary \} = liveSessionLedger\.sessionTotals\(session\)/);
 assert.doesNotMatch(uiSource, /const refsPromise =/);
 assert.match(uiSource, /if \(detailKey \|\| eventDetail \|\| createOpen\) void loadReferences\(\)/);
+assert.match(uiSource, /window\.location\.replace\(`\/live-sessions\/\$\{encodeURIComponent\(linkedSessionReference\)\}#tiktok-performance`\)/);
+assert.match(uiSource, /function liveEventWorkspaceUrl\(event: TikTokLiveEvent\)/);
+assert.match(uiSource, /document\.getElementById\("tiktok-performance"\)\?\.scrollIntoView/);
+assert.match(uiSource, /TikTok LIVE performance/);
+assert.match(uiSource, /Review room analytics, product performance, and LIVE controls here/);
 assert.match(uiSource, /Automatic post-event allocation/);
 assert.match(uiSource, /Link PO and reconcile/);
 assert.match(uiSource, /Link PO to live/);
