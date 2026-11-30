@@ -32,6 +32,7 @@ assert.match(server, /staleClosureHistory[\s\S]*Automatic TikTok room guesses/, 
 assert.match(server, /savedOrderSyncState\.successful[\s\S]*savedOrderSyncState\.coversRoomEnd/, 'Studio must not complete until a successful order sync covers the end-of-room grace period');
 assert.match(server, /sourceLiveSessionId: target\.id/, 'Final TikTok order syncs must retain the source session identity');
 assert.match(server, /eventIds: \[target\.tiktokStudio\?\.liveId \|\| target\.channelEventId\]/, 'Final TikTok order syncs must retain the exact room identity');
+assert.match(server, /orderTimeField: "create_time"/, 'Final TikTok room syncs must import orders created during the broadcast instead of unrelated orders updated later');
 assert.match(server, /slice\(0, 100\)/, 'Studio should bound the LIVE order feed');
 assert.match(server, /parts\[4\] === "finalize"/, 'Studio should expose a recovery finalization action');
 assert.match(server, /DataPlus has not tracked an active TikTok LIVE room/, 'Finalization should reject an untracked historical room');

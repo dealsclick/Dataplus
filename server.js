@@ -25864,6 +25864,13 @@ function getTikTokMarketplace() {
     }),
     reconcileLiveSessions: options => reconcileTikTokLiveSessionsFromOrders(options),
     readProducts: skus => postgres.readProductsByKeys(skus),
+    prepareOrderBatch: async (orders, options = {}) => {
+      if (options.historicalBackfill === true) return null;
+      const db = await readDbFast({ skipInventory: true });
+      for (const order of orders || []) applyOrderSkuAliases(db, order);
+      await ensureProductsForImportedOrders(db, orders || [], { channel: 'TikTok Shop' });
+      return { db, catalogPrepared: true };
+    },
     enrichProductCategoryMappings: enrichTikTokProductCategoryMappings,
     saveProductCategoryMapping: saveTikTokProductCategoryMapping,
     listTikTokProducts: async ({ linkedOnly = false, limit = 1000 } = {}) => {
@@ -25933,9 +25940,9 @@ function getTikTokMarketplace() {
       if (existing && ['void', 'deleted', 'archived'].includes(String(existing.status || '').toLowerCase())) return { action: 'skipped', order: existing };
       const historicalBackfill = options.historicalBackfill === true || incoming.historicalBackfill === true;
       if (historicalBackfill && existing) return { action: 'skipped', order: existing };
-      const db = historicalBackfill ? null : await readDbFast({ skipInventory: true });
+      const db = historicalBackfill ? null : options.batchContext?.db || await readDbFast({ skipInventory: true });
       if (db && isDeletedMarketplaceOrder(db, incoming)) return;
-      if (db) applyOrderSkuAliases(db, incoming);
+      if (db && !options.batchContext?.catalogPrepared) applyOrderSkuAliases(db, incoming);
       const merged = { ...existing, ...preserveMarketplaceOrderOperations(incoming, existing) };
       merged.items = require('./lib/walmart-client').mergeOrderLines(incoming.items, existing?.items);
       preserveSavedCatalogIdentityOnRefresh(merged);
@@ -25961,7 +25968,7 @@ function getTikTokMarketplace() {
       // Ordinary status refreshes preserve the stored catalog identity. A line
       // whose title exposes a different MPN is the narrow exception: repair it
       // through the indexed identifier lookup without scanning all products.
-      if (!historicalBackfill && (!existing || titleIdentityNeedsRepair)) await ensureProductsForImportedOrders(db, [order], { channel: 'TikTok Shop' });
+      if (!historicalBackfill && !options.batchContext?.catalogPrepared && (!existing || titleIdentityNeedsRepair)) await ensureProductsForImportedOrders(db, [order], { channel: 'TikTok Shop' });
       // New TikTok orders reserve their number through nextOrderNumberAtomic().
       // Do not overwrite that committed sequence with this older state snapshot.
       await postgres.upsertOrdersFromState([order], { replace: false });
@@ -64357,6 +64364,7 @@ async function handleApi(req, res) {
           accountId: target.channelAccountId,
           startDate: new Date((Number.isFinite(startedAt) ? startedAt : Date.now()) - 2 * 60 * 60 * 1000).toISOString(),
           endDate: new Date().toISOString(),
+          orderTimeField: "create_time",
           reconcileExisting: true,
           sourceLiveSessionId: target.id,
           sourceLiveSessionNumber: target.sessionNumber,
@@ -65575,6 +65583,7 @@ async function handleApi(req, res) {
         accountId: target.channelAccountId,
         startDate: new Date((Number.isFinite(startedAt) ? startedAt : Date.now()) - 2 * 60 * 60 * 1000).toISOString(),
         endDate: new Date().toISOString(),
+        orderTimeField: "create_time",
         reconcileExisting: true,
         sourceLiveSessionId: target.id,
         sourceLiveSessionNumber: target.sessionNumber,

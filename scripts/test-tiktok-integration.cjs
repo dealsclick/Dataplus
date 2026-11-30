@@ -55,7 +55,10 @@ async function main() {
   });
   const marketplaceSource = fs.readFileSync(path.join(__dirname, '..', 'lib', 'tiktok-marketplace.js'), 'utf8');
   const clientSource = fs.readFileSync(path.join(__dirname, '..', 'lib', 'tiktok-client.js'), 'utf8');
-  assert.match(marketplaceSource, /sort_field: 'update_time', sort_order: 'DESC'/, 'TikTok order intake should prioritize current updates');
+  assert.match(marketplaceSource, /orderTimeField = payload\.orderTimeField === 'create_time' \? 'create_time' : 'update_time'/, 'Routine TikTok order intake should default to update time while supporting broadcast creation windows');
+  assert.match(marketplaceSource, /update_time_ge:[\s\S]*update_time_lt:/, 'Routine TikTok order intake should retain update-time reconciliation');
+  assert.match(marketplaceSource, /orderTimeField === 'create_time'[\s\S]*create_time_ge:[\s\S]*create_time_lt:/, 'Room-specific TikTok reconciliation should filter orders by creation time');
+  assert.match(marketplaceSource, /prepareOrderBatch\(preparedRows\.map/, 'TikTok order pages should prepare catalog identity once before saving individual orders');
   assert.match(marketplaceSource, /const importedOrders = \[\]/, 'TikTok order intake should retain the orders saved in the current run for targeted reconciliation');
   assert.match(marketplaceSource, /reconcileOutboundAudits\(\{ sourceJobId: job\.id, orders: importedOrders \}\)/, 'TikTok order intake must reconcile outbound scans only for orders saved in the current run');
   assert.doesNotMatch(marketplaceSource, /reconcileOutboundAudits\(\{ sourceJobId: job\.id, fullSweep: true \}\)/, 'Routine TikTok intake must not run an unbounded outbound-audit sweep');
@@ -234,7 +237,7 @@ async function main() {
   assert.match(activeJobDatabaseSource, /channelAccountId/, 'TikTok repair queries must support seller-account isolation.');
   assert.match(activeJobDatabaseSource, /historicalBackfill = null/, 'Historical TikTok backfills must not block live operational imports');
   assert.match(activeJobWorkerSource, /compactQueuedTikTokOrderJobs/, 'The TikTok worker must compact recovered jobs before claiming work');
-  assert.match(serverSource, /!historicalBackfill && \(!existing \|\| titleIdentityNeedsRepair\)\) await ensureProductsForImportedOrders/, 'Existing TikTok refreshes must preserve catalog mapping except for the explicit title-identity repair path');
+  assert.match(serverSource, /!historicalBackfill && !options\.batchContext\?\.catalogPrepared && \(!existing \|\| titleIdentityNeedsRepair\)\) await ensureProductsForImportedOrders/, 'Existing TikTok refreshes must preserve catalog mapping except for the explicit title-identity repair path');
   assert.match(serverSource, /createMissingOrderSkus: false/, 'Historical TikTok identity repair must not create draft catalog SKUs.');
   assert.match(serverSource, /orderIsReportingOnly\(order\)/, 'Historical reporting orders must not be queued for operational routing by identity repair.');
   assert.equal(serverSource.includes('parts[3] === "tiktok-live" && parts[4] === "sync"'), true, 'The server must expose a TikTok Live Session sync route.');
