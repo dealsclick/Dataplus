@@ -345,11 +345,14 @@ function SessionDetail({ session, loading, error, references, initialOrders, ini
   const [sourceError, setSourceError] = useState("")
   const csvInputRef = useRef<HTMLInputElement>(null)
   const studioLoadedForRef = useRef("")
+  const studioRequestInFlightRef = useRef(false)
+  const studioSessionStatusRef = useRef(session?.status || "")
   const performanceLandingRef = useRef("")
   const [edit, setEdit] = useState<EditSession>({ title: "", channel: "unassigned", channelAccountId: "", tiktokCreatorId: "", scheduledStartAt: "", scheduledEndAt: "", scheduleTimeZone: browserTimeZone(), channelEventId: "", notes: "", items: [] })
 
   useEffect(() => {
     if (session) {
+      studioSessionStatusRef.current = session.status || ""
       setEdit({ title: session.title || "", channel: session.channel || "unassigned", channelAccountId: session.channelAccountId || "", tiktokCreatorId: session.tiktokCreatorId || "", scheduledStartAt: localDateTimeValue(session.scheduledStartAt), scheduledEndAt: localDateTimeValue(session.scheduledEndAt), scheduleTimeZone: session.scheduleTimeZone || browserTimeZone(), channelEventId: session.channelEventId || "", notes: session.notes || "", items: editableSessionItems(session.items || []) })
       setSourceInput(session.sourcePurchaseOrderNumber || (session.sourceType === "purchase_order" ? session.sourceNumber || "" : ""))
     }
@@ -370,7 +373,8 @@ function SessionDetail({ session, loading, error, references, initialOrders, ini
   }, [session?.channel, session?.id, studio?.room?.liveId])
 
   const loadStudio = useCallback(async (refresh = false, quiet = false) => {
-    if (!session?.id || session.channel !== "tiktok_live" || studioLoading) return
+    if (!session?.id || session.channel !== "tiktok_live" || studioRequestInFlightRef.current) return
+    studioRequestInFlightRef.current = true
     if (!quiet) setStudioLoading(true)
     try {
       const result = await api<{ studio?: StudioData; session?: LiveSession; orderFeed?: StudioOrder[]; orderFeedTotal?: number; finalization?: StudioFinalization | null }>(`/api/live-sessions/${encodeURIComponent(session.id)}/studio${refresh ? "?refresh=1" : ""}`)
@@ -379,15 +383,19 @@ function SessionDetail({ session, loading, error, references, initialOrders, ini
       setStudioOrderTotal(Number(result.orderFeedTotal || 0))
       setStudioFinalization(result.finalization || null)
       setStudioError("")
-      if (result.session?.status && result.session.status !== session.status) await onReload()
+      if (result.session?.status && result.session.status !== studioSessionStatusRef.current) {
+        studioSessionStatusRef.current = result.session.status
+        await onReload()
+      }
     } catch (studioRequestError) {
       const message = studioRequestError instanceof Error ? studioRequestError.message : "DataPlus Studio could not reach TikTok LIVE."
       setStudioError(message)
       if (!quiet) toast.error(message)
     } finally {
+      studioRequestInFlightRef.current = false
       if (!quiet) setStudioLoading(false)
     }
-  }, [onReload, session?.channel, session?.id, session?.status, studioLoading])
+  }, [onReload, session?.channel, session?.id])
 
   useEffect(() => {
     if (!session?.id || session.channel !== "tiktok_live" || studioLoadedForRef.current === session.id) return

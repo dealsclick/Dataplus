@@ -56,6 +56,9 @@ async function main() {
   const marketplaceSource = fs.readFileSync(path.join(__dirname, '..', 'lib', 'tiktok-marketplace.js'), 'utf8');
   const clientSource = fs.readFileSync(path.join(__dirname, '..', 'lib', 'tiktok-client.js'), 'utf8');
   assert.match(marketplaceSource, /sort_field: 'update_time', sort_order: 'DESC'/, 'TikTok order intake should prioritize current updates');
+  assert.match(marketplaceSource, /const importedOrders = \[\]/, 'TikTok order intake should retain the orders saved in the current run for targeted reconciliation');
+  assert.match(marketplaceSource, /reconcileOutboundAudits\(\{ sourceJobId: job\.id, orders: importedOrders \}\)/, 'TikTok order intake must reconcile outbound scans only for orders saved in the current run');
+  assert.doesNotMatch(marketplaceSource, /reconcileOutboundAudits\(\{ sourceJobId: job\.id, fullSweep: true \}\)/, 'Routine TikTok intake must not run an unbounded outbound-audit sweep');
   assert.match(clientSource, /options\.retryable !== false/, 'TikTok callers must be able to disable retries for optional enrichment reads');
   assert.match(marketplaceSource, /if \(payload\.historicalBackfill !== true\) windows\.reverse\(\)/, 'Operational TikTok imports should process the newest date window first');
   assert.match(marketplaceSource, /queuePriority: operation === 'orders'.*130/, 'Operational TikTok imports should outrank reconciliation work');

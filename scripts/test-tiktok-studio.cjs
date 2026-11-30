@@ -15,6 +15,7 @@ assert.doesNotMatch(marketplace, /live_room_id: liveId, product_id: productId/, 
 assert.match(marketplace, /method: action === 'remove' \? 'DELETE' : 'POST'/, 'Studio should support removing a product from the tray');
 assert.match(marketplace, /\/analytics\/202609\/shop_lives\/performance/, 'Studio should read current LIVE performance');
 assert.match(marketplace, /sort_field: 'live_attributed_gmv'/, 'Studio should use a supported 202609 LIVE sort field');
+assert.doesNotMatch(marketplace, /shop_lives\/performance[\s\S]{0,500}sort_field: 'gmv'/, 'All 202609 LIVE list requests must avoid the retired gmv sort field');
 assert.match(marketplace, /requestedLiveId \? requestedRoom : activeRoom/, 'A tracked room must not fall back to another historical broadcast');
 assert.match(marketplace, /studioProductAction/, 'Studio should expose product controls');
 assert.match(marketplace, /creatorTrayAccessMessage/, 'Studio should distinguish token scopes from app-level endpoint approval');
@@ -27,7 +28,10 @@ assert.match(server, /endingGraceMs = 5 \* 60 \* 1000/, 'Studio should allow lat
 assert.match(server, /trackingStartedAt/, 'Studio should persist evidence that an active room was deliberately tracked');
 assert.match(server, /shouldRepairStaleClosure/, 'Studio should repair an erroneous zero-sale closure caused by an untrusted historical room');
 assert.match(server, /String\(target\.closedBy \|\| ""\) === "DataPlus Studio"/, 'The stale closure repair must be limited to DataPlus Studio closures');
-assert.doesNotMatch(server, /shouldRepairStaleClosure = staleUntrustedRoom/, 'The repair must still work after the stale room association has already been cleared');
+assert.match(server, /staleClosureHistory[\s\S]*Automatic TikTok room guesses/, 'The stale closure repair must require durable evidence that the room was an automatic guess');
+assert.match(server, /savedOrderSyncState\.successful[\s\S]*savedOrderSyncState\.coversRoomEnd/, 'Studio must not complete until a successful order sync covers the end-of-room grace period');
+assert.match(server, /sourceLiveSessionId: target\.id/, 'Final TikTok order syncs must retain the source session identity');
+assert.match(server, /eventIds: \[target\.tiktokStudio\?\.liveId \|\| target\.channelEventId\]/, 'Final TikTok order syncs must retain the exact room identity');
 assert.match(server, /slice\(0, 100\)/, 'Studio should bound the LIVE order feed');
 assert.match(server, /parts\[4\] === "finalize"/, 'Studio should expose a recovery finalization action');
 assert.match(server, /DataPlus has not tracked an active TikTok LIVE room/, 'Finalization should reject an untracked historical room');
@@ -37,6 +41,8 @@ assert.match(route, /Final order reconciliation in progress/, 'Studio should exp
 assert.match(route, /studio\?\.tracked && !studioLive/, 'Only a tracked room should offer final sync and close');
 assert.match(route, /Historical TikTok room, not linked/, 'Studio should identify an untracked historical broadcast');
 assert.match(route, /document\.visibilityState !== "visible"/, 'Hidden tabs should not poll Studio');
+assert.match(route, /studioRequestInFlightRef\.current/, 'Studio polling must deduplicate overlapping requests');
+assert.match(route, /studioSessionStatusRef\.current = result\.session\.status/, 'Studio must remember a returned status before reloading the parent session');
 assert.match(route, /window\.setInterval\(\(\) => void poll\(\), 30_000\)/, 'Visible Studio should poll no faster than every 30 seconds');
 assert.match(route, /Normal live-session pages and background workers do not poll TikTok/, 'The UI should explain the performance boundary');
 console.log('TikTok DataPlus Studio safeguards passed.');

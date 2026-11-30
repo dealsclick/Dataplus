@@ -25856,8 +25856,10 @@ function getTikTokMarketplace() {
     notify: attrs => postgres.createSystemNotification(attrs),
     repairOrderIdentities: runTikTokOrderIdentityRepair,
     readOrderHealth: readTikTokOrderHealth,
-    reconcileOutboundAudits: options => reconcileOutboundAuditsAfterImport([], {
+    reconcileOutboundAudits: options => reconcileOutboundAuditsAfterImport(options?.orders || [], {
       ...options,
+      orders: undefined,
+      fullSweep: false,
       source: "TikTok Shop order import"
     }),
     reconcileLiveSessions: options => reconcileTikTokLiveSessionsFromOrders(options),
@@ -64318,29 +64320,61 @@ async function handleApi(req, res) {
     const trackedRoom = exactSavedRoom && explicitRoom && (Boolean(target.tiktokStudio?.trackingStartedAt) || String(target.status || "") === "live");
     const staleUntrustedRoom = exactSavedRoom && !explicitRoom;
     const staleClosureTotals = liveSessionLedger.sessionTotals(target);
+    const staleClosureHistory = (Array.isArray(target.tiktokStudioHistory) ? target.tiktokStudioHistory : [])
+      .some((entry) => String(entry?.unassignedReason || "").includes("Automatic TikTok room guesses"));
     const shouldRepairStaleClosure = liveSessionLedger.sessionIsTerminal(target)
       && String(target.closedBy || "") === "DataPlus Studio"
       && String(target.closeReason || "").startsWith("TikTok ended the tracked LIVE room;")
       && Number(staleClosureTotals.soldUnits || 0) === 0
-      && Number(staleClosureTotals.shippedUnits || 0) === 0;
+      && Number(staleClosureTotals.shippedUnits || 0) === 0
+      && staleClosureHistory;
     const remoteEnded = trackedRoom && ["ENDED", "FINISHED", "CLOSED", "COMPLETED"].includes(remoteStatus);
     const endingGraceMs = 5 * 60 * 1000;
     const existingEndedAt = Date.parse(String(target.tiktokStudio?.endedDetectedAt || ""));
     const shouldBeginFinalization = remoteEnded && !Number.isFinite(existingEndedAt) && !liveSessionLedger.sessionIsTerminal(target);
-    const shouldFinalize = remoteEnded && Number.isFinite(existingEndedAt) && Date.now() >= existingEndedAt + endingGraceMs && !liveSessionLedger.sessionIsTerminal(target);
+    let savedOrderSyncJob = target.tiktokStudio?.orderSyncJobId
+      ? await postgres.readOperationJob(target.tiktokStudio.orderSyncJobId)
+      : null;
+    const orderSyncState = (job) => {
+      const status = String(job?.status || "").toLowerCase();
+      const coverageEnd = Date.parse(String(job?.workerPayload?.endDate || ""));
+      const requiredCoverageEnd = Number.isFinite(existingEndedAt) ? existingEndedAt + endingGraceMs : Date.now();
+      return {
+        active: ["queued", "running", "stopping"].includes(status),
+        successful: ["success", "warning", "done", "completed"].includes(status),
+        coversRoomEnd: Number.isFinite(coverageEnd) && coverageEnd >= requiredCoverageEnd
+      };
+    };
+    let savedOrderSyncState = orderSyncState(savedOrderSyncJob);
+    const shouldQueueFinalSync = remoteEnded
+      && !liveSessionLedger.sessionIsTerminal(target)
+      && (shouldBeginFinalization || (!savedOrderSyncState.active && (!savedOrderSyncState.successful || !savedOrderSyncState.coversRoomEnd)));
     let orderSync = null;
-    if (shouldBeginFinalization) {
+    if (shouldQueueFinalSync) {
       try {
+        const startedAt = Date.parse(String(target.startedAt || target.scheduledStartAt || target.createdAt || ""));
         orderSync = await getTikTokMarketplace().queue("orders", {
           accountId: target.channelAccountId,
-          lookbackDays: 2,
+          startDate: new Date((Number.isFinite(startedAt) ? startedAt : Date.now()) - 2 * 60 * 60 * 1000).toISOString(),
+          endDate: new Date().toISOString(),
           reconcileExisting: true,
+          sourceLiveSessionId: target.id,
+          sourceLiveSessionNumber: target.sessionNumber,
+          eventIds: [target.tiktokStudio?.liveId || target.channelEventId].filter(Boolean),
           actor: `system:studio-finalize:${target.sessionNumber || target.id}`
         });
+        savedOrderSyncJob = orderSync?.job || savedOrderSyncJob;
+        savedOrderSyncState = orderSyncState(savedOrderSyncJob);
       } catch (error) {
         orderSync = { error: error.message || "TikTok order synchronization could not be queued." };
       }
     }
+    const shouldFinalize = remoteEnded
+      && Number.isFinite(existingEndedAt)
+      && Date.now() >= existingEndedAt + endingGraceMs
+      && !liveSessionLedger.sessionIsTerminal(target)
+      && savedOrderSyncState.successful
+      && savedOrderSyncState.coversRoomEnd;
     const shouldTrackRoom = Boolean(studio.room) && explicitRoom && (remoteLive || trackedRoom);
     const nextStudio = shouldTrackRoom ? {
       liveId: String(studio.room.liveId || ""),
@@ -64355,14 +64389,16 @@ async function handleApi(req, res) {
       endedDetectedAt: target.tiktokStudio?.endedDetectedAt || (shouldBeginFinalization ? studio.fetchedAt : ""),
       finalizeAfter: target.tiktokStudio?.finalizeAfter || (shouldBeginFinalization ? new Date(Date.now() + endingGraceMs).toISOString() : ""),
       finalizationStatus: liveSessionLedger.sessionIsTerminal(target) ? (target.tiktokStudio?.finalizationStatus || "completed") : shouldFinalize ? "finalizing" : remoteEnded ? "syncing_orders" : "",
-      orderSyncJobId: target.tiktokStudio?.orderSyncJobId || orderSync?.job?.id || "",
-      orderSyncJobNumber: target.tiktokStudio?.orderSyncJobNumber || orderSync?.job?.jobNumber || "",
+      orderSyncJobId: orderSync?.job?.id || target.tiktokStudio?.orderSyncJobId || "",
+      orderSyncJobNumber: orderSync?.job?.jobNumber || target.tiktokStudio?.orderSyncJobNumber || "",
       orderSyncError: orderSync?.error || target.tiktokStudio?.orderSyncError || "",
       assignmentMode: target.tiktokStudio?.assignmentMode || ""
     } : staleUntrustedRoom ? null : target.tiktokStudio || null;
     const meaningfulChange = staleUntrustedRoom || shouldRepairStaleClosure || (Boolean(nextStudio) && (
       String(target.tiktokStudio?.liveId || "") !== String(nextStudio.liveId || "")
       || String(target.tiktokStudio?.status || "") !== String(nextStudio.status || "")
+      || String(target.tiktokStudio?.finalizationStatus || "") !== String(nextStudio.finalizationStatus || "")
+      || String(target.tiktokStudio?.orderSyncJobId || "") !== String(nextStudio.orderSyncJobId || "")
       || (remoteLive && String(target.status || "") !== "live")
       || shouldBeginFinalization
       || shouldFinalize
@@ -64483,7 +64519,7 @@ async function handleApi(req, res) {
       orderFeedTotal: related.total,
       finalReconciled,
       finalization: nextStudio?.finalizationStatus ? { status: nextStudio.finalizationStatus, finalizeAfter: nextStudio.finalizeAfter || "", orderSyncJobId: nextStudio.orderSyncJobId || "", error: nextStudio.orderSyncError || "" } : null,
-      message: finalReconciled ? "TikTok ended the tracked LIVE room. DataPlus reconciled sales, completed the session, and released unused inventory." : shouldBeginFinalization ? "TikTok ended the LIVE room. A fresh order sync is running before DataPlus releases unused inventory." : studio.message
+      message: finalReconciled ? "TikTok ended the tracked LIVE room. DataPlus reconciled sales, completed the session, and released unused inventory." : shouldQueueFinalSync || (remoteEnded && savedOrderSyncState.active) ? "TikTok ended the LIVE room. A complete order sync is running before DataPlus releases unused inventory." : studio.message
     });
   }
 
@@ -65534,7 +65570,17 @@ async function handleApi(req, res) {
     }
     let queued = null;
     try {
-      queued = await getTikTokMarketplace().queue("orders", { accountId: target.channelAccountId, lookbackDays: 2, reconcileExisting: true, actor: `user:studio-finalize:${target.sessionNumber || target.id}` });
+      const startedAt = Date.parse(String(target.startedAt || target.scheduledStartAt || target.createdAt || ""));
+      queued = await getTikTokMarketplace().queue("orders", {
+        accountId: target.channelAccountId,
+        startDate: new Date((Number.isFinite(startedAt) ? startedAt : Date.now()) - 2 * 60 * 60 * 1000).toISOString(),
+        endDate: new Date().toISOString(),
+        reconcileExisting: true,
+        sourceLiveSessionId: target.id,
+        sourceLiveSessionNumber: target.sessionNumber,
+        eventIds: [target.tiktokStudio?.liveId || target.channelEventId].filter(Boolean),
+        actor: `user:studio-finalize:${target.sessionNumber || target.id}`
+      });
     } catch (error) {
       return sendJson(res, error.statusCode || 502, { error: error.message || "A final TikTok order synchronization could not be queued." });
     }
