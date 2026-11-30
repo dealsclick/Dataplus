@@ -126,6 +126,7 @@ assert.match(serverSource, /sourceReconciliation:\s*postEventPlan[\s\S]*mode: "l
 assert.match(serverSource, /String\(target\.sourceReconciliation\?\.mode \|\| ""\) === "live_event_source"/);
 assert.match(serverSource, /operation: "manual-session-reconcile"/);
 assert.match(serverSource, /sessionId: existing\.id/);
+assert.equal((serverSource.match(/liveSessionRowsForScope\(allSessions, \{\s*tenantId: LEGACY_TENANT,\s*companyId: LEGACY_COMPANY,\s*legacy: true\s*\}\)/g) || []).length, 2);
 assert.match(serverSource, /session\.scheduledEndAt \|\| session\.updatedAt \|\| session\.createdAt/);
 assert.match(serverSource, /exact-room TikTok order\(s\) checked; \$\{allocatedUnits\} unit\(s\) were allocated/);
 assert.match(serverSource, /smartPurchaseOrderAllocation\(liveSourceInput\.items, liveSourceInput\.orders/);

@@ -14099,7 +14099,11 @@ async function reconcileTikTokLiveSessionsFromOrders(options = {}) {
   const accountId = String(options.accountId || "").trim().toLowerCase();
   const requestedSessionId = String(options.sessionId || "").trim().toLowerCase();
   const now = Date.now();
-  const scopedSessions = liveSessionRowsForScope(allSessions, { legacy: true }).filter((session) => {
+  const scopedSessions = liveSessionRowsForScope(allSessions, {
+    tenantId: LEGACY_TENANT,
+    companyId: LEGACY_COMPANY,
+    legacy: true
+  }).filter((session) => {
     if (normalizeLiveInventoryChannel(session.channel) !== "tiktok_live") return false;
     if (accountId && String(session.channelAccountId || "").trim().toLowerCase() !== accountId) return false;
     const exactSessionRequested = requestedSessionId && String(session.id || "").trim().toLowerCase() === requestedSessionId;
@@ -14246,7 +14250,11 @@ async function reconcileImportedEbayLiveOrdersAtomically(incomingOrders = []) {
   const importedEventIds = new Set(imported.flatMap((order) => (order.ebayLive?.eventIds || []).map((value) => String(value || "").trim().toLowerCase())).filter(Boolean));
   const importedTimestamps = imported.map((order) => new Date(order.orderDate || order.orderedAt || order.createdAt || 0).getTime()).filter((value) => Number.isFinite(value) && value > 0);
   const earliestImportedAt = importedTimestamps.length ? Math.min(...importedTimestamps) : Date.now() - 31 * 86400000;
-  const scopedSessions = liveSessionRowsForScope(allSessions, { legacy: true }).filter((session) => {
+  const scopedSessions = liveSessionRowsForScope(allSessions, {
+    tenantId: LEGACY_TENANT,
+    companyId: LEGACY_COMPANY,
+    legacy: true
+  }).filter((session) => {
     const status = String(session.status || "draft").toLowerCase();
     if (["ready", "live"].includes(status)) return true;
     const sessionEvents = liveSessionLedger.eventIdsForSession(session);
