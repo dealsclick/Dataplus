@@ -315,6 +315,8 @@ async function main() {
   assert.equal(tiktokMarketplaceSource.includes('async function loadTikTokAwaitingShipmentGroups'), true, 'TikTok order intake must load the platform package queue before mapping orders.');
   assert.equal(tiktokMarketplaceSource.includes("saveSnapshot('tiktok.fulfillment.awaiting-shipment'"), true, 'TikTok order intake must retain authoritative order and package counts for health comparison.');
   assert.equal(tiktokMarketplaceSource.includes("body: { order_status: 'AWAITING_SHIPMENT' }"), true, 'TikTok order intake must count the exact awaiting-shipment order queue.');
+  assert.equal(tiktokMarketplaceSource.includes("operation: 'Read TikTok orders awaiting shipment'"), true, 'TikTok intake must page through every awaiting-shipment order instead of reading only the total.');
+  assert.equal(tiktokMarketplaceSource.includes('reconcileOrderIds: [...new Set([...uniqueAwaitingOrderIds, ...groupedOrderIds, ...previousOrderIds])]'), true, 'Every awaiting TikTok order must be hydrated, including orders that are not part of a combined package.');
   assert.equal(tiktokMarketplaceSource.includes('packageCount: packages.length + ungroupedOrderCount'), true, 'TikTok package totals must include combined groups plus every ungrouped awaiting order.');
   assert.equal(tiktokMarketplaceSource.includes('DataPlus retained those groups and stopped pagination.'), true, 'A cyclic TikTok package page token must retain the unique package groups already collected.');
   assert.equal(tiktokMarketplaceSource.includes("throw fail('TikTok repeated an awaiting-shipment package page token"), false, 'A cyclic TikTok package page token must not discard the fulfillment snapshot.');
