@@ -192,6 +192,12 @@ main img:not([data-no-image-preview]) {
   [data-slot="dialog-footer"] { position: sticky; bottom: -1rem; z-index: 2; gap: .5rem; background: var(--popover); padding-bottom: max(1rem, env(safe-area-inset-bottom)); }
   [data-slot="dialog-footer"] > button { min-height: 44px; }
   .mobile-app-nav button { -webkit-tap-highlight-color: transparent; }
+
+  .live-session-detail [data-mobile-section] .grid:has(> [data-slot="card"]) { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
+  .live-session-detail [data-mobile-section] .grid:has(> [data-slot="card"]) > [data-slot="card"] { --card-spacing: .75rem; }
+  .live-session-detail [data-mobile-section] .grid:has(> [data-slot="card"]) > [data-slot="card"] [data-slot="card-content"] { gap: .5rem; }
+  .live-session-detail [data-mobile-section] .grid:has(> [data-slot="card"]) > [data-slot="card"] [data-slot="card-content"] > div:first-child > p:last-child { font-size: 1.125rem; line-height: 1.5rem; }
+  .live-session-detail [data-mobile-section] .grid:has(> [data-slot="card"]) > [data-slot="card"] [data-slot="card-content"] > div:last-child { width: 2rem; height: 2rem; }
 }
 
 /* The dedicated warehouse URL keeps touch controls large, including portal dialogs. */
