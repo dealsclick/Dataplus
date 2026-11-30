@@ -118,6 +118,14 @@ async function main() {
   assert.equal(search.total, 1);
   assert.equal(search.batches[0].rows[0].orderNumber, "55001");
 
+  const summarySearch = await postgres.listFulfillmentShippingBatchSummaries({ query: "BATCH-1200", page: 1, pageSize: 25 });
+  assert.equal(summarySearch.total, 1);
+  assert.equal(summarySearch.batches[0].rows.length, 0);
+  assert.equal(summarySearch.batches[0].summary.labelCount, 1);
+  assert.equal(summarySearch.batches[0].summary.orderCount, 1);
+  assert.equal(summarySearch.batches[0].summary.shippingCost, 8.25);
+  assert.deepEqual(summarySearch.batches[0].summary.carrierBreakdown, [["USPS", 1]]);
+
   const exceptionBatch = await postgres.readFulfillmentBatchByExceptionId("batch-batch-1200-batch-row-1");
   assert.equal(exceptionBatch.id, batch.id);
   assert.equal(exceptionBatch.rows[0].id, batch.rows[0].id);

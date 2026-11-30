@@ -39,12 +39,14 @@ const quickSearchOperations = vm.runInNewContext(`(${dbSource.slice(quickStart, 
   assert.deepEqual(Array.from(batchQueries[0].params), ["batch1291%", "batch1291", 6]);
 
   assert.match(serverSource, /shippingBatchDetailMatch[\s\S]*readFulfillmentLabelPurchaseState\(reference\)/, "the API must load one batch by ID or batch number");
+  assert.match(serverSource, /summaryOnly[\s\S]*listFulfillmentShippingBatchSummaries/, "the index API must use lightweight aggregate rows");
   assert.match(serverSource, /type: "shipping-batch"[\s\S]*\/fulfillment\/batches\//, "search results must link to the dedicated batch page");
   assert.match(appSource, /ShippingBatchDetailPage[\s\S]*\^\\\/fulfillment\\\/batches\\\/\[\^\/\]\+/, "the React router must recognize batch detail URLs");
   assert.match(fulfillmentSource, /export function ShippingBatchDetailPage\(\)/, "the batch detail page must be exported");
   assert.match(fulfillmentSource, /<TableHead className="w-32">Qty<\/TableHead>/, "the batch index must display quantity");
   assert.match(fulfillmentSource, /Carrier breakdown/, "the batch index must display carrier breakdown");
   assert.match(fulfillmentSource, /shippingBatchCost\(batch\)/, "the batch index must display label cost");
+  assert.match(fulfillmentSource, /summary: "1"/, "the batch index must request summary-only data");
 
   console.log("Shipping batch page and search tests passed");
 })().catch((error) => {

@@ -62417,13 +62417,16 @@ async function handleApi(req, res) {
     const query = String(url.searchParams.get("q") || "").trim().toLowerCase();
     const pageSize = Math.min(100, Math.max(10, Number(url.searchParams.get("pageSize") || 25)));
     const page = Math.max(1, Number(url.searchParams.get("page") || 1));
-    const result = await postgres.listFulfillmentShippingBatches({ query, page, pageSize });
+    const summaryOnly = url.searchParams.get("summary") === "1";
+    const result = summaryOnly
+      ? await postgres.listFulfillmentShippingBatchSummaries({ query, page, pageSize })
+      : await postgres.listFulfillmentShippingBatches({ query, page, pageSize });
     const pageBatches = result.batches || [];
     const total = Number(result.total || 0);
     const batchIds = new Set(pageBatches.map((batch) => String(batch.id || "")));
-    const printQueue = batchIds.size ? await postgres.readFulfillmentPrintJobsForOrders([], [...batchIds]) : [];
+    const printQueue = summaryOnly ? [] : batchIds.size ? await postgres.readFulfillmentPrintJobsForOrders([], [...batchIds]) : [];
     return sendJson(res, 200, {
-      batches: pageBatches.map(batchSummary),
+      batches: summaryOnly ? pageBatches : pageBatches.map(batchSummary),
       printQueue,
       page,
       pageSize,

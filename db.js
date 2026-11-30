@@ -5703,6 +5703,132 @@ async function listFulfillmentShippingBatches(options = {}) {
   return { batches: await hydrateFulfillmentBatches(client, rows.rows), total: Number(count.rows[0]?.total || 0), page, pageSize };
 }
 
+async function listFulfillmentShippingBatchSummaries(options = {}) {
+  const client = getPool();
+  if (!client) return { batches: [], total: 0, page: 1, pageSize: 25 };
+  await initRelationalSchema();
+  const page = Math.max(1, Number(options.page || 1));
+  const pageSize = Math.min(100, Math.max(10, Number(options.pageSize || 25)));
+  const query = String(options.query || "").trim().toLowerCase();
+  const terms = parseSearchTerms(query);
+  const params = [];
+  const bind = (value) => { params.push(value); return `$${params.length}`; };
+  const filters = [`(
+    coalesce(batches.phase, 'rates') = 'purchase'
+    or exists (
+      select 1
+      from fulfillment_label_batch_rows batch_rows
+      where batch_rows.batch_id = batches.batch_id
+        and coalesce(batch_rows.status, '') = any(array['purchased','label_pending','processing','failed'])
+    )
+  )`];
+  if (terms.length > 1) {
+    const termsParam = bind(terms);
+    filters.push(`exists (
+      select 1 from unnest(${termsParam}::text[]) as search_term(value)
+      where lower(coalesce(batches.batch_number, '')) = search_term.value
+        or exists (
+          select 1
+          from fulfillment_label_batch_rows search_row
+          where search_row.batch_id = batches.batch_id
+            and (
+              lower(coalesce(search_row.order_number, '')) = search_term.value
+              or lower(coalesce(search_row.order_id, '')) = search_term.value
+              or lower(coalesce(search_row.customer, '')) = search_term.value
+              or exists (select 1 from unnest(search_row.skus) sku(value) where lower(sku.value) = search_term.value)
+            )
+        )
+    )`);
+  } else if (query) {
+    const queryParam = bind(`%${query}%`);
+    filters.push(`(
+      lower(coalesce(batches.batch_number, '')) like ${queryParam}
+      or exists (
+        select 1
+        from fulfillment_label_batch_rows search_row
+        where search_row.batch_id = batches.batch_id
+          and (
+            lower(coalesce(search_row.order_number, '')) like ${queryParam}
+            or lower(coalesce(search_row.order_id, '')) like ${queryParam}
+            or lower(coalesce(search_row.customer, '')) like ${queryParam}
+            or exists (select 1 from unnest(search_row.skus) sku(value) where lower(sku.value) like ${queryParam})
+          )
+      )
+    )`);
+  }
+  const where = filters.join(" and ");
+  const countParams = [...params];
+  const limitParam = bind(pageSize);
+  const offsetParam = bind((page - 1) * pageSize);
+  const [rows, count] = await Promise.all([
+    client.query(`
+      select batches.*,
+        count(batch_rows.row_key)::int as row_count,
+        count(batch_rows.row_key) filter (where lower(coalesce(batch_rows.status, '')) = 'purchased')::int as purchased_count,
+        count(batch_rows.row_key) filter (where lower(coalesce(batch_rows.status, '')) = 'failed')::int as failed_count,
+        count(batch_rows.row_key) filter (where lower(coalesce(batch_rows.status, '')) = 'rated')::int as rated_count,
+        count(batch_rows.row_key) filter (where lower(coalesce(batch_rows.status, '')) = 'queued')::int as queued_count,
+        count(distinct coalesce(nullif(batch_rows.order_id, ''), nullif(batch_rows.order_number, '')))
+          filter (where coalesce(nullif(batch_rows.order_id, ''), nullif(batch_rows.order_number, '')) is not null)::int as order_count,
+        coalesce(sum(batch_rows.shipping_cost) filter (where lower(coalesce(batch_rows.status, '')) = 'purchased'), 0)::numeric as shipping_cost
+      from fulfillment_label_batches batches
+      left join fulfillment_label_batch_rows batch_rows on batch_rows.batch_id = batches.batch_id
+      where ${where}
+      group by batches.batch_id
+      order by batches.created_at desc, batches.batch_id desc
+      limit ${limitParam} offset ${offsetParam}
+    `, params),
+    client.query(`select count(*)::int as total from fulfillment_label_batches batches where ${where}`, countParams)
+  ]);
+  const ids = rows.rows.map((row) => String(row.batch_id || "")).filter(Boolean);
+  const carrierRows = ids.length ? await client.query(`
+    select batch_id,
+      coalesce(nullif(row_payload#>>'{selectedRate,carrier}', ''), 'Unknown') as carrier,
+      count(*)::int as label_count
+    from fulfillment_label_batch_rows
+    where batch_id = any($1::text[])
+      and lower(coalesce(status, '')) = 'purchased'
+    group by batch_id, coalesce(nullif(row_payload#>>'{selectedRate,carrier}', ''), 'Unknown')
+    order by batch_id, label_count desc, carrier
+  `, [ids]) : { rows: [] };
+  const carriersByBatch = new Map();
+  for (const row of carrierRows.rows) {
+    if (!carriersByBatch.has(row.batch_id)) carriersByBatch.set(row.batch_id, []);
+    carriersByBatch.get(row.batch_id).push([row.carrier, Number(row.label_count || 0)]);
+  }
+  const batches = rows.rows.map((row) => {
+    const batch = fulfillmentBatchFromStorage(row);
+    const additionalLabels = Array.isArray(batch.additionalLabels) ? batch.additionalLabels : [];
+    const additionalCost = additionalLabels.reduce((sum, label) => sum + Number(label?.shippingCost || 0), 0);
+    const carrierBreakdown = [...(carriersByBatch.get(row.batch_id) || [])];
+    for (const label of additionalLabels) {
+      const carrier = String(label?.carrier || "Unknown").trim() || "Unknown";
+      const current = carrierBreakdown.find((entry) => entry[0] === carrier);
+      if (current) current[1] += 1;
+      else carrierBreakdown.push([carrier, 1]);
+    }
+    carrierBreakdown.sort((left, right) => right[1] - left[1] || String(left[0]).localeCompare(String(right[0])));
+    return {
+      ...batch,
+      rows: [],
+      counts: {
+        total: Number(row.row_count || 0),
+        purchased: Number(row.purchased_count || 0),
+        failed: Number(row.failed_count || 0),
+        rated: Number(row.rated_count || 0),
+        queued: Number(row.queued_count || 0)
+      },
+      summary: {
+        labelCount: Number(row.purchased_count || 0) + additionalLabels.length,
+        orderCount: Number(row.order_count || 0),
+        shippingCost: Number(row.shipping_cost || 0) + additionalCost,
+        carrierBreakdown
+      }
+    };
+  });
+  return { batches, total: Number(count.rows[0]?.total || 0), page, pageSize };
+}
+
 async function readFulfillmentConsoleProjectionPage(viewKey, options = {}) {
   const client = getPool();
   if (!client) return null;
@@ -24025,6 +24151,7 @@ module.exports = {
   readFulfillmentBatchByExceptionId,
   readFulfillmentPrintJobsForOrders,
   listFulfillmentShippingBatches,
+  listFulfillmentShippingBatchSummaries,
   readFulfillmentConsoleProjectionPage,
   readFulfillmentConsoleProjectionFacets,
   readOrderIdsUpdatedSince,

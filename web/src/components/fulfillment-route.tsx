@@ -904,14 +904,17 @@ function shippingBatchRows(batch: Record<string, any>) {
 }
 
 function shippingBatchLabelCount(batch: Record<string, any>) {
+  if (batch.summary?.labelCount !== undefined) return Number(batch.summary.labelCount || 0)
   return Number(batch.counts?.purchased || 0) + (Array.isArray(batch.additionalLabels) ? batch.additionalLabels.length : 0)
 }
 
 function shippingBatchOrderCount(batch: Record<string, any>) {
+  if (batch.summary?.orderCount !== undefined) return Number(batch.summary.orderCount || 0)
   return new Set(shippingBatchRows(batch).map((row) => String(row.orderId || row.orderNumber || "").trim()).filter(Boolean)).size
 }
 
 function shippingBatchCost(batch: Record<string, any>) {
+  if (batch.summary?.shippingCost !== undefined) return Number(batch.summary.shippingCost || 0)
   const primary = shippingBatchRows(batch)
     .filter((row) => String(row.status || "").toLowerCase() === "purchased")
     .reduce((total, row) => total + Number(row.shippingCost ?? row.selectedRate?.amount ?? 0), 0)
@@ -921,6 +924,7 @@ function shippingBatchCost(batch: Record<string, any>) {
 }
 
 function shippingBatchCarrierBreakdown(batch: Record<string, any>) {
+  if (Array.isArray(batch.summary?.carrierBreakdown)) return batch.summary.carrierBreakdown as Array<[string, number]>
   const counts = new Map<string, number>()
   const add = (carrier: unknown) => {
     const name = String(carrier || "Unknown").trim() || "Unknown"
@@ -959,7 +963,7 @@ function ShippingBatchesWorkspace({ batchReference = "" }: { batchReference?: st
         result = await api<Record<string, any>>(`/api/fulfillment/shipping-batches/${encodeURIComponent(batchReference)}`)
         setData({ batches: result.batch ? [result.batch] : [], printQueue: result.printQueue || [], page: 1, pageSize: 1, total: result.batch ? 1 : 0, totalPages: 1 })
       } else {
-        const params = new URLSearchParams({ page: String(page), pageSize: "25" })
+        const params = new URLSearchParams({ page: String(page), pageSize: "25", summary: "1" })
         if (query) params.set("q", query)
         result = await api<Record<string, any>>(`/api/fulfillment/shipping-batches?${params.toString()}`)
         setData(result)
