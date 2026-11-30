@@ -132,6 +132,33 @@ test("active sessions cannot reserve the same physical source units twice", () =
   assert.equal(second.remainingQty, 4);
 });
 
+test("a PO can supply another session while oversold demand remains short", () => {
+  const first = sessionTotals({
+    id: "session-1",
+    status: "live",
+    items: [{ sourceKey: "purchase_order:po-1:line-1", sourceAvailableQty: 5, reservedQty: 4 }],
+  });
+  const plan = smartPurchaseOrderAllocation([{
+    id: "po-line-1",
+    sourceKey: "purchase_order:po-1:line-1",
+    sku: "BUS-1",
+    upc: "0045242000001",
+    sourceAvailableQty: 5,
+  }], [{
+    id: "order-2",
+    orderNumber: "93002",
+    status: "paid",
+    items: [{ sku: "BUS-1", upc: "0045242000001", quantity: 3 }],
+  }], [first]);
+  const [second] = allocateRequestedItems(plan.items, [first]);
+
+  assert.equal(plan.summary.matchedUnits, 3);
+  assert.equal(plan.summary.allocatableUnits, 1);
+  assert.equal(plan.summary.shortageUnits, 2);
+  assert.equal(second.reservedQty, 1);
+  assert.equal(second.shortageQty, 2);
+});
+
 test("sold PO units stay consumed after a session completes while unused units return", () => {
   const completed = sessionTotals({
     id: "session-1",

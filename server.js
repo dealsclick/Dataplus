@@ -14171,7 +14171,7 @@ async function reconcileTikTokLiveSessionsFromOrders(options = {}) {
         }
       });
       workingSessions = workingSessions.map((session) => String(session.id || "") === sessionId ? nextTarget : session);
-      if (Number(plan.summary.exceptionUnits || 0) > 0) {
+      if (Number(plan.summary.exceptionUnits || 0) > 0 || Number(plan.summary.shortageUnits || 0) > 0) {
         exceptionNotices.push({ session: nextTarget, unmatched: plan.unmatched, ambiguous: plan.ambiguous, summary: plan.summary });
       }
     }
@@ -14204,19 +14204,26 @@ async function reconcileTikTokLiveSessionsFromOrders(options = {}) {
     const signature = crypto.createHash("sha256").update(rows.map((row) => `${row.orderId || row.orderNumber}:${row.lineIndex}:${row.sku}:${row.quantity}`).sort().join("|")).digest("hex").slice(0, 16);
     const notOnPoUnits = (notice.unmatched || []).reduce((sum, row) => sum + Math.max(0, Number(row.quantity || 0)), 0);
     const ambiguousUnits = (notice.ambiguous || []).reduce((sum, row) => sum + Math.max(0, Number(row.quantity || 0)), 0);
+    const shortageUnits = Math.max(0, Number(notice.summary?.shortageUnits || 0));
+    const inventoryMessage = [
+      shortageUnits ? `${shortageUnits} sold unit(s) exceed the remaining received inventory across the linked POs` : "",
+      notOnPoUnits ? `${notOnPoUnits} sold unit(s) are not part of the linked PO inventory` : "",
+      ambiguousUnits ? `${ambiguousUnits} unit(s) match more than one linked PO SKU` : ""
+    ].filter(Boolean).join("; ");
+    const noticeSignature = crypto.createHash("sha256").update(`${signature}:shortage:${shortageUnits}`).digest("hex").slice(0, 16);
     await postgres.createSystemNotification({
       tenantId: notice.session.tenantId || LEGACY_TENANT,
       companyId: notice.session.companyId || LEGACY_COMPANY,
       severity: "warning",
       category: "channel",
       title: `${notice.session.sessionNumber || "Live session"} has order inventory that needs review`,
-      message: `${notOnPoUnits} sold unit(s) are not part of the linked PO inventory${ambiguousUnits ? ` and ${ambiguousUnits} unit(s) match more than one linked PO SKU` : ""}. Link another PO or review the SKU identifiers.`,
+      message: `${inventoryMessage}. The PO can remain linked to this and other sessions; link another PO or review the shortage and SKU identifiers.`,
       source: "live-session-po-allocation",
       entityType: "live_session",
       entityId: notice.session.id,
       actionUrl: `/live-sessions/${encodeURIComponent(notice.session.sessionNumber || notice.session.id)}`,
       actorName: "DataPlus system",
-      dedupeKey: `live-session-po-exception:${notice.session.id}:${signature}`,
+      dedupeKey: `live-session-po-exception:${notice.session.id}:${noticeSignature}`,
       raw: { summary: notice.summary, unmatched: (notice.unmatched || []).slice(0, 50), ambiguous: (notice.ambiguous || []).slice(0, 50) }
     }).catch((error) => console.error("Unable to record live-session PO exception notification", error.message || error));
   }
