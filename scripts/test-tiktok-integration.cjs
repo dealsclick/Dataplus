@@ -311,6 +311,8 @@ async function main() {
   assert.equal(tiktokMarketplaceSource.includes('/fulfillment/202309/packages/'), true, 'TikTok combined orders must hydrate package membership from Get Package Detail.');
   assert.match(tiktokMarketplaceSource, /retryable: false,\s+timeoutMs: 10_000/, 'Optional combined-package evidence must not stall order intake behind upstream retries');
   assert.match(tiktokMarketplaceSource, /mapOrderWithLiveEvidence\(raw, \{ packageGroups: awaitingShipmentPackages\.groups \}\)[\s\S]*deps\.saveOrder\(mapped[\s\S]*loadTikTokPackageGroups\(savedDetails/, 'Orders must be assigned to TikTok package IDs before save, then enriched with purchased-package evidence');
+  assert.equal(tiktokMarketplaceSource.includes('knownGroups: awaitingShipmentPackages.groups'), true, 'Known awaiting package groups must not trigger duplicate TikTok package-detail calls.');
+  assert.match(tiktokMarketplaceSource, /if \(packageEvidence\.groups\.size\)[\s\S]*packageEvidence\.groups\.values\(\)/, 'Only newly discovered package evidence may trigger a second order save.');
   assert.match(tiktokMarketplaceSource, /tiktokOrderReconciliationMinutes, 10, 60, 10/, 'Operational TikTok order reconciliation must default to ten minutes');
   assert.equal(tiktokMarketplaceSource.includes('async function loadTikTokAwaitingShipmentGroups'), true, 'TikTok order intake must load the platform package queue before mapping orders.');
   assert.equal(tiktokMarketplaceSource.includes("saveSnapshot('tiktok.fulfillment.awaiting-shipment'"), true, 'TikTok order intake must retain authoritative order and package counts for health comparison.');
