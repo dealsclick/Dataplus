@@ -314,6 +314,21 @@ function matchesFulfillmentSalesType(row: Record<string, any>, salesType: string
   return !isEbayLive && !isTikTokLive
 }
 
+function fulfillmentLiveSessionDate(row: Record<string, any>) {
+  const explicit = String(row.liveSessionDate || "").slice(0, 10)
+  if (/^\d{4}-\d{2}-\d{2}$/.test(explicit)) return explicit
+  const values = Array.isArray(row.liveSessionDates) ? row.liveSessionDates : []
+  return values.map((value) => String(value || "").slice(0, 10)).find((value) => /^\d{4}-\d{2}-\d{2}$/.test(value)) || ""
+}
+
+function matchesFulfillmentLiveSessionDate(row: Record<string, any>, filter: string) {
+  return filter === "all" || fulfillmentLiveSessionDate(row) === filter
+}
+
+function fulfillmentLiveSessionDateLabel(value: string) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) ? dateLabel(`${value}T12:00:00`) : value
+}
+
 function FulfillmentChannelIdentity({ row }: { row: Record<string, any> }) {
   const isEbayLive = row.isEbayLive === true || fulfillmentFilterValue(row.salesOrigin) === "ebay_live"
   const isTikTokLive = row.isTikTokLive === true || fulfillmentFilterValue(row.salesOrigin) === "tiktok_live"
@@ -1039,6 +1054,7 @@ export function FulfillmentPage() {
   const [allocationFilter, setAllocationFilter] = useState("all")
   const [deadlineFilter, setDeadlineFilter] = useState("all")
   const [salesTypeFilter, setSalesTypeFilter] = useState("all")
+  const [liveSessionDateFilter, setLiveSessionDateFilter] = useState("all")
   const [consolidationFilter, setConsolidationFilter] = useState("all")
   const [selectedSkuFilters, setSelectedSkuFilters] = useState<Set<string>>(new Set())
   const [selectedRouteIds, setSelectedRouteIds] = useState<Set<string>>(new Set())
@@ -1223,6 +1239,10 @@ export function FulfillmentPage() {
   const purchasedChannelOptions = fulfillmentFacets.channel || fulfillmentCountedFilterOptions(purchasedLabelQueue, (row) => [String(row.channel || "Unassigned")])
   const purchasedLabelSourceOptions = fulfillmentFacets.labelSource || fulfillmentCountedFilterOptions(purchasedLabelQueue, (row) => [fulfillmentFilterValue(row.labelSource) === "dataplus" ? "DataPlus" : "Marketplace"])
   const purchasedChannelSyncOptions = fulfillmentFacets.channelSync || fulfillmentCountedFilterOptions(purchasedLabelQueue, (row) => [{ confirmed: "Confirmed", failed: "Failed", pending: "Pending" }[fulfillmentChannelSyncState(row)] || "Pending"])
+  const liveSessionDateOptions = fulfillmentFacets.liveSessionDate || fulfillmentCountedFilterOptions(
+    [...rows, ...purchasedLabelQueue],
+    (row) => fulfillmentLiveSessionDate(row) ? [fulfillmentLiveSessionDate(row)] : []
+  )
   const purchasedPrintStatusCounts = new Map((fulfillmentFacets.printStatus || []).map((option) => [option.value, option.count]))
   const purchasedFiltersActive = [purchasedLabelFilter, purchasedCarrierFilter, purchasedSupplierFilter, purchasedSkuFilter, purchasedChannelFilter, purchasedLabelSourceFilter, purchasedChannelSyncFilter].some((value) => value !== "all")
   const clearPurchasedLabelFilters = () => {
@@ -1236,7 +1256,7 @@ export function FulfillmentPage() {
   }
   const unprintedPurchasedLabelCount = Number(consoleCounts.unprintedPurchasedLabels ?? purchasedLabelQueue.filter((row) => !fulfillmentShipmentPrinted(row)).length)
   const displayedPurchasedLabels = purchasedLabelQueue.filter((row) => {
-    if (!matchesFulfillmentSalesType(row, salesTypeFilter) || !matchesFulfillmentDeadlineFilter(row, deadlineFilter) || !matchesFulfillmentSearch(row, query)) return false
+    if (!matchesFulfillmentSalesType(row, salesTypeFilter) || !matchesFulfillmentLiveSessionDate(row, liveSessionDateFilter) || !matchesFulfillmentDeadlineFilter(row, deadlineFilter) || !matchesFulfillmentSearch(row, query)) return false
     const printed = fulfillmentShipmentPrinted(row)
     if (purchasedLabelFilter === "printed" && !printed) return false
     if (purchasedLabelFilter === "unprinted" && printed) return false
@@ -1312,15 +1332,15 @@ export function FulfillmentPage() {
   }, [batchPickerBatches, batchPickerPrintQueue, shipments])
   const filteredBatchPickerEntries = batchPickerEntries.filter((job) => job.searchText.includes(printBatchSearch.trim().toLowerCase()))
   const shippedQueue = activeShipments.filter((row) => ["in_transit", "delivered"].includes(String(row.trackingStatus || "").toLowerCase()))
-  const displayedShippedQueue = shippedQueue.filter((row) => matchesFulfillmentSalesType(row, salesTypeFilter) && matchesFulfillmentDeadlineFilter(row, deadlineFilter) && matchesFulfillmentSearch(row, query))
+  const displayedShippedQueue = shippedQueue.filter((row) => matchesFulfillmentSalesType(row, salesTypeFilter) && matchesFulfillmentLiveSessionDate(row, liveSessionDateFilter) && matchesFulfillmentDeadlineFilter(row, deadlineFilter) && matchesFulfillmentSearch(row, query))
   const doNotShipQueue = Array.isArray(data.doNotShip) ? data.doNotShip as Array<Record<string, any>> : []
   const displayedDoNotShipQueue = doNotShipQueue.filter((row) => {
-    if (!matchesFulfillmentSalesType(row, salesTypeFilter) || !matchesFulfillmentDeadlineFilter(row, deadlineFilter)) return false
+    if (!matchesFulfillmentSalesType(row, salesTypeFilter) || !matchesFulfillmentLiveSessionDate(row, liveSessionDateFilter) || !matchesFulfillmentDeadlineFilter(row, deadlineFilter)) return false
     if (doNotShipFilter !== "all" && String(row.kind || "") !== doNotShipFilter) return false
     return matchesFulfillmentSearch(row, query)
   })
   const exceptions = Array.isArray(data.exceptions) ? data.exceptions as Array<Record<string, any>> : []
-  const displayedExceptions = exceptions.filter((row) => matchesFulfillmentSalesType(row, salesTypeFilter) && matchesFulfillmentDeadlineFilter(row, deadlineFilter) && matchesFulfillmentSearch(row, query))
+  const displayedExceptions = exceptions.filter((row) => matchesFulfillmentSalesType(row, salesTypeFilter) && matchesFulfillmentLiveSessionDate(row, liveSessionDateFilter) && matchesFulfillmentDeadlineFilter(row, deadlineFilter) && matchesFulfillmentSearch(row, query))
   const trackingRefresh = data.trackingRefresh && typeof data.trackingRefresh === "object" ? data.trackingRefresh as Record<string, any> : null
   const trackingFailureCount = Number(consoleCounts.trackingFailures ?? exceptions.filter((row) => row.type === "tracking").length)
   const carrierScanActive = ["queued", "running"].includes(String(carrierScanJob?.status || "").toLowerCase())
@@ -1345,6 +1365,7 @@ export function FulfillmentPage() {
         params.set("q", query)
         params.set("deadline", deadlineFilter)
         params.set("salesType", salesTypeFilter)
+        if (salesTypeFilter === "tiktok_live" && liveSessionDateFilter !== "all") params.set("liveSessionDate", liveSessionDateFilter)
         if (["ready", "all-shipments"].includes(requestedView)) {
           params.set("status", status)
           params.set("allocation", allocationFilter)
@@ -1371,7 +1392,7 @@ export function FulfillmentPage() {
       const defaultReadyFilters = status === "all" && allocationFilter === "all" && consolidationFilter === "all" && workSort === "order_date_asc" && hiddenChannels.size === 0 && selectedSkuFilters.size === 0
       const defaultPurchasedFilters = !purchasedFiltersActive
       const defaultDoNotShipFilters = doNotShipFilter === "all"
-      const cacheable = workPage === 1 && !query.trim() && deadlineFilter === "all" && salesTypeFilter === "all"
+      const cacheable = workPage === 1 && !query.trim() && deadlineFilter === "all" && salesTypeFilter === "all" && liveSessionDateFilter === "all"
         && (!["ready", "all-shipments"].includes(requestedView) || defaultReadyFilters)
         && (requestedView !== "purchased-labels" || defaultPurchasedFilters)
         && (requestedView !== "do-not-ship" || defaultDoNotShipFilters)
@@ -1610,7 +1631,7 @@ export function FulfillmentPage() {
     const cachedView = readWorkspaceCache<Record<string, any>>(`fulfillment:console:${tab}`)
     if (cachedView && workPage === 1) setData((current) => ({ ...current, ...cachedView }))
     void load(false, Boolean(cachedView && workPage === 1), tab)
-  }, [tab, workPage, workPageSize, status, query, workSort, allocationFilter, consolidationFilter, deadlineFilter, salesTypeFilter, hiddenChannels, selectedSkuFilters, purchasedLabelFilter, purchasedCarrierFilter, purchasedSupplierFilter, purchasedSkuFilter, purchasedChannelFilter, purchasedLabelSourceFilter, purchasedChannelSyncFilter, doNotShipFilter])
+  }, [tab, workPage, workPageSize, status, query, workSort, allocationFilter, consolidationFilter, deadlineFilter, salesTypeFilter, liveSessionDateFilter, hiddenChannels, selectedSkuFilters, purchasedLabelFilter, purchasedCarrierFilter, purchasedSupplierFilter, purchasedSkuFilter, purchasedChannelFilter, purchasedLabelSourceFilter, purchasedChannelSyncFilter, doNotShipFilter])
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") void fulfillmentLoadRef.current(false, true)
@@ -1874,6 +1895,7 @@ export function FulfillmentPage() {
   const baseFilteredWork = rows.filter((row) =>
     matchesFulfillmentStage(row, status) &&
     matchesFulfillmentSalesType(row, salesTypeFilter) &&
+    matchesFulfillmentLiveSessionDate(row, liveSessionDateFilter) &&
     !hiddenChannels.has(String(row.channel || "Unassigned").trim() || "Unassigned") &&
     (allocationFilter === "all" || String(row.allocationStatus || "unallocated") === allocationFilter) &&
     (consolidationFilter === "all" || (consolidationFilter === "candidates" ? Number(row.shipmentConsolidation?.candidateCount || 0) > 0 : Boolean(row.shipmentGroupId))) &&
@@ -1943,7 +1965,7 @@ export function FulfillmentPage() {
   const skuFilterGroups: FulfillmentSkuGroup[] = (fulfillmentFacets.sku || []).length
     ? fulfillmentFacets.sku.map((option) => ({ sku: option.label, image: "", title: option.label, brand: "", supplier: "", routeIds: [], orderCount: option.count, allocatedOrderCount: 0 }))
     : skuGroups
-  useEffect(() => { setWorkPage(1) }, [tab, status, query, workPageSize, workSort, allocationFilter, consolidationFilter, deadlineFilter, salesTypeFilter, hiddenChannels, selectedSkuFilters, purchasedLabelFilter, purchasedCarrierFilter, purchasedSupplierFilter, purchasedSkuFilter, purchasedChannelFilter, purchasedLabelSourceFilter, purchasedChannelSyncFilter, doNotShipFilter])
+  useEffect(() => { setWorkPage(1) }, [tab, status, query, workPageSize, workSort, allocationFilter, consolidationFilter, deadlineFilter, salesTypeFilter, liveSessionDateFilter, hiddenChannels, selectedSkuFilters, purchasedLabelFilter, purchasedCarrierFilter, purchasedSupplierFilter, purchasedSkuFilter, purchasedChannelFilter, purchasedLabelSourceFilter, purchasedChannelSyncFilter, doNotShipFilter])
   useEffect(() => { if (workPage > activeQueuePageCount) setWorkPage(activeQueuePageCount) }, [workPage, activeQueuePageCount])
   const readinessFor = (row: Record<string, unknown>) => (row.labelReadiness || {}) as Record<string, unknown>
   const showWorkColumn = (id: string) => visibleWorkColumns.has(id)
@@ -3196,10 +3218,24 @@ export function FulfillmentPage() {
         {["ready", "all-shipments", "do-not-ship", "purchased-labels", "shipments", "exceptions"].includes(tab) && <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-md border bg-card px-3 py-2">
           <div><p className="text-sm font-medium">Queue filters</p><p className="text-xs text-muted-foreground">Filter every fulfillment queue by order type and shipping urgency.</p></div>
           <div className="flex w-full flex-wrap gap-2 sm:w-auto">
-            <Select value={salesTypeFilter} onValueChange={setSalesTypeFilter}>
+            <Select value={salesTypeFilter} onValueChange={(value) => {
+              setSalesTypeFilter(value)
+              if (value !== "tiktok_live") setLiveSessionDateFilter("all")
+              setSelectedSkuFilters(new Set())
+              setPurchasedSkuFilter("all")
+            }}>
               <SelectTrigger className="h-8 w-full sm:w-44"><Filter className="size-4" /><SelectValue /></SelectTrigger>
               <SelectContent><SelectItem value="all">All orders</SelectItem><SelectItem value="ebay_live">eBay Live orders</SelectItem><SelectItem value="tiktok_live">TikTok LIVE orders</SelectItem><SelectItem value="standard">Standard orders</SelectItem></SelectContent>
             </Select>
+            {salesTypeFilter === "tiktok_live" ? <Select value={liveSessionDateFilter} onValueChange={(value) => {
+              setLiveSessionDateFilter(value)
+              setSelectedSkuFilters(new Set())
+              setPurchasedSkuFilter("all")
+              setSelectedRouteIds(new Set())
+            }}>
+              <SelectTrigger aria-label="Filter TikTok LIVE labels by session date" className="h-8 w-full sm:w-60"><CalendarDays className="size-4" /><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All TikTok LIVE dates</SelectItem>{[...liveSessionDateOptions].sort((left, right) => right.value.localeCompare(left.value)).map((option) => <SelectItem key={option.value} value={option.value}>{fulfillmentLiveSessionDateLabel(option.label)} ({numberLabel(option.count)})</SelectItem>)}</SelectContent>
+            </Select> : null}
             <Select value={deadlineFilter} onValueChange={setDeadlineFilter}>
               <SelectTrigger className="h-8 w-full sm:w-64"><Clock3 className="size-4" /><SelectValue /></SelectTrigger>
               <SelectContent><SelectItem value="all">All ship deadlines</SelectItem><SelectItem value="at_risk">Late or verge of late shipment</SelectItem><SelectItem value="late">Late orders</SelectItem><SelectItem value="due_soon">Verge of late shipment</SelectItem><SelectItem value="on_time">On time</SelectItem></SelectContent>

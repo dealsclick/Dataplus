@@ -5734,6 +5734,9 @@ async function readFulfillmentConsoleProjectionPage(viewKey, options = {}) {
     if (options.salesType === "tiktok_live") filters.push(tiktokLiveExpression);
     else filters.push(options.salesType === "ebay_live" ? ebayLiveExpression : `not (${ebayLiveExpression} or ${tiktokLiveExpression})`);
   }
+  if (options.liveSessionDate && options.liveSessionDate !== "all") {
+    filters.push(`coalesce(data->>'liveSessionDate', '') = ${bind(String(options.liveSessionDate).slice(0, 10))}`);
+  }
   if (options.allocation && options.allocation !== "all") filters.push(`coalesce(data->>'allocationStatus', 'unallocated') = ${bind(String(options.allocation))}`);
   if (options.consolidation === "candidates") filters.push(`coalesce(nullif(data->'shipmentConsolidation'->>'candidateCount', '')::int, 0) > 0`);
   if (options.consolidation === "grouped") filters.push(`coalesce(data->>'shipmentGroupId', '') <> ''`);
@@ -5853,17 +5856,33 @@ async function readFulfillmentConsoleProjectionFacets(viewKey, options = {}) {
   if (!client) return {};
   await initRelationalSchema();
   const normalizedView = String(viewKey || "");
+  const params = [String(options.revisionId || ""), normalizedView];
+  const baseFilters = [`revision_id = $1`, `view_key = $2`];
+  if (options.salesType && options.salesType !== "all") {
+    const ebayLiveExpression = `(lower(coalesce(data->>'isEbayLive', 'false')) = 'true' or lower(coalesce(data->>'salesOrigin', '')) = 'ebay_live')`;
+    const tiktokLiveExpression = `(lower(coalesce(data->>'isTikTokLive', 'false')) = 'true' or lower(coalesce(data->>'salesOrigin', '')) = 'tiktok_live')`;
+    if (options.salesType === "tiktok_live") baseFilters.push(tiktokLiveExpression);
+    else baseFilters.push(options.salesType === "ebay_live" ? ebayLiveExpression : `not (${ebayLiveExpression} or ${tiktokLiveExpression})`);
+  }
+  let dateFilter = "true";
+  if (options.liveSessionDate && options.liveSessionDate !== "all") {
+    params.push(String(options.liveSessionDate).slice(0, 10));
+    dateFilter = `coalesce(data->>'liveSessionDate', '') = $${params.length}`;
+  }
   if (["ready", "all-shipments"].includes(normalizedView)) {
     const result = await client.query(`
       with source_rows as (
-        select data from fulfillment_console_projection_rows where revision_id = $1 and view_key = $2
+        select data from fulfillment_console_projection_rows where ${baseFilters.join(" and ")}
+      ), scoped_rows as (
+        select data from source_rows where ${dateFilter}
       ), facet_values as (
-        select 'channel'::text as facet, coalesce(nullif(data->>'channel', ''), 'Unassigned') as label from source_rows
-        union all select 'sku', coalesce(nullif(data->>'sku', ''), nullif(data->>'catalogSku', ''), 'Missing SKU') from source_rows
+        select 'channel'::text as facet, coalesce(nullif(data->>'channel', ''), 'Unassigned') as label from scoped_rows
+        union all select 'sku', coalesce(nullif(data->>'sku', ''), nullif(data->>'catalogSku', ''), 'Missing SKU') from scoped_rows
+        union all select 'liveSessionDate', data->>'liveSessionDate' from source_rows where coalesce(data->>'liveSessionDate', '') <> ''
       )
       select facet, lower(label) as value, label, count(*)::int as count
       from facet_values group by facet, lower(label), label order by facet, count desc, lower(label)
-    `, [String(options.revisionId || ""), normalizedView]);
+    `, params);
     return result.rows.reduce((facets, row) => {
       if (!facets[row.facet]) facets[row.facet] = [];
       facets[row.facet].push({ value: row.value, label: row.label, count: Number(row.count || 0) });
@@ -5875,22 +5894,25 @@ async function readFulfillmentConsoleProjectionFacets(viewKey, options = {}) {
     with source_rows as (
       select data
       from fulfillment_console_projection_rows
-      where revision_id = $1 and view_key = $2
+      where ${baseFilters.join(" and ")}
+    ), scoped_rows as (
+      select data from source_rows where ${dateFilter}
     ), facet_values as (
-      select 'carrier'::text as facet, coalesce(nullif(data->>'carrierName', ''), nullif(data->>'carrier', ''), 'Unknown carrier') as label from source_rows
-      union all select 'supplier', supplier.value from source_rows cross join lateral jsonb_array_elements_text(case when jsonb_typeof(data->'supplierNames') = 'array' then data->'supplierNames' else jsonb_build_array(coalesce(nullif(data->>'supplierName', ''), nullif(data->>'supplier', ''))) end) supplier(value) where supplier.value <> ''
-      union all select 'sku', sku.value from source_rows cross join lateral jsonb_array_elements_text(case when jsonb_typeof(data->'skus') = 'array' then data->'skus' else jsonb_build_array(coalesce(data->>'sku', '')) end) sku(value) where sku.value <> ''
-      union all select 'channel', coalesce(nullif(data->>'channel', ''), 'Unassigned') from source_rows
-      union all select 'labelSource', case when lower(coalesce(data->>'labelSource', '')) = 'dataplus' then 'DataPlus' else 'Marketplace' end from source_rows
-      union all select 'channelSync', case when lower(coalesce(data->'channelSync'->>'status', '')) in ('sent', 'synced', 'already_synced') then 'Confirmed' when lower(coalesce(data->'channelSync'->>'status', '')) in ('failed', 'disabled', 'not_supported') then 'Failed' else 'Pending' end from source_rows
-      union all select 'printStatus', case when coalesce(nullif(data->>'labelPrintCount', '')::numeric, 0) > 0 or coalesce(data->>'labelPrintedAt', '') <> '' then 'Printed' else 'Not printed' end from source_rows
+      select 'carrier'::text as facet, coalesce(nullif(data->>'carrierName', ''), nullif(data->>'carrier', ''), 'Unknown carrier') as label from scoped_rows
+      union all select 'supplier', supplier.value from scoped_rows cross join lateral jsonb_array_elements_text(case when jsonb_typeof(data->'supplierNames') = 'array' then data->'supplierNames' else jsonb_build_array(coalesce(nullif(data->>'supplierName', ''), nullif(data->>'supplier', ''))) end) supplier(value) where supplier.value <> ''
+      union all select 'sku', sku.value from scoped_rows cross join lateral jsonb_array_elements_text(case when jsonb_typeof(data->'skus') = 'array' then data->'skus' else jsonb_build_array(coalesce(data->>'sku', '')) end) sku(value) where sku.value <> ''
+      union all select 'channel', coalesce(nullif(data->>'channel', ''), 'Unassigned') from scoped_rows
+      union all select 'labelSource', case when lower(coalesce(data->>'labelSource', '')) = 'dataplus' then 'DataPlus' else 'Marketplace' end from scoped_rows
+      union all select 'channelSync', case when lower(coalesce(data->'channelSync'->>'status', '')) in ('sent', 'synced', 'already_synced') then 'Confirmed' when lower(coalesce(data->'channelSync'->>'status', '')) in ('failed', 'disabled', 'not_supported') then 'Failed' else 'Pending' end from scoped_rows
+      union all select 'printStatus', case when coalesce(nullif(data->>'labelPrintCount', '')::numeric, 0) > 0 or coalesce(data->>'labelPrintedAt', '') <> '' then 'Printed' else 'Not printed' end from scoped_rows
+      union all select 'liveSessionDate', data->>'liveSessionDate' from source_rows where coalesce(data->>'liveSessionDate', '') <> ''
     )
     select facet, lower(label) as value, label, count(*)::int as count
     from facet_values
     where nullif(trim(label), '') is not null
     group by facet, lower(label), label
     order by facet, count desc, lower(label)
-  `, [String(options.revisionId || ""), String(viewKey || "")]);
+  `, params);
   return result.rows.reduce((facets, row) => {
     if (!facets[row.facet]) facets[row.facet] = [];
     facets[row.facet].push({ value: row.value, label: row.label, count: Number(row.count || 0) });

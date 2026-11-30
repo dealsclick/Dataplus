@@ -4,6 +4,7 @@ const path = require("node:path");
 
 const app = ["App.tsx", "components/fulfillment-route.tsx"].map((file) => fs.readFileSync(path.join(__dirname, "..", "web", "src", ...file.split("/")), "utf8")).join("\n");
 const server = fs.readFileSync(path.join(__dirname, "..", "server.js"), "utf8");
+const database = fs.readFileSync(path.join(__dirname, "..", "db.js"), "utf8");
 
 const tabStart = app.indexOf('<TabsContent value="purchased-labels"');
 const tabEnd = app.indexOf('<TabsContent value="shipments"', tabStart);
@@ -19,6 +20,12 @@ assert.match(app, /Number\(row\.labelPrintCount \|\| 0\) > 0 \|\| Boolean\(row\.
 
 assert.match(server, /const shipmentSupplierNames = \(order, shipmentLines = \[\]\) =>/, "the fulfillment snapshot must resolve shipment suppliers");
 assert.match(server, /supplierNames,\s*\n\s*supplierName: supplierNames\.join\(", "\)/, "shipment rows must expose supplier names to the filter bar");
-assert.match(server, /FULFILLMENT_CONSOLE_SNAPSHOT_VERSION = 7/, "the fulfillment projection must invalidate older stored snapshots");
+assert.match(app, /Filter TikTok LIVE labels by session date/, "TikTok LIVE labels must be filterable by broadcast date");
+assert.match(app, /params\.set\("liveSessionDate", liveSessionDateFilter\)/, "the LIVE date must remain attached to paginated fulfillment requests");
+assert.match(server, /liveSessionDate: url\.searchParams\.get\("liveSessionDate"\)/, "the fulfillment API must pass the LIVE date to PostgreSQL");
+assert.match(database, /coalesce\(data->>'liveSessionDate', ''\) =/, "the fulfillment projection must filter rows by LIVE date");
+assert.match(database, /union all select 'sku'[\s\S]*from scoped_rows/, "SKU choices must be recomputed inside the selected LIVE date");
+assert.match(database, /union all select 'liveSessionDate'[\s\S]*from source_rows/, "LIVE date choices must remain available while a date is selected");
+assert.match(server, /FULFILLMENT_CONSOLE_SNAPSHOT_VERSION = 9/, "the fulfillment projection must invalidate older stored snapshots");
 
 console.log("PASS Purchased labels exposes counted local filters and supplier provenance");

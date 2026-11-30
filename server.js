@@ -25944,6 +25944,49 @@ async function saveTikTokProductCategoryMapping(product = {}, mapping = {}) {
   };
 }
 
+async function prepareTikTokOrderForPersistence(incoming, options = {}) {
+  const hasExistingOrder = Object.prototype.hasOwnProperty.call(options, 'existingOrder');
+  const existing = hasExistingOrder
+    ? options.existingOrder
+    : await postgres.readChannelOrderForReturn('TikTok Shop', { orderId: incoming.marketplaceOrderId });
+  if (existing && ['void', 'deleted', 'archived'].includes(String(existing.status || '').toLowerCase())) {
+    return { action: 'skipped', order: existing, persist: false, historicalBackfill: false };
+  }
+  const historicalBackfill = options.historicalBackfill === true || incoming.historicalBackfill === true;
+  if (historicalBackfill && existing) return { action: 'skipped', order: existing, persist: false, historicalBackfill };
+  const db = historicalBackfill ? null : options.batchContext?.db || await readDbFast({ skipInventory: true });
+  if (db && isDeletedMarketplaceOrder(db, incoming)) {
+    return { action: 'skipped', order: existing || null, persist: false, historicalBackfill };
+  }
+  if (db && !options.batchContext?.catalogPrepared) applyOrderSkuAliases(db, incoming);
+  const merged = { ...existing, ...preserveMarketplaceOrderOperations(incoming, existing) };
+  merged.items = require('./lib/walmart-client').mergeOrderLines(incoming.items, existing?.items);
+  preserveSavedCatalogIdentityOnRefresh(merged);
+  merged.sku = merged.items[0]?.sku || incoming.sku;
+  const shipmentStateCorrected = repairTikTokAwaitingShipment(merged, incoming, existing);
+  if (shipmentStateCorrected) addOrderWorkflowEvent(merged, {
+    step: 'tiktok_shipment_state_corrected',
+    status: 'warning',
+    title: 'TikTok CBT state synchronized',
+    message: 'TikTok still reports this order awaiting shipment. DataPlus synchronized fulfillment to TikTok because the CBT package ID had no tracking, ship time, or carrier-collection evidence.',
+    user: 'TikTok Shop order import'
+  });
+  if (!existing && postgres.isPostgresEnabled()) {
+    const internalOrderNumber = await postgres.nextOrderNumberAtomic();
+    merged.internalOrderNumber = internalOrderNumber;
+    merged.orderNumber = internalOrderNumber;
+    merged.displayOrderNumber = internalOrderNumber;
+  }
+  const order = historicalBackfill
+    ? prepareHistoricalBackfillOrder(merged, { channel: 'TikTok Shop', jobId: options.jobId })
+    : assignImportedOrderInternalNumber(db, merged, existing);
+  const titleIdentityNeedsRepair = Boolean(existing && orderLineItems(order).some(orderLineTitleIdentityNeedsRepair));
+  if (!historicalBackfill && !options.batchContext?.catalogPrepared && (!existing || titleIdentityNeedsRepair)) {
+    await ensureProductsForImportedOrders(db, [order], { channel: 'TikTok Shop' });
+  }
+  return { action: existing ? 'updated' : 'imported', order, persist: true, historicalBackfill };
+}
+
 function getTikTokMarketplace() {
   if (!tiktokMarketplace) tiktokMarketplace = require('./lib/tiktok-marketplace').createTikTokMarketplace({
     postgres,
@@ -26000,6 +26043,33 @@ function getTikTokMarketplace() {
       for (const order of orders || []) applyOrderSkuAliases(db, order);
       await ensureProductsForImportedOrders(db, orders || [], { channel: 'TikTok Shop' });
       return { db, catalogPrepared: true };
+    },
+    saveOrderBatch: async (incomingOrders, options = {}) => {
+      const rows = Array.isArray(incomingOrders) ? incomingOrders : [];
+      const existingOrders = new Array(rows.length).fill(null);
+      for (let offset = 0; offset < rows.length; offset += 25) {
+        const chunk = rows.slice(offset, offset + 25);
+        const matches = await Promise.all(chunk.map((incoming) => postgres.readChannelOrderForReturn('TikTok Shop', {
+          orderId: incoming.marketplaceOrderId
+        })));
+        matches.forEach((existing, index) => { existingOrders[offset + index] = existing; });
+      }
+      const results = new Array(rows.length);
+      const persisted = [];
+      for (let index = 0; index < rows.length; index += 1) {
+        try {
+          const prepared = await prepareTikTokOrderForPersistence(rows[index], {
+            ...options,
+            existingOrder: existingOrders[index]
+          });
+          results[index] = { action: prepared.action, order: prepared.order };
+          if (prepared.persist && prepared.order) persisted.push(prepared.order);
+        } catch (error) {
+          results[index] = { error: error.message || String(error) };
+        }
+      }
+      if (persisted.length) await postgres.upsertOrdersFromState(persisted, { replace: false, batchSize: 250 });
+      return results;
     },
     finalizeOrderBatch: async (orders, options = {}) => {
       const savedOrders = Array.isArray(orders) ? orders.filter((order) => order?.id) : [];
@@ -26077,46 +26147,14 @@ function getTikTokMarketplace() {
       return { matched: result.rowCount };
     },
     saveOrder: async (incoming, options = {}) => {
-      const existing = await postgres.readChannelOrderForReturn('TikTok Shop', { orderId: incoming.marketplaceOrderId });
-      if (existing && ['void', 'deleted', 'archived'].includes(String(existing.status || '').toLowerCase())) return { action: 'skipped', order: existing };
-      const historicalBackfill = options.historicalBackfill === true || incoming.historicalBackfill === true;
-      if (historicalBackfill && existing) return { action: 'skipped', order: existing };
-      const db = historicalBackfill ? null : options.batchContext?.db || await readDbFast({ skipInventory: true });
-      if (db && isDeletedMarketplaceOrder(db, incoming)) return;
-      if (db && !options.batchContext?.catalogPrepared) applyOrderSkuAliases(db, incoming);
-      const merged = { ...existing, ...preserveMarketplaceOrderOperations(incoming, existing) };
-      merged.items = require('./lib/walmart-client').mergeOrderLines(incoming.items, existing?.items);
-      preserveSavedCatalogIdentityOnRefresh(merged);
-      merged.sku = merged.items[0]?.sku || incoming.sku;
-      const shipmentStateCorrected = repairTikTokAwaitingShipment(merged, incoming, existing);
-      if (shipmentStateCorrected) addOrderWorkflowEvent(merged, {
-        step: 'tiktok_shipment_state_corrected',
-        status: 'warning',
-        title: 'TikTok CBT state synchronized',
-        message: 'TikTok still reports this order awaiting shipment. DataPlus synchronized fulfillment to TikTok because the CBT package ID had no tracking, ship time, or carrier-collection evidence.',
-        user: 'TikTok Shop order import'
-      });
-      if (!existing && postgres.isPostgresEnabled()) {
-        const internalOrderNumber = await postgres.nextOrderNumberAtomic();
-        merged.internalOrderNumber = internalOrderNumber;
-        merged.orderNumber = internalOrderNumber;
-        merged.displayOrderNumber = internalOrderNumber;
-      }
-      const order = historicalBackfill
-        ? prepareHistoricalBackfillOrder(merged, { channel: 'TikTok Shop', jobId: options.jobId })
-        : assignImportedOrderInternalNumber(db, merged, existing);
-      const titleIdentityNeedsRepair = Boolean(existing && orderLineItems(order).some(orderLineTitleIdentityNeedsRepair));
-      // Ordinary status refreshes preserve the stored catalog identity. A line
-      // whose title exposes a different MPN is the narrow exception: repair it
-      // through the indexed identifier lookup without scanning all products.
-      if (!historicalBackfill && !options.batchContext?.catalogPrepared && (!existing || titleIdentityNeedsRepair)) await ensureProductsForImportedOrders(db, [order], { channel: 'TikTok Shop' });
-      // New TikTok orders reserve their number through nextOrderNumberAtomic().
-      // Do not overwrite that committed sequence with this older state snapshot.
+      const prepared = await prepareTikTokOrderForPersistence(incoming, options);
+      if (!prepared.persist) return { action: prepared.action, order: prepared.order };
+      const { order, historicalBackfill } = prepared;
       await postgres.upsertOrdersFromState([order], { replace: false });
       if (!historicalBackfill && options.deferPostSave !== true) await reconcilePersistedTerminalOrders([order], { user: 'TikTok Shop order import' });
       if (!historicalBackfill && options.deferPostSave !== true) await queuePaidOrderRoutingCandidates([order.id], { immediate: true, source: 'tiktok-orders', sourceJobId: options.jobId || '' });
       if (options.deferPostSave !== true) clearOrderApiCache();
-      return { action: existing ? 'updated' : 'imported', order };
+      return { action: prepared.action, order };
     }
   });
   return tiktokMarketplace;
@@ -36364,6 +36402,53 @@ function fulfillmentPurchaseStatus(po = null) {
   return { key: "draft", label: "Draft PO" };
 }
 
+function fulfillmentCalendarDate(value = "", timeZone = "America/New_York") {
+  const timestamp = Date.parse(String(value || ""));
+  if (!Number.isFinite(timestamp)) return "";
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit"
+    }).formatToParts(new Date(timestamp));
+    const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+    return values.year && values.month && values.day ? `${values.year}-${values.month}-${values.day}` : "";
+  } catch {
+    return new Date(timestamp).toISOString().slice(0, 10);
+  }
+}
+
+const fulfillmentLiveSessionDateCache = new WeakMap();
+
+function fulfillmentOrderLiveSessionDates(order = {}) {
+  if (order && typeof order === "object" && fulfillmentLiveSessionDateCache.has(order)) return fulfillmentLiveSessionDateCache.get(order);
+  const explicit = [
+    ...(Array.isArray(order.liveSessionDates) ? order.liveSessionDates : []),
+    order.liveSessionDate,
+    ...(Array.isArray(order.external?.liveSessionDates) ? order.external.liveSessionDates : []),
+    order.external?.liveSessionDate,
+    ...orderLineItems(order).flatMap((line) => (Array.isArray(line.liveSessionAllocations) ? line.liveSessionAllocations : []).map((allocation) => allocation.liveSessionDate))
+  ].map((value) => String(value || "").slice(0, 10)).filter((value) => /^\d{4}-\d{2}-\d{2}$/.test(value));
+  if (explicit.length) {
+    const dates = [...new Set(explicit)];
+    if (order && typeof order === "object") fulfillmentLiveSessionDateCache.set(order, dates);
+    return dates;
+  }
+  const live = order.isTikTokLive === true || order.tiktokLive?.isLive === true || order.external?.isTikTokLive === true || String(order.salesOrigin || order.external?.salesOrigin || "").toLowerCase() === "tiktok_live";
+  if (!live) {
+    if (order && typeof order === "object") fulfillmentLiveSessionDateCache.set(order, []);
+    return [];
+  }
+  const fallback = fulfillmentCalendarDate(
+    order.tiktokLive?.createTime || order.external?.tiktokLive?.createTime || order.orderDate || order.orderedAt || order.placedAt || order.createdAt,
+    order.timeZone || order.timezone || "America/New_York"
+  );
+  const dates = fallback ? [fallback] : [];
+  if (order && typeof order === "object") fulfillmentLiveSessionDateCache.set(order, dates);
+  return dates;
+}
+
 function productShipsAlone(product = null) {
   return product?.shipAlone === true || product?.shippingPreferences?.shipAlone === true;
 }
@@ -36554,6 +36639,9 @@ function fulfillmentWorkRows(orders = [], filters = {}, products = [], purchaseO
         salesOrigin: order.salesOrigin || order.external?.salesOrigin || "",
         isEbayLive: order.isEbayLive === true || order.ebayLive?.isLive === true || order.external?.isEbayLive === true,
         isTikTokLive: order.isTikTokLive === true || order.tiktokLive?.isLive === true || order.external?.isTikTokLive === true,
+        liveSessionDate: fulfillmentOrderLiveSessionDates(order)[0] || "",
+        liveSessionDates: fulfillmentOrderLiveSessionDates(order),
+        liveSessionNumber: order.liveSessionNumber || order.external?.liveSessionNumber || order.liveSessionNumbers?.[0] || "",
         tiktokLive: order.tiktokLive || order.external?.tiktokLive || null,
         ebayLive: order.ebayLive || order.external?.ebayLive || null,
         ebayLiveEventId: order.ebayLive?.eventIds?.[0] || order.external?.ebayLive?.eventIds?.[0] || "",
@@ -36719,6 +36807,9 @@ function fulfillmentShipmentHistoryFallbackRows(orders = [], routedRows = [], pr
           salesOrigin: order.salesOrigin || order.external?.salesOrigin || "",
           isEbayLive: order.isEbayLive === true || order.ebayLive?.isLive === true || order.external?.isEbayLive === true,
           isTikTokLive: order.isTikTokLive === true || order.tiktokLive?.isLive === true || order.external?.isTikTokLive === true,
+          liveSessionDate: fulfillmentOrderLiveSessionDates(order)[0] || "",
+          liveSessionDates: fulfillmentOrderLiveSessionDates(order),
+          liveSessionNumber: order.liveSessionNumber || order.external?.liveSessionNumber || order.liveSessionNumbers?.[0] || "",
           shipBy: order.shipBy || "",
           shipDeadline: order.shipDeadline || order.shipWithinDeadline || order.fulfillBy || order.requiredShipDate || order.shipBy || "",
           channelOrderLabels: Array.isArray(order.channelOrderLabels) ? order.channelOrderLabels : [],
@@ -37408,7 +37499,7 @@ let fulfillmentConsoleProjectionReconciliationPromise = null;
 const fulfillmentConsoleProjectionPendingOrderIds = new Set();
 const FULFILLMENT_CONSOLE_SNAPSHOT_MAX_AGE_MS = 30 * 60_000;
 const FULFILLMENT_CONSOLE_SNAPSHOT_DIRTY_COOLDOWN_MS = 30_000;
-const FULFILLMENT_CONSOLE_SNAPSHOT_VERSION = 8;
+const FULFILLMENT_CONSOLE_SNAPSHOT_VERSION = 9;
 const SYSTEM_PERFORMANCE_RETENTION_MS = 60 * 60_000;
 const SYSTEM_PERFORMANCE_MAX_SERVER_SAMPLES = 600;
 const SYSTEM_PERFORMANCE_MAX_CLIENT_SAMPLES = 300;
@@ -38518,6 +38609,9 @@ async function buildFulfillmentConsoleSnapshot(options = {}) {
       salesOrigin: order.salesOrigin || order.external?.salesOrigin || "",
       isEbayLive: order.isEbayLive === true || order.ebayLive?.isLive === true || order.external?.isEbayLive === true,
       isTikTokLive: order.isTikTokLive === true || order.tiktokLive?.isLive === true || order.external?.isTikTokLive === true,
+      liveSessionDate: fulfillmentOrderLiveSessionDates(order)[0] || "",
+      liveSessionDates: fulfillmentOrderLiveSessionDates(order),
+      liveSessionNumber: order.liveSessionNumber || order.external?.liveSessionNumber || order.liveSessionNumbers?.[0] || "",
       shipmentGroupId: shipment.shipmentGroupId || order.shipmentGroupId || "",
       shipmentGroupOrderIds: Array.isArray(order.shipmentGroupOrderIds) ? order.shipmentGroupOrderIds : [],
       shipmentGroupPrimaryOrderId: order.shipmentGroupPrimaryOrderId || shipment.masterOrderId || order.shipmentGroupOrderIds?.[0] || "",
@@ -38604,6 +38698,9 @@ async function buildFulfillmentConsoleSnapshot(options = {}) {
         salesOrigin: order.salesOrigin || order.external?.salesOrigin || "",
         isEbayLive: order.isEbayLive === true || order.ebayLive?.isLive === true || order.external?.isEbayLive === true,
         isTikTokLive: order.isTikTokLive === true || order.tiktokLive?.isLive === true || order.external?.isTikTokLive === true,
+        liveSessionDate: fulfillmentOrderLiveSessionDates(order)[0] || "",
+        liveSessionDates: fulfillmentOrderLiveSessionDates(order),
+        liveSessionNumber: order.liveSessionNumber || order.external?.liveSessionNumber || order.liveSessionNumbers?.[0] || "",
         shipmentGroupId: row.shipmentGroupId || order.shipmentGroupId || "",
         shipmentGroupOrderIds: Array.isArray(row.shipmentGroupOrderIds) && row.shipmentGroupOrderIds.length ? row.shipmentGroupOrderIds : Array.isArray(order.shipmentGroupOrderIds) ? order.shipmentGroupOrderIds : [],
         shipmentGroupPrimaryOrderId: row.shipmentGroupPrimaryOrderId || order.shipmentGroupPrimaryOrderId || order.shipmentGroupOrderIds?.[0] || "",
@@ -39029,7 +39126,7 @@ async function readFulfillmentConsoleProjectionPage(view = "ready", options = {}
     ...options,
     revisionId: projection.revisionId
     }),
-    postgres.readFulfillmentConsoleProjectionFacets(normalizedView, { revisionId: projection.revisionId })
+    postgres.readFulfillmentConsoleProjectionFacets(normalizedView, { ...options, revisionId: projection.revisionId })
   ]);
   const metadata = projection.metadata || {};
   const fullRefreshRequired = fulfillmentConsoleSnapshotDirty;
@@ -62364,6 +62461,7 @@ async function handleApi(req, res) {
         sort: url.searchParams.get("sort") || "",
         hiddenChannels: url.searchParams.getAll("hiddenChannel"),
         salesType: url.searchParams.get("salesType") || "all",
+        liveSessionDate: url.searchParams.get("liveSessionDate") || "all",
         skus: url.searchParams.getAll("sku"),
         kind: url.searchParams.get("kind") || "all",
         printStatus: url.searchParams.get("printStatus") || "all",
