@@ -14097,13 +14097,17 @@ async function enrichLiveOrderCatalogIdentities(orders = [], channel = "") {
 async function reconcileTikTokLiveSessionsFromOrders(options = {}) {
   const allSessions = await postgres.readEntityDocumentCollectionFast("liveSessions");
   const accountId = String(options.accountId || "").trim().toLowerCase();
+  const requestedSessionId = String(options.sessionId || "").trim().toLowerCase();
   const now = Date.now();
   const scopedSessions = liveSessionRowsForScope(allSessions, { legacy: true }).filter((session) => {
     if (normalizeLiveInventoryChannel(session.channel) !== "tiktok_live") return false;
     if (accountId && String(session.channelAccountId || "").trim().toLowerCase() !== accountId) return false;
+    const exactSessionRequested = requestedSessionId && String(session.id || "").trim().toLowerCase() === requestedSessionId;
+    if (requestedSessionId && !exactSessionRequested) return false;
     const status = String(session.status || "draft").toLowerCase();
+    if (exactSessionRequested) return status !== "canceled";
     if (["ready", "live"].includes(status)) return true;
-    const endedAt = Date.parse(String(session.completedAt || session.canceledAt || session.endedAt || ""));
+    const endedAt = Date.parse(String(session.completedAt || session.canceledAt || session.endedAt || session.scheduledEndAt || session.updatedAt || session.createdAt || ""));
     return status === "completed" && Number.isFinite(endedAt) && endedAt >= now - 7 * 86_400_000;
   });
   if (!scopedSessions.length) return { sessions: 0, orders: 0, linkedOrders: 0 };
@@ -65865,6 +65869,7 @@ async function handleApi(req, res) {
     if (action === "reconcile" && sourceLinkedTikTokSession) {
       const reconciliation = await reconcileTikTokLiveSessionsFromOrders({
         accountId: existing.channelAccountId,
+        sessionId: existing.id,
         operation: "manual-session-reconcile"
       });
       const refreshedRows = await postgres.readEntityDocumentCollectionFast("liveSessions");
