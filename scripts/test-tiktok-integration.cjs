@@ -437,6 +437,8 @@ async function main() {
     shipments: awaitingShipment.shipments.map(shipment => ({ ...shipment, status: 'shipped', trackingStatus: 'in_transit', purchaseOrigin: 'external', source: 'TikTok Shop', provider: 'TikTok Shop' }))
   };
   assert.equal(shouldRepairTikTokAwaitingShipment(awaitingShipment, falseExistingShipment), true);
+  assert.equal(shouldRepairTikTokAwaitingShipment(awaitingShipment, null), false, 'A new TikTok order without a saved order must not crash shipment-state repair');
+  assert.equal(repairTikTokAwaitingShipment({ ...awaitingShipment }, awaitingShipment, null), false, 'New TikTok orders should skip historical shipment correction safely');
   const repairedShipmentState = { ...falseExistingShipment, shipments: awaitingShipment.shipments };
   assert.equal(repairTikTokAwaitingShipment(repairedShipmentState, awaitingShipment, falseExistingShipment, '2026-11-28T00:00:00.000Z'), true);
   assert.equal(repairedShipmentState.status, 'processing');
