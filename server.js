@@ -14645,7 +14645,7 @@ async function liveSessionLaunchContext(session = {}, db = {}) {
   const hydrated = linkedAudit ? liveSessionWithAudit(session, linkedAudit) : liveSessionLedger.sessionTotals(session);
   const productKeys = [...new Set((hydrated.items || []).flatMap((item) => [item.productId, item.sku, item.catalogSku]).map((value) => String(value || "").trim()).filter(Boolean))];
   const products = productKeys.length
-    ? await postgres.readProductsByKeys(productKeys, { directProductIds: true, includeMarketplaceIds: true, includeInventoryLevels: true })
+    ? await postgres.readProductsByKeys(productKeys, { includeMarketplaceIds: true, includeInventoryLevels: true })
     : [];
   const accounts = liveSessionChannelAccounts(db);
   const selectedAccount = accounts.find((account) => account.channel === normalizeLiveInventoryChannel(hydrated.channel)

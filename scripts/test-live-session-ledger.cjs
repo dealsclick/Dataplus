@@ -735,6 +735,31 @@ test("live launch uses manufacturer SKU and remaining reserved quantity", () => 
   assert.equal(review.groups[0].salePrice, 24.99);
 });
 
+test("live launch inherits the manufacturer SKU from a catalog product matched by session SKU", () => {
+  const review = launchReadiness({
+    id: "session-sku-only",
+    status: "ready",
+    channel: "tiktok_live",
+    channelAccountId: "shop-1",
+    items: [{
+      id: "item-1",
+      sku: "BUS495-3494-23RESB",
+      supplierSku: "3494-23R",
+      reservedQty: 1,
+      salePrice: 1,
+    }],
+  }, [{
+    id: "5a6db201-d5a7-4103-80d5-e3e9157cb1c5",
+    sku: "BUS495-3494-23RESB",
+    mfrPartNumber: "495-3494-23R",
+    status: "active",
+  }]);
+
+  assert.equal(review.session.items[0].launch.status, "ready");
+  assert.equal(review.session.items[0].launch.merchantSku, "495-3494-23R");
+  assert.deepEqual(review.session.items[0].launch.productBlockers, []);
+});
+
 test("eBay Live appends a stable launch date to the manufacturer SKU", () => {
   const review = launchReadiness({
     id: "session-ebay",
