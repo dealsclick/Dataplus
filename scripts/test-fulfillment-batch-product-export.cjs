@@ -4,7 +4,9 @@ const path = require("node:path");
 const {
   buildFulfillmentBatchProductCountRows,
   fulfillmentBatchProductLines,
-  fulfillmentBatchProductLookupKeys
+  fulfillmentBatchProductLookupKeys,
+  fulfillmentBatchPrimaryProductLookupKeys,
+  fulfillmentBatchUnresolvedProductLookupKeys
 } = require("../lib/live-event-product-export");
 
 const orders = [
@@ -62,6 +64,8 @@ assert.equal(lines.reduce((sum, line) => sum + line.quantity, 0), 6, "unrelated 
 assert.equal(lines.some((line) => line.sku === "NOT-IN-BATCH"), false);
 assert.ok(fulfillmentBatchProductLookupKeys(lines).includes("045242188813"));
 assert.ok(fulfillmentBatchProductLookupKeys(lines).includes("49-22-1129"));
+assert.ok(fulfillmentBatchPrimaryProductLookupKeys(lines).includes("BUS796732TRV"));
+assert.deepEqual(fulfillmentBatchUnresolvedProductLookupKeys(lines, products), [], "UPC and MPN fallback queries should be skipped when batch SKUs already resolve every line");
 
 const rows = buildFulfillmentBatchProductCountRows({
   lines,

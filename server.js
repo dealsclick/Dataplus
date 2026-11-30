@@ -12605,10 +12605,7 @@ function rowsToCsv(rows = []) {
     .join("\n");
 }
 
-async function productCountExportProducts(lookupKeys = []) {
-  const keys = [...new Set((Array.isArray(lookupKeys) ? lookupKeys : []).map((value) => String(value || "").trim()).filter(Boolean))];
-  if (!keys.length) return [];
-  const matchedProducts = await postgres.readProductsForOrderSkus(keys, { fast: true });
+async function hydrateProductCountExportProducts(matchedProducts = []) {
   const productIds = [...new Set(matchedProducts.map((product) => String(product.id || "").trim()).filter(Boolean))];
   const hydratedProducts = productIds.length
     ? await postgres.readProductsByKeys(productIds, { directProductIds: true, includeInventoryLevels: true })
@@ -12625,6 +12622,25 @@ async function productCountExportProducts(lookupKeys = []) {
       stockLocationRows: Array.isArray(matched.warehouseStock) ? matched.warehouseStock : []
     };
   });
+}
+
+async function productCountExportProducts(lookupKeys = []) {
+  const keys = [...new Set((Array.isArray(lookupKeys) ? lookupKeys : []).map((value) => String(value || "").trim()).filter(Boolean))];
+  if (!keys.length) return [];
+  return hydrateProductCountExportProducts(await postgres.readProductsForOrderSkus(keys, { fast: true }));
+}
+
+async function fulfillmentBatchProductCountExportProducts(lines = []) {
+  const primaryKeys = liveEventProductExport.fulfillmentBatchPrimaryProductLookupKeys(lines);
+  const primaryProducts = primaryKeys.length
+    ? await postgres.readProductsByKeys(primaryKeys, { includeMarketplaceIds: false })
+    : [];
+  const unresolvedKeys = liveEventProductExport.fulfillmentBatchUnresolvedProductLookupKeys(lines, primaryProducts);
+  const secondaryProducts = unresolvedKeys.length
+    ? await postgres.readProductsForOrderSkus(unresolvedKeys, { fast: true })
+    : [];
+  const byId = new Map([...primaryProducts, ...secondaryProducts].map((product) => [String(product.id || product.sku || ""), product]));
+  return hydrateProductCountExportProducts([...byId.values()]);
 }
 
 const DATA_QUALITY_EXPORT_COLUMNS = [
@@ -63192,9 +63208,8 @@ async function handleApi(req, res) {
       : (batch.rows || []).filter((row) => row.selectedRate && !["blocked", "failed"].includes(String(row.status || "").toLowerCase()));
     const orders = await postgres.readOrdersByIds([...new Set(sourceRows.map((row) => String(row.orderId || "").trim()).filter(Boolean))]);
     const lines = liveEventProductExport.fulfillmentBatchProductLines({ batchRows: sourceRows, orders });
-    const lookupKeys = liveEventProductExport.fulfillmentBatchProductLookupKeys(lines);
     const [products, warehouses] = await Promise.all([
-      productCountExportProducts(lookupKeys),
+      fulfillmentBatchProductCountExportProducts(lines),
       postgres.readStateField("warehouses").catch(() => [])
     ]);
     const rows = liveEventProductExport.buildFulfillmentBatchProductCountRows({ lines, products, warehouses: warehouses || [] });
