@@ -316,6 +316,8 @@ async function main() {
   assert.equal(tiktokMarketplaceSource.includes("saveSnapshot('tiktok.fulfillment.awaiting-shipment'"), true, 'TikTok order intake must retain authoritative order and package counts for health comparison.');
   assert.equal(tiktokMarketplaceSource.includes("body: { order_status: 'AWAITING_SHIPMENT' }"), true, 'TikTok order intake must count the exact awaiting-shipment order queue.');
   assert.equal(tiktokMarketplaceSource.includes('packageCount: packages.length + ungroupedOrderCount'), true, 'TikTok package totals must include combined groups plus every ungrouped awaiting order.');
+  assert.equal(tiktokMarketplaceSource.includes('DataPlus retained those groups and stopped pagination.'), true, 'A cyclic TikTok package page token must retain the unique package groups already collected.');
+  assert.equal(tiktokMarketplaceSource.includes("throw fail('TikTok repeated an awaiting-shipment package page token"), false, 'A cyclic TikTok package page token must not discard the fulfillment snapshot.');
   assert.equal(tiktokMarketplaceSource.includes("'/fulfillment/202309/combinable_packages/search'"), true, 'TikTok label creation and intake must discover the platform-approved package groups.');
   assert.equal(tiktokMarketplaceSource.includes("shipType === '3'"), true, 'TikTok label preview must validate combined multi-order packages.');
   assert.equal(tiktokMarketplaceSource.includes('order_list_ids'), true, 'TikTok combined label creation must submit every member order ID.');
