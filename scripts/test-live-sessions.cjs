@@ -129,6 +129,7 @@ assert.match(serverSource, /sessionId: existing\.id/);
 assert.equal((serverSource.match(/liveSessionRowsForScope\(allSessions, \{\s*tenantId: LEGACY_TENANT,\s*companyId: LEGACY_COMPANY,\s*legacy: true\s*\}\)/g) || []).length, 2);
 assert.match(serverSource, /const requestedEventOrders = requestedSessionId && scopedSessions\.length === 1[\s\S]*relatedLiveSessionOrders\(scopedSessions\[0\], \{ readLimit: 50000 \}\)/);
 assert.match(serverSource, /if \(!liveOrders\) \{[\s\S]*postgres\.listOrders\(\{ channel: "tiktok_live"/);
+assert.match(serverSource, /if \(!requestedEventOrders\) await enrichLiveOrderCatalogIdentities\(liveOrders, "tiktok_live"\)/);
 assert.match(serverSource, /session\.scheduledEndAt \|\| session\.updatedAt \|\| session\.createdAt/);
 assert.match(serverSource, /exact-room TikTok order\(s\) checked; \$\{allocatedUnits\} unit\(s\) were allocated/);
 assert.match(serverSource, /smartPurchaseOrderAllocation\(liveSourceInput\.items, liveSourceInput\.orders/);

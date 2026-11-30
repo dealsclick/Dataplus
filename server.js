@@ -14125,7 +14125,12 @@ async function reconcileTikTokLiveSessionsFromOrders(options = {}) {
     liveOrders = await postgres.listOrders({ channel: "tiktok_live", dateFrom: new Date(earliest - 86_400_000).toISOString().slice(0, 10), includeOpenWork: true, limit: 50000 });
   }
   const priorLinkSignatures = new Map(liveOrders.map((order) => [stableLiveOrderKey(order), liveSessionOrderLinkSignature(order)]));
-  await enrichLiveOrderCatalogIdentities(liveOrders, "tiktok_live");
+  // Exact-room reads come from the relational order lines that already carry
+  // the resolved SKU, UPC, MPN, and supplier SKU. Re-running the catalog-wide
+  // enrichment query here can outlive the reverse-proxy timeout for a single
+  // session reconcile. Account-wide import reconciliation still enriches its
+  // broader order set before matching.
+  if (!requestedEventOrders) await enrichLiveOrderCatalogIdentities(liveOrders, "tiktok_live");
   const sourceLinkedInputs = new Map();
   await Promise.all(scopedSessions.filter((session) => {
     const mode = String(session.sourceReconciliation?.mode || "");
