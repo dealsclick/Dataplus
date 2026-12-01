@@ -14032,6 +14032,7 @@ async function listFulfillmentLabelBatchRecoveryCandidates(options = {}) {
   await initRelationalSchema();
   const statuses = [...new Set((options.statuses || []).map((value) => String(value || "").trim().toLowerCase()).filter(Boolean))];
   const includeIncompletePackets = options.includeIncompletePackets === true;
+  const preferRecent = options.preferRecent === true;
   const limit = Math.max(1, Math.min(250, Number(options.limit || 100)));
   if (!statuses.length && !includeIncompletePackets) return [];
   const result = await client.query(`
@@ -14056,9 +14057,12 @@ async function listFulfillmentLabelBatchRecoveryCandidates(options = {}) {
           )
         )
       )
-    order by batches.updated_at, batches.batch_id
+    order by
+      case when $4::boolean then batches.updated_at end desc nulls last,
+      case when not $4::boolean then batches.updated_at end asc nulls last,
+      batches.batch_id
     limit $3
-  `, [statuses, includeIncompletePackets, limit]);
+  `, [statuses, includeIncompletePackets, limit, preferRecent]);
   return hydrateFulfillmentBatches(client, result.rows);
 }
 

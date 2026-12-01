@@ -6,7 +6,8 @@ const {
   fulfillmentPrintJobHasOutput,
   fulfillmentPrintJobOutstandingRows,
   activeFulfillmentLabelPurchaseBatchIds,
-  temuLabelRecoveryRowEligible
+  temuLabelRecoveryRowEligible,
+  temuLabelRecoveryDelayMs
 } = require("../server");
 
 async function run() {
@@ -207,6 +208,11 @@ async function run() {
     { status: "warning", workerTask: "fulfillment-label-purchase", workerPayload: { batchId: "batch-finished" } },
     { status: "running", workerTask: "temu-orders", workerPayload: { batchId: "batch-unrelated" } }
   ])], ["batch-running", "batch-queued"], "startup recovery must leave batches owned by active purchase workers alone");
+
+  assert.equal(temuLabelRecoveryDelayMs(0, { initialDelayMs: 10_000 }), 10_000, "new Temu batches should check for PDFs promptly");
+  assert.equal(temuLabelRecoveryDelayMs(1, { maximumDelayMs: 60_000 }), 15_000, "subsequent document checks should back off gradually");
+  assert.equal(temuLabelRecoveryDelayMs(20, { maximumDelayMs: 60_000 }), 60_000, "document polling must retain a bounded maximum delay");
+  assert.equal(temuLabelRecoveryDelayMs(0, { initialDelayMs: 1 }), 5_000, "operators cannot configure an unsafe tight polling loop");
 
   console.log("fulfillment recovery batch tests passed");
 }

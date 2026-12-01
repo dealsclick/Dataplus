@@ -40327,7 +40327,7 @@ async function recoverTerminalFulfillmentLabelPurchases(options = {}) {
     batch.status = fulfillmentBatchStatus(batch.rows || [], "purchase");
   }
   if (recoveredBatches) {
-    await postgres.writeStateDocuments({ fulfillmentLabelBatches: state.batches.slice(0, 1000) });
+    await persistFulfillmentLabelPurchaseState(state);
     invalidateFulfillmentConsoleSnapshot([...recoveredOrderIds]);
   }
   return { batches: recoveredBatches, rows: releasedRows };
@@ -40514,7 +40514,9 @@ function temuLabelRecoveryRowEligible(row = {}, options = {}) {
     && ["failed", "rated"].includes(status);
 }
 
-async function recoverTemuFulfillmentBatch(batchReference, actor = "DataPlus recovery", options = {}) {
+const temuLabelRecoveryInFlight = new Map();
+
+async function recoverTemuFulfillmentBatchUncoordinated(batchReference, actor = "DataPlus recovery", options = {}) {
   const reference = String(batchReference || "").trim();
   if (!reference) throw new Error("Provide a fulfillment batch number or ID.");
   const targetBatch = await postgres.readStateArrayItem("fulfillmentLabelBatches", reference)
@@ -40657,7 +40659,7 @@ async function recoverTemuFulfillmentBatch(batchReference, actor = "DataPlus rec
     }));
     batch.status = fulfillmentBatchStatus(batch.rows || [], "purchase");
     batch.updatedAt = new Date().toISOString();
-    await postgres.writeStateDocuments({ fulfillmentLabelBatches: state.batches.slice(0, 1000) });
+    await persistFulfillmentLabelPurchaseState(state);
     invalidateFulfillmentConsoleSnapshot(fulfillmentBatchOrderIds(batch));
   }
   batch.status = fulfillmentBatchStatus(batch.rows || [], "purchase");
@@ -40692,10 +40694,7 @@ async function recoverTemuFulfillmentBatch(batchReference, actor = "DataPlus rec
     }
     if (!printJob) printJob = await ensureFulfillmentBatchPrintJob(state, batch, [], "", actor);
   }
-  await postgres.writeStateDocuments({
-    fulfillmentLabelBatches: state.batches.slice(0, 1000),
-    fulfillmentPrintQueue: state.printQueue.slice(0, 2000)
-  });
+  await persistFulfillmentLabelPurchaseState(state, { includePrintQueue: true });
   await Promise.all([
     notifyFulfillmentPrintPacketReady(batch, printJob),
     recoveryBatch && recoveryPrintJob ? notifyFulfillmentPrintPacketReady(recoveryBatch, recoveryPrintJob) : null
@@ -40711,12 +40710,40 @@ async function recoverTemuFulfillmentBatch(batchReference, actor = "DataPlus rec
   };
 }
 
+async function recoverTemuFulfillmentBatch(batchReference, actor = "DataPlus recovery", options = {}) {
+  const reference = String(batchReference || "").trim();
+  if (!reference) throw new Error("Provide a fulfillment batch number or ID.");
+  const targetBatch = await postgres.readStateArrayItem("fulfillmentLabelBatches", reference)
+    || await postgres.readStateArrayItem("fulfillmentLabelBatches", reference.toUpperCase(), "batchNumber");
+  if (!targetBatch) throw new Error(`Fulfillment batch ${reference} was not found.`);
+  const recoveryKey = String(targetBatch.id || reference);
+  const active = temuLabelRecoveryInFlight.get(recoveryKey);
+  if (active) return active;
+  const recovery = recoverTemuFulfillmentBatchUncoordinated(recoveryKey, actor, options);
+  temuLabelRecoveryInFlight.set(recoveryKey, recovery);
+  try {
+    return await recovery;
+  } finally {
+    if (temuLabelRecoveryInFlight.get(recoveryKey) === recovery) temuLabelRecoveryInFlight.delete(recoveryKey);
+  }
+}
+
 const temuLabelRecoveryTimers = new Map();
+
+function temuLabelRecoveryDelayMs(attempt = 0, options = {}) {
+  const normalizedAttempt = Math.max(0, Number(attempt || 0));
+  const configuredInitial = Number(options.initialDelayMs ?? process.env.TEMU_LABEL_RECOVERY_INITIAL_DELAY_MS ?? 10_000);
+  const initialDelay = Math.max(5_000, Math.min(60_000, Number.isFinite(configuredInitial) ? configuredInitial : 10_000));
+  if (normalizedAttempt === 0) return initialDelay;
+  const configuredMaximum = Number(options.maximumDelayMs ?? process.env.TEMU_LABEL_RECOVERY_MAX_DELAY_MS ?? 60_000);
+  const maximumDelay = Math.max(15_000, Math.min(120_000, Number.isFinite(configuredMaximum) ? configuredMaximum : 60_000));
+  return Math.min(maximumDelay, 10_000 + normalizedAttempt * 5_000);
+}
 
 function scheduleTemuLabelBatchRecovery(batchReference, attempt = 0) {
   const reference = String(batchReference || "").trim();
   if (!reference || temuLabelRecoveryTimers.has(reference)) return;
-  const delay = attempt === 0 ? 75000 : Math.min(60000, 10000 + attempt * 5000);
+  const delay = temuLabelRecoveryDelayMs(attempt);
   const timer = setTimeout(async () => {
     temuLabelRecoveryTimers.delete(reference);
     try {
@@ -40743,7 +40770,7 @@ function fulfillmentBatchesNeedingPrintPacketRecovery(state = {}, options = {}) 
 
 async function resumePendingTemuLabelBatchRecoveries() {
   const [candidateBatches, jobs] = await Promise.all([
-    postgres.listFulfillmentLabelBatchRecoveryCandidates({ statuses: ["label_pending"], includeIncompletePackets: true, limit: 10 }),
+    postgres.listFulfillmentLabelBatchRecoveryCandidates({ statuses: ["label_pending"], includeIncompletePackets: true, preferRecent: true, limit: 10 }),
     postgres.readOperationJobs(500).catch(() => [])
   ]);
   const state = { batches: candidateBatches || [] };
@@ -40753,7 +40780,8 @@ async function resumePendingTemuLabelBatchRecoveries() {
     && (batch.rows || []).some((row) => String(row.status || "").toLowerCase() === "label_pending" && !row.releasedAt));
   const missingPacketBatches = fulfillmentBatchesNeedingPrintPacketRecovery(state)
     .filter((batch) => !activeBatchIds.has(String(batch.id || "")));
-  const batches = [...new Map([...pendingBatches, ...missingPacketBatches].map((batch) => [String(batch.id || ""), batch])).values()];
+  const batches = [...new Map([...pendingBatches, ...missingPacketBatches].map((batch) => [String(batch.id || ""), batch])).values()]
+    .filter((batch) => !temuLabelRecoveryTimers.has(String(batch.id || "")) && !temuLabelRecoveryInFlight.has(String(batch.id || "")));
   for (const batch of batches) {
     try {
       const result = await recoverTemuFulfillmentBatch(batch.id, "Startup Temu label recovery");
@@ -90485,6 +90513,7 @@ module.exports = {
   activeFulfillmentLabelPurchaseBatchIds,
   fulfillmentRateMemoryBudget,
   temuLabelRecoveryRowEligible,
+  temuLabelRecoveryDelayMs,
   createFulfillmentRecoveryBatch,
   recoverTemuFulfillmentBatch,
   recoverExistingTemuLabelsForOrders,

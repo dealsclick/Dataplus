@@ -89,6 +89,22 @@ test("production deploy drains label purchases before restarting services", () =
   assert.match(serverSource, /reason: "deployment_drain"/);
 });
 
+test("Temu label recovery uses targeted persistence and coordinated polling", () => {
+  const recoveryStart = serverSource.indexOf("async function recoverTemuFulfillmentBatchUncoordinated");
+  const recoveryEnd = serverSource.indexOf("function fulfillmentBatchesNeedingPrintPacketRecovery", recoveryStart);
+
+  assert.ok(recoveryStart >= 0, "Temu recovery implementation should exist");
+  assert.ok(recoveryEnd > recoveryStart, "Temu recovery scheduler should be inspectable");
+
+  const recoverySource = serverSource.slice(recoveryStart, recoveryEnd);
+  assert.match(recoverySource, /persistFulfillmentLabelPurchaseState\(state\)/);
+  assert.match(recoverySource, /persistFulfillmentLabelPurchaseState\(state, \{ includePrintQueue: true \}\)/);
+  assert.doesNotMatch(recoverySource, /writeStateDocuments/);
+  assert.match(recoverySource, /temuLabelRecoveryInFlight/);
+  assert.match(recoverySource, /temuLabelRecoveryDelayMs\(attempt\)/);
+  assert.match(dbSource, /preferRecent/);
+});
+
 test("runtime schema ensures run once per durable schema version", () => {
   assert.match(dbSource, /RUNTIME_SCHEMA_ENSURES_VERSION = "2026-11-15-supplier-coverage-resume-v3"/);
   assert.match(dbSource, /runtimeEnsures\.rows\[0\]\?\.current !== true/);
