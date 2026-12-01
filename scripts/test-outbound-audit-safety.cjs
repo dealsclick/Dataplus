@@ -162,6 +162,7 @@ assert.match(workspaceSource, /Step 3 · Package photo/);
 assert.match(workspaceSource, /scanType: mode === "scan" \? "tracking" : "general"/);
 assert.match(workspaceSource, /else if \(itemScanAvailable\(result\.scan\)\)/);
 assert.match(workspaceSource, /!result\.duplicate && itemScanAvailable\(result\.scan\) \? "items"/);
+assert.match(workspaceSource, /setLastItem\(result\.item \|\| null\)[\s\S]{0,500}setMode\(result\.complete \|\| result\.scan\.liveItemStatus === "complete" \? \(result\.scan\.evidenceCount \? "scan" : "photo"\) : "items"\)/);
 assert.match(workspaceSource, /UPC verification is optional and never blocks shipping/);
 assert.doesNotMatch(workspaceSource, /incompleteLiveScans/);
 assert.match(workspaceSource, /Use current audit/);

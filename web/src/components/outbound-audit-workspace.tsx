@@ -336,7 +336,7 @@ function AuditCamera({ open, initialScan, initialMode, onOpenChange, onScan, onI
       if (result.item?.verificationOnly && result.item.verificationMatched === false) toast.warning(result.message || "The scanned item does not match the expected order SKU.")
       else toast.success(result.message || `${result.item?.sku || "Item"} recorded for this package.`)
       clearPhoto()
-      setMode("photo")
+      setMode(result.complete || result.scan.liveItemStatus === "complete" ? (result.scan.evidenceCount ? "scan" : "photo") : "items")
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Unable to record this package item.")
       if (navigator.vibrate) navigator.vibrate([80, 40, 80])
