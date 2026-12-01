@@ -36949,20 +36949,18 @@ async function persistFulfillmentLabelPurchaseState(state = {}, options = {}) {
   ]);
 }
 
-async function readFulfillmentLabelBatchCreationState(requestedBatchNumber = "") {
-  const [projectedBatches, savedSettings] = await Promise.all([
-    postgres.listFulfillmentLabelBatchProjectionRows(),
-    postgres.readStateField("fulfillmentOperationsSettings").catch(() => ({}))
-  ]);
+async function readFulfillmentLabelBatchCreationState(requestedBatchNumber = "", routeIds = []) {
   const reference = String(requestedBatchNumber || "").trim();
-  const exactBatch = reference
-    ? await postgres.readStateArrayItem("fulfillmentLabelBatches", reference, "batchNumber")
-    : null;
-  const batches = Array.isArray(projectedBatches) ? projectedBatches : [];
+  const [activeRouteIds, savedSettings, exactBatch] = await Promise.all([
+    postgres.readActiveFulfillmentLabelBatchRouteIds(routeIds),
+    postgres.readStateField("fulfillmentOperationsSettings").catch(() => ({})),
+    reference
+      ? postgres.readStateArrayItem("fulfillmentLabelBatches", reference, "batchNumber")
+      : Promise.resolve(null)
+  ]);
   return {
-    batches: exactBatch
-      ? [exactBatch, ...batches.filter((batch) => String(batch.id || "") !== String(exactBatch.id || ""))]
-      : batches,
+    batches: exactBatch ? [exactBatch] : [],
+    activeRouteIds: Array.isArray(activeRouteIds) ? activeRouteIds : [],
     printQueue: [],
     printStations: [],
     manifests: [],
@@ -62797,15 +62795,15 @@ async function handleApi(req, res) {
   if (req.method === "POST" && url.pathname === "/api/fulfillment/label-batches" && postgres.isPostgresEnabled()) {
     const body = await parseBody(req);
     const requestedBatchNumber = String(body.batchNumber || "").trim().toUpperCase();
-    const state = await readFulfillmentLabelBatchCreationState(requestedBatchNumber);
     const routeIds = [...new Set((Array.isArray(body.routeIds) ? body.routeIds : []).map(String).filter(Boolean))];
     if (!routeIds.length) return sendJson(res, 400, { error: "Select at least one fulfillment row." });
+    const state = await readFulfillmentLabelBatchCreationState(requestedBatchNumber, routeIds);
     const orders = await postgres.readOrdersByFulfillmentRouteIds(routeIds);
     const purchaseOrders = await readFulfillmentPurchaseOrdersForOrders(orders);
     const products = await fulfillmentProductsForOrders(orders);
     const pendingRows = fulfillmentWorkRows(orders, {}, products, purchaseOrders).filter((row) => routeIds.includes(String(row.id)));
     const currentRouteIds = new Set(pendingRows.map((row) => String(row.id || "")));
-    const activeBatchRouteIds = new Set(activeFulfillmentLabelBatchAssignments(state.batches).flatMap(({ row }) => (Array.isArray(row.routeIds) ? row.routeIds : [row.routeId]).map(String)));
+    const activeBatchRouteIds = new Set((state.activeRouteIds || []).map(String));
     const activeRouteIds = routeIds.filter((routeId) => activeBatchRouteIds.has(routeId));
     const staleRouteIds = routeIds.filter((routeId) => !currentRouteIds.has(routeId) && !activeBatchRouteIds.has(routeId));
     const selected = pendingRows.filter((row) => !activeBatchRouteIds.has(String(row.id || "")));

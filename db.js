@@ -5582,6 +5582,40 @@ async function listFulfillmentLabelBatchProjectionRows() {
   return result.rows.map((row) => row.data).filter(Boolean);
 }
 
+async function readActiveFulfillmentLabelBatchRouteIds(routeIds = []) {
+  const client = getPool();
+  if (!client) return [];
+  await initRelationalSchema();
+  const ids = [...new Set((Array.isArray(routeIds) ? routeIds : [routeIds])
+    .map((value) => String(value || "").trim())
+    .filter(Boolean))];
+  if (!ids.length) return [];
+  const result = await client.query(`
+    select distinct assigned.route_id
+    from fulfillment_label_batch_rows batch_rows
+    join fulfillment_label_batches batches on batches.batch_id = batch_rows.batch_id
+    cross join lateral unnest(
+      case
+        when cardinality(batch_rows.route_ids) > 0 then batch_rows.route_ids
+        when batch_rows.route_id is not null then array[batch_rows.route_id]
+        else array[]::text[]
+      end
+    ) assigned(route_id)
+    where (batch_rows.route_ids && $1::text[] or batch_rows.route_id = any($1::text[]))
+      and assigned.route_id = any($1::text[])
+      and lower(coalesce(batches.phase, 'rates')) = 'purchase'
+      and lower(coalesce(batches.status, '')) <> all($2::text[])
+      and lower(coalesce(batch_rows.status, 'queued')) = any($3::text[])
+      and batch_rows.released_at is null
+      and coalesce(batch_rows.row_payload->>'releasedAt', '') = ''
+  `, [
+    ids,
+    ["failed", "canceled", "cancelled", "voided"],
+    ["queued", "rated", "processing", "label_pending", "purchased"]
+  ]);
+  return result.rows.map((row) => String(row.route_id || "")).filter(Boolean);
+}
+
 async function readFulfillmentBatchesByOrderIds(orderIds = []) {
   const client = getPool();
   if (!client) return [];
@@ -24152,6 +24186,7 @@ module.exports = {
   readFulfillmentPrintJobsForOrders,
   listFulfillmentShippingBatches,
   listFulfillmentShippingBatchSummaries,
+  readActiveFulfillmentLabelBatchRouteIds,
   readFulfillmentConsoleProjectionPage,
   readFulfillmentConsoleProjectionFacets,
   readOrderIdsUpdatedSince,

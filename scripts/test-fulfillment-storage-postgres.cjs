@@ -130,6 +130,9 @@ async function main() {
   assert.equal(exceptionBatch.id, batch.id);
   assert.equal(exceptionBatch.rows[0].id, batch.rows[0].id);
 
+  const activeRoutes = await postgres.readActiveFulfillmentLabelBatchRouteIds(["route-1", "route-missing"]);
+  assert.deepEqual(activeRoutes, ["route-1"]);
+
   await postgres.mutateStateArrayItem("fulfillmentLabelBatches", batch.id, (current) => {
     current.rows[0].pickedBy = "Warehouse user";
     current.rows[0].updatedAt = "2026-10-21T12:05:00.000Z";

@@ -35,7 +35,7 @@ assert.match(appSource, /consolidationPrimaryRouteIdsRef\.current[\s\S]*reviewsB
 assert.match(appSource, /const targets = packageTargetRows\.filter/, "bulk package saves must use the records captured when the editor opened");
 assert.doesNotMatch(appSource, /purchasedFromShipmentGroup && printJobs\.length[\s\S]*setConsolidationOrder\(null\)/, "the shipment-group dialog must stay open after purchase so its print action remains available");
 
-assert.match(serverSource, /activeFulfillmentLabelBatchAssignments\(state\.batches\)/, "the server must exclude routes already assigned to an active label batch");
+assert.match(serverSource, /const activeBatchRouteIds = new Set\(\(state\.activeRouteIds \|\| \[\]\)\.map\(String\)\)/, "the server must exclude routes already assigned to an active label batch");
 assert.match(serverSource, /primaryOrderId, primaryRouteIds/, "shipment-group creation must return only the primary combined package routes");
 assert.match(serverSource, /rows = rows\.filter\(\(row\) => row\.status === "rated"\)/, "the server must retain only rated rows when creating a purchase batch");
 assert.match(serverSource, /routeIds: eligibleRouteIds/, "the purchase worker must receive only routes still eligible in the saved batch");
