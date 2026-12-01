@@ -367,6 +367,7 @@ public class LauncherActivity extends Activity {
                 user = response.optJSONObject("user");
                 updateAccountLabel();
                 showDashboard(SCREEN_RECEIVING, true);
+                showPinSetupDialog();
             }
             @Override public void onError(ApiClient.ApiException error) {
                 if (error.isUnauthorized()) showLogin();
@@ -397,7 +398,6 @@ public class LauncherActivity extends Activity {
         TextView usernameLabel = Ui.text(this, "Username", 13, Ui.TEXT, true);
         card.addView(usernameLabel);
         EditText username = input("Username", false);
-        username.setText(preferences.getString("last_username", ""));
         Ui.margin(username, 0, 7, 0, 16);
         card.addView(username);
 
@@ -462,10 +462,10 @@ public class LauncherActivity extends Activity {
             api.post("/api/auth/login", body, new ApiClient.Callback() {
                 @Override public void onSuccess(JSONObject response) {
                     busy = false;
-                    preferences.edit().putString("last_username", login).apply();
                     user = response.optJSONObject("user");
                     updateAccountLabel();
                     showDashboard(SCREEN_RECEIVING, true);
+                    showPinSetupDialog();
                 }
                 @Override public void onError(ApiClient.ApiException error) {
                     busy = false;
@@ -4440,7 +4440,7 @@ public class LauncherActivity extends Activity {
         page.addView(subtitle);
 
         LinearLayout card = Ui.card(this);
-        card.addView(Ui.text(this, "DataPlus Warehouse 2.4.6", 17, Ui.TEXT, true));
+        card.addView(Ui.text(this, "DataPlus Warehouse 2.4.7", 17, Ui.TEXT, true));
         TextView device = Ui.text(this, "Optimized for G47 · Android " + Build.VERSION.RELEASE, 13, Ui.MUTED, false);
         Ui.margin(device, 0, 5, 0, 15);
         card.addView(device);
@@ -4588,7 +4588,6 @@ public class LauncherActivity extends Activity {
                 busy = false;
                 JSONObject nextUser = response.optJSONObject("user");
                 if (nextUser != null) user = nextUser;
-                preferences.edit().putString("last_username", operator.optString("username")).apply();
                 updateAccountLabel();
                 dialog.dismiss();
                 Toast.makeText(LauncherActivity.this, "Switched to " + operator.optString("name", operator.optString("username")) + ".", Toast.LENGTH_SHORT).show();
@@ -4686,7 +4685,7 @@ public class LauncherActivity extends Activity {
     }
 
     private void showPinSetupDialog() {
-        if (user == null || user.optBoolean("warehousePinConfigured")) return;
+        if (user == null || user.optBoolean("warehousePinConfigured") || modalOpen) return;
         modalOpen = true;
         EditText pin = input("4 to 8 digit PIN", true);
         pin.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
@@ -4694,17 +4693,18 @@ public class LauncherActivity extends Activity {
         confirm.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
         LinearLayout wrapper = Ui.column(this, 0);
         wrapper.setPadding(Ui.dp(this, 20), Ui.dp(this, 4), Ui.dp(this, 20), 0);
-        wrapper.addView(Ui.text(this, "Use this PIN with your username on desktop and warehouse devices.", 13, Ui.MUTED, false));
+        wrapper.addView(Ui.text(this, "A PIN is required before you can continue. Use it with your username on desktop and warehouse devices.", 13, Ui.MUTED, false));
         Ui.margin(pin, 0, 12, 0, 0);
         wrapper.addView(pin, Ui.matchWrap());
         Ui.margin(confirm, 0, 10, 0, 0);
         wrapper.addView(confirm, Ui.matchWrap());
         AlertDialog dialog = new AlertDialog.Builder(this)
-            .setTitle("Create your sign-in PIN")
+            .setTitle("Create your sign-in PIN to continue")
             .setView(wrapper)
             .setPositiveButton("Save PIN", null)
-            .setNegativeButton("Not now", null)
             .create();
+        dialog.setCancelable(false);
+        dialog.setCanceledOnTouchOutside(false);
         dialog.setOnShowListener(value -> {
             Button save = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
             save.setOnClickListener(view -> {

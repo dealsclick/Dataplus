@@ -2222,7 +2222,7 @@ export function FloatingActions({
 }
 
 function LoginPage({ onLogin }: { onLogin: (session: AuthSession) => void }) {
-  const [username, setUsername] = useState("luis")
+  const [username, setUsername] = useState("")
   const warehouseLogin = window.location.pathname.startsWith("/warehouse")
   const [credentialType, setCredentialType] = useState<"password" | "pin">(warehouseLogin ? "pin" : "password")
   const [credential, setCredential] = useState("")
@@ -2397,6 +2397,7 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
   const [pinDraft, setPinDraft] = useState({ pin: "", confirm: "" })
   const [pinSaving, setPinSaving] = useState(false)
   const authUser = auth.user
+  const pinSetupRequired = Boolean(authUser && !authUser.warehousePinConfigured && !authUser.passwordChangeRequired)
 
   const updateColorblindMode = (enabled: boolean) => {
     setColorblindMode(enabled)
@@ -2910,15 +2911,15 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
     }
   }
 
-  const pinSetupDialog = <Dialog open={pinSetupOpen} onOpenChange={setPinSetupOpen}>
-    <DialogContent>
-      <DialogHeader><DialogTitle>Create your sign-in PIN</DialogTitle><DialogDescription>Choose 4 to 8 digits. You can use this PIN with your username on desktop and warehouse devices.</DialogDescription></DialogHeader>
+  const pinSetupDialog = <Dialog open={pinSetupOpen || pinSetupRequired} onOpenChange={(open) => { if (!pinSetupRequired) setPinSetupOpen(open) }}>
+    <DialogContent showCloseButton={!pinSetupRequired}>
+      <DialogHeader><DialogTitle>Create your sign-in PIN to continue</DialogTitle><DialogDescription>Your account does not have a PIN. Choose 4 to 8 digits before continuing to DataPlus. You can use this PIN with your username on desktop and warehouse devices.</DialogDescription></DialogHeader>
       <div className="grid gap-4">
         <Field label="New PIN"><Input autoFocus type="password" inputMode="numeric" pattern="[0-9]*" minLength={4} maxLength={8} autoComplete="new-password" value={pinDraft.pin} onChange={(event) => setPinDraft((current) => ({ ...current, pin: event.target.value.replace(/\D/g, "").slice(0, 8) }))} /></Field>
         <Field label="Confirm PIN"><Input type="password" inputMode="numeric" pattern="[0-9]*" minLength={4} maxLength={8} autoComplete="new-password" value={pinDraft.confirm} onChange={(event) => setPinDraft((current) => ({ ...current, confirm: event.target.value.replace(/\D/g, "").slice(0, 8) }))} /></Field>
       </div>
       <DialogFooter>
-        <Button variant="outline" onClick={() => setPinSetupOpen(false)}>Not now</Button>
+        {!pinSetupRequired && <Button variant="outline" onClick={() => setPinSetupOpen(false)}>Cancel</Button>}
         <Button disabled={pinSaving || !/^\d{4,8}$/.test(pinDraft.pin) || !pinDraft.confirm} onClick={() => void saveOwnPin()}>{pinSaving && <Loader2 className="size-4 animate-spin" />} Save PIN</Button>
       </DialogFooter>
     </DialogContent>
@@ -2933,7 +2934,7 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
   }
 
   if (warehouseMobile && !authUser.passwordChangeRequired && !passwordOpen) return <TooltipProvider>
-    {!authUser.warehousePinConfigured && <Alert className="m-3 border-amber-500/50 bg-amber-500/10"><LockKeyhole className="size-4" /><AlertTitle>Create your sign-in PIN</AlertTitle><AlertDescription className="flex flex-wrap items-center justify-between gap-2">Your account does not have a PIN yet. This reminder stays visible until you add one.<Button size="sm" onClick={() => setPinSetupOpen(true)}>Create PIN</Button></AlertDescription></Alert>}
+    {!authUser.warehousePinConfigured && <Alert className="m-3 border-amber-500/50 bg-amber-500/10"><LockKeyhole className="size-4" /><AlertTitle>PIN setup required</AlertTitle><AlertDescription className="flex flex-wrap items-center justify-between gap-2">Create your sign-in PIN before continuing to DataPlus.<Button size="sm" onClick={() => setPinSetupOpen(true)}>Create PIN</Button></AlertDescription></Alert>}
     <Suspense fallback={<div className="p-4"><LoadingState /></div>}>
     {userCan(authUser, "warehouse", "view") ? <WarehouseMobileRoute canPurchase={userCan(authUser, "purchasing.po", "view") && userCan(authUser, "purchasing.queue", "view")}
       canReturn={userCan(authUser, "orders.returns", "view") || userCan(authUser, "orders", "view")}
@@ -3242,7 +3243,7 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
               <LoadingState />
             ) : (
               <Suspense fallback={<LoadingState label={view === "purchasing" || view === "po-detail" ? "Purchasing" : view === "fulfillment" ? "Fulfillment" : "workspace"} />}>
-                {!authUser.warehousePinConfigured && <Alert className="mb-4 border-amber-500/50 bg-amber-500/10"><LockKeyhole className="size-4" /><AlertTitle>Create your sign-in PIN</AlertTitle><AlertDescription className="flex flex-wrap items-center justify-between gap-2">Your account does not have a PIN yet. This reminder stays visible until you add one.<Button size="sm" onClick={() => setPinSetupOpen(true)}>Create PIN</Button></AlertDescription></Alert>}
+                {!authUser.warehousePinConfigured && <Alert className="mb-4 border-amber-500/50 bg-amber-500/10"><LockKeyhole className="size-4" /><AlertTitle>PIN setup required</AlertTitle><AlertDescription className="flex flex-wrap items-center justify-between gap-2">Create your sign-in PIN before continuing to DataPlus.<Button size="sm" onClick={() => setPinSetupOpen(true)}>Create PIN</Button></AlertDescription></Alert>}
                 {authUser.mustChangePassword && <Alert className="mb-4 border-amber-500/40 bg-amber-500/5"><LockKeyhole className="size-4" /><AlertTitle>{authUser.passwordChangeRequired ? "Password change required" : "Change your password within 14 days"}</AlertTitle><AlertDescription className="flex flex-wrap items-center justify-between gap-2">{authUser.passwordChangeDueAt ? `Set your own password by ${dateLabel(authUser.passwordChangeDueAt)}.` : "Your 14-day grace period starts at your next sign-in."}<Button size="sm" variant="outline" onClick={() => setPasswordOpen(true)}>Change password</Button></AlertDescription></Alert>}
                 {view === "overview" && (
                   <OverviewPage

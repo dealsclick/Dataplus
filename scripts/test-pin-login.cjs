@@ -21,7 +21,10 @@ const loginPage = app.slice(app.indexOf('function LoginPage('), app.indexOf('typ
 assert.match(loginPage, />PIN<\/Button>[\s\S]*>Password<\/Button>/)
 assert.doesNotMatch(loginPage, /\{warehouseLogin \? <div/, 'Desktop login must always display PIN and password choices')
 
-assert.match(app, /This reminder stays visible until you add one/)
+assert.match(app, /const \[username, setUsername\] = useState\(""\)/)
+assert.match(app, /pinSetupOpen \|\| pinSetupRequired/)
+assert.match(app, /showCloseButton=\{!pinSetupRequired\}/)
+assert.match(app, /Create your sign-in PIN to continue/)
 assert.match(app, /\/warehouse-credentials[\s\S]*Create your sign-in PIN/)
 assert.match(app, /warehousePinConfigured: true/)
 
