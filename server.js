@@ -47197,7 +47197,10 @@ async function resolveOutboundAuditTracking(scannedValue = "") {
     carrier,
     trackingUrl: carrierTrackingUrl(carrier, trackingNumber || raw),
     matches,
-    liveItemRequired: liveItemExpectedCount > 0 && matches.some((match) => match.isLiveOrder === true),
+    // Product barcode verification is available for every outbound package, but
+    // it is deliberately advisory. It must never block the handoff or mutate
+    // inventory, including for marketplace Live orders.
+    liveItemRequired: false,
     liveItemExpectedCount
   };
 }
@@ -47239,7 +47242,8 @@ function runOutboundAuditMatchQueue() {
     setImmediate(async () => {
       try {
         const resolved = await resolveOutboundAuditTracking(task.trackingValue);
-        await outboundAuditStore.replaceScanMatches(task.scope, task.auditId, task.scanId, resolved);
+        const reconciled = await reconcileOutboundVerificationItems(task.scope, task.auditId, task.scanId, resolved);
+        await outboundAuditStore.replaceScanMatches(task.scope, task.auditId, task.scanId, reconciled);
       } catch (error) {
         console.warn(`Outbound package ${task.scanId} remains pending for background matching:`, error?.message || error);
       } finally {
@@ -47306,7 +47310,8 @@ async function reconcileOutboundAuditScansForOrders(orders = [], options = {}) {
       const resolved = await resolveOutboundAuditTracking(entry.scan.trackingRaw || entry.scan.trackingNumber);
       // Relinking is intentionally inventory-neutral. Inventory allocation and
       // outbound item scans keep their own idempotency keys and ledger entries.
-      await outboundAuditStore.replaceScanMatches(scope, entry.auditId, entry.scan.id, resolved);
+      const reconciled = await reconcileOutboundVerificationItems(scope, entry.auditId, entry.scan.id, resolved);
+      await outboundAuditStore.replaceScanMatches(scope, entry.auditId, entry.scan.id, reconciled);
       if (resolved.matches.length) linked += 1;
     } catch (error) {
       errors.push({ auditId: entry.auditId, scanId: entry.scan.id, message: String(error?.message || error) });
@@ -47326,6 +47331,48 @@ async function reconcileOutboundAuditsAfterImport(orders = [], options = {}) {
 
 function outboundLiveLineKey(value = {}) {
   return `${String(value.orderId || "")}:${Number(value.listingLineIndex ?? value.lineIndex ?? -1)}`;
+}
+
+async function reconcileOutboundVerificationItems(scope, auditId, scanId, resolved = {}) {
+  const audit = await outboundAuditStore.read(scope, auditId);
+  const scan = audit?.scans?.find((candidate) => String(candidate.id || "") === String(scanId || ""));
+  if (!scan?.liveItems?.length) return resolved;
+  const expectedLines = (resolved.matches || []).flatMap((match) => {
+    const lines = Array.isArray(match.itemScanItems) ? match.itemScanItems : [];
+    return lines.map((line) => ({
+      ...line,
+      shipmentGroupId: String(match.shipmentGroupId || ""),
+      channelOrderNumber: String(match.channelOrderNumber || "")
+    }));
+  });
+  if (!expectedLines.length) return { ...resolved, liveItems: scan.liveItems };
+  const assignedCounts = new Map();
+  const liveItems = [];
+  for (const saved of scan.liveItems) {
+    const product = await postgres.readProductByKey(saved.productId || saved.sku).catch(() => null) || saved;
+    const remaining = expectedLines.filter((line) => Number(assignedCounts.get(outboundLiveLineKey(line)) || 0) < Math.max(0, Number(line.qty || 0)));
+    const target = remaining.find((line) => skuMatchesInventoryItem(line.listingSku, product)) || remaining[0];
+    if (!target) {
+      liveItems.push(saved);
+      continue;
+    }
+    const key = outboundLiveLineKey(target);
+    assignedCounts.set(key, Number(assignedCounts.get(key) || 0) + 1);
+    liveItems.push({
+      ...saved,
+      orderId: String(target.orderId || ""),
+      orderNumber: String(target.orderNumber || ""),
+      channelOrderNumber: String(target.channelOrderNumber || ""),
+      shipmentGroupId: String(target.shipmentGroupId || ""),
+      listingLineIndex: Number(target.lineIndex),
+      listingSku: String(target.listingSku || ""),
+      listingTitle: String(target.listingTitle || target.listingSku || "Order item"),
+      soldPrice: Number(target.soldPrice || 0),
+      verificationOnly: true,
+      verificationMatched: Boolean(target.listingSku && skuMatchesInventoryItem(target.listingSku, product))
+    });
+  }
+  return { ...resolved, liveItems };
 }
 
 function attachOutboundLiveItemToOrder(order, item, actor = "DataPlus user") {
@@ -47535,6 +47582,7 @@ async function recordOutboundLiveItem({ scope, auditId, scanId, barcodeValue, cl
     if (audit.session.status !== "open") throw Object.assign(new Error("This outbound audit is closed."), { statusCode: 409 });
     const scan = audit.scans.find((row) => String(row.id) === String(scanId));
     if (!scan) throw Object.assign(new Error("Outbound package scan not found."), { statusCode: 404 });
+    scan.liveItemRequired = false;
     const requestId = String(clientScanId || "").trim();
     if (!requestId || requestId.length > 120) throw Object.assign(new Error("The item scan identifier is missing."), { statusCode: 400 });
     const priorScan = scan.liveItems.find((item) => String(item.clientScanId || "") === requestId);
@@ -47584,7 +47632,7 @@ async function recordOutboundLiveItem({ scope, auditId, scanId, barcodeValue, cl
         channelOrderNumber: ""
       };
     }
-    if (!target) throw Object.assign(new Error(scan.liveItemRequired ? "Every item in this Live shipment group has already been scanned." : "Every item in this package has already been verified."), { statusCode: 409 });
+    if (!target) throw Object.assign(new Error("Every expected item in this package has already been verified."), { statusCode: 409 });
 
     const barcode = barcodeLookupForms(barcodeValue)[0] || "";
     if (!barcode) throw Object.assign(new Error("Scan or enter a valid UPC, GTIN, or product barcode."), { statusCode: 400 });
@@ -76105,7 +76153,7 @@ async function handleApi(req, res) {
         stationId: body.stationId,
         hostUserId: body.stationId ? authUser.id : "",
         hostUserName: body.stationId ? (authUser.name || authUser.username || "DataPlus user") : "",
-        liveItemRequired: resolved.liveItemRequired,
+        liveItemRequired: false,
         liveItemExpectedCount: resolved.liveItemExpectedCount
       }, scanActor);
       if (body.stationId) await outboundPackingOperatorStore.touch(scope, result.session.id, body.stationId);
@@ -76113,17 +76161,13 @@ async function handleApi(req, res) {
       const scanMessage = result.duplicate
         ? `${result.scan.trackingNumber} was already scanned into this handoff.`
         : deferOrderMatch
-          ? `${resolved.trackingNumber} was recorded${resolved.carrier ? ` as ${resolved.carrier}` : ""}. Order matching will finish in the background; add an optional package photo now.`
+          ? `${resolved.trackingNumber} was recorded${resolved.carrier ? ` as ${resolved.carrier}` : ""}. Scan an optional product UPC while order matching finishes, then continue to the optional photo.`
           : resolved.matches.length === 1
-            ? resolved.liveItemRequired
-              ? `${resolved.trackingNumber} matched Live order ${resolved.matches[0].orderNumber}. Scan ${resolved.liveItemExpectedCount} item${resolved.liveItemExpectedCount === 1 ? "" : "s"} before handoff.`
-              : resolved.liveItemExpectedCount > 0
+            ? resolved.liveItemExpectedCount > 0
                 ? `${resolved.trackingNumber} matched order ${resolved.matches[0].orderNumber}. Item scanning is optional; scan the items or continue to the package photo.`
                 : `${resolved.trackingNumber} matched order ${resolved.matches[0].orderNumber}.`
             : resolved.matches.length > 1
-              ? resolved.liveItemRequired
-                ? `${resolved.trackingNumber} matched shipment group ${resolved.matches[0].shipmentGroupId || ""} with ${resolved.matches.length} orders. Scan ${resolved.liveItemExpectedCount} Live item${resolved.liveItemExpectedCount === 1 ? "" : "s"}.`
-                : resolved.liveItemExpectedCount > 0
+              ? resolved.liveItemExpectedCount > 0
                   ? `${resolved.trackingNumber} matched ${resolved.matches.length} orders. Item scanning is optional; scan the items or continue to the package photo.`
                   : `${resolved.trackingNumber} matched ${resolved.matches.length} orders and was retained with every match.`
               : `${resolved.trackingNumber} has no matching order and was retained in the handoff record.`;
@@ -76207,7 +76251,7 @@ async function handleApi(req, res) {
         const orderLinks = scan.matches.map((match) => escapeHtml([match.orderNumber, match.channel].filter(Boolean).join(" · "))).join("<br>") || "No matching order";
         const actualItems = scan.liveItems.map((item) => `${escapeHtml(item.sku)} · ${escapeHtml(item.title)} · Cost $${Number(item.cost || 0).toFixed(2)} · Sold $${Number(item.soldPrice || 0).toFixed(2)}${item.verificationOnly ? item.verificationMatched === false ? " · SKU mismatch" : " · Verified" : " · Inventory assigned"}`).join("<br>");
         const orders = actualItems ? `${orderLinks}<hr><strong>Scanned package items</strong><br>${actualItems}` : orderLinks;
-        const matchStatus = scan.liveItemExpectedCount > 0 ? `${scan.matchStatus.replace("multiple", "multiple orders")} · ${scan.liveItemRequired ? "Required" : "Optional"} items ${scan.liveItemScannedCount}/${scan.liveItemExpectedCount}` : scan.matchStatus.replace("multiple", "multiple orders");
+        const matchStatus = scan.liveItemExpectedCount > 0 ? `${scan.matchStatus.replace("multiple", "multiple orders")} · Optional items ${scan.liveItemScannedCount}/${scan.liveItemExpectedCount}` : scan.matchStatus.replace("multiple", "multiple orders");
         const scanner = [scan.scannedByName, scan.stationName].filter(Boolean).map(escapeHtml).join("<br>");
         return `<tr><td>${index + 1}</td><td>${escapeHtml(scan.trackingNumber)}</td><td>${escapeHtml(scan.carrier || "Unknown")}</td><td>${orders}</td><td>${escapeHtml(matchStatus)}</td><td>${escapeHtml(scan.evidenceCount ? `${scan.evidenceCount} saved` : scan.evidenceStatus)}</td><td>${scanner}</td><td>${escapeHtml(new Date(scan.scannedAt).toLocaleString())}</td></tr>`;
       }).join("");

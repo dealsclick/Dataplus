@@ -36,6 +36,9 @@ type PackingScan = {
   scannedByName?: string
   stationId?: string
   stationName?: string
+  liveItemExpectedCount?: number
+  liveItemScannedCount?: number
+  liveItemStatus?: "not_required" | "pending" | "complete"
 }
 
 type PackingSession = {
@@ -51,6 +54,16 @@ type PackingScanResponse = {
   scan: PackingScan
   duplicate?: boolean
   message?: string
+}
+
+type PackingItemResponse = {
+  scan: PackingScan
+  duplicate?: boolean
+  complete?: boolean
+  message?: string
+  item?: { sku?: string; verificationMatched?: boolean }
+  trackingCandidate?: boolean
+  notFound?: boolean
 }
 
 type StationResult = {
@@ -181,13 +194,14 @@ function StationCamera({ station, duplicateCamera, onVideo, onState }: {
   </div>
 }
 
-export function OutboundPackingStations({ open, onOpenChange, session, scans, pendingUploads, onScan, onPhoto, isTrackingBarcode }: {
+export function OutboundPackingStations({ open, onOpenChange, session, scans, pendingUploads, onScan, onItemScan, onPhoto, isTrackingBarcode }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   session: PackingSession
   scans: PackingScan[]
   pendingUploads: number
   onScan: (trackingNumber: string, options: { deferOrderMatch: true; stationId: string; stationName: string }) => Promise<PackingScanResponse>
+  onItemScan: (scan: PackingScan, barcode: string, clientScanId: string) => Promise<PackingItemResponse>
   onPhoto: (scan: PackingScan, photo: { blob: Blob; width: number; height: number }) => Promise<void>
   isTrackingBarcode: (value: string) => boolean
 }) {
@@ -199,6 +213,7 @@ export function OutboundPackingStations({ open, onOpenChange, session, scans, pe
   const [results, setResults] = useState<Record<string, StationResult>>({})
   const [stationCounts, setStationCounts] = useState<Record<string, number>>({})
   const [manualValues, setManualValues] = useState<Record<string, string>>({})
+  const [activePackages, setActivePackages] = useState<Record<string, PackingScan | undefined>>({})
   const [operatorSessions, setOperatorSessions] = useState<Record<string, OperatorSession>>({})
   const [operatorPolicy, setOperatorPolicy] = useState<OperatorPolicy>({ required: true, idleMinutes: 30, maxHours: 12 })
   const [operatorDialog, setOperatorDialog] = useState<{ station: PackingStation; mode: "assign" | "unlock" } | null>(null)
@@ -361,6 +376,43 @@ export function OutboundPackingStations({ open, onOpenChange, session, scans, pe
     }
   }
 
+  const finishStationPackage = useCallback(async (station: PackingStation, scan: PackingScan, itemDetail = "UPC verification skipped.") => {
+    let photoState: StationResult["photoState"] = "missing"
+    let photoDetail = "Photo skipped or missing."
+    const video = videoElementsRef.current[station.id]
+    if (station.autoPhoto && video && cameraStates[station.id] === "ready" && !duplicateCameraIds.has(station.cameraId)) {
+      try {
+        await wait(station.captureDelayMs)
+        const captured = await captureCompressedEvidence(video)
+        await onPhoto(scan, captured)
+        photoState = "queued"
+        photoDetail = "Photo queued for background upload."
+      } catch (error) {
+        photoDetail = `Photo is missing: ${error instanceof Error ? error.message : "camera capture failed"}`
+      }
+    } else if (!station.autoPhoto) {
+      photoDetail = "Automatic photo is off."
+    } else if (!station.cameraId) {
+      photoDetail = "No default camera is selected."
+    } else {
+      photoDetail = "Camera was not ready, so the photo is missing."
+    }
+    setActivePackages((current) => ({ ...current, [station.id]: undefined }))
+    setResults((current) => ({ ...current, [station.id]: { kind: "success", title: `${scan.carrier || "Package"} recorded`, detail: `${itemDetail} ${photoDetail}`, trackingNumber: scan.trackingNumber, photoState } }))
+  }, [cameraStates, duplicateCameraIds, onPhoto])
+
+  const continueToPhoto = useCallback(async (station: PackingStation) => {
+    const scan = activePackages[station.id]
+    if (!scan || busyStationsRef.current.has(station.id)) return
+    busyStationsRef.current.add(station.id)
+    setResults((current) => ({ ...current, [station.id]: { kind: "saving", title: "Step 3 · Capturing photo", detail: "The photo is optional and uploads in the background.", trackingNumber: scan.trackingNumber, photoState: "none" } }))
+    try {
+      await finishStationPackage(station, scan, scan.liveItemScannedCount ? `${scan.liveItemScannedCount} product UPC${scan.liveItemScannedCount === 1 ? "" : "s"} recorded.` : "UPC verification skipped.")
+    } finally {
+      busyStationsRef.current.delete(station.id)
+    }
+  }, [activePackages, finishStationPackage])
+
   const processScan = useCallback(async (station: PackingStation, scannedValue: string) => {
     const operatorSession = operatorSessions[station.id]
     if (operatorPolicy.required && (!operatorSession || operatorSession.status === "locked")) {
@@ -369,10 +421,33 @@ export function OutboundPackingStations({ open, onOpenChange, session, scans, pe
       return
     }
     if (busyStationsRef.current.has(station.id)) {
-      setResults((current) => ({ ...current, [station.id]: { kind: "warning", title: "Station busy", detail: "Wait for the current package photo, then scan again.", trackingNumber: scannedValue, photoState: "none" } }))
+      setResults((current) => ({ ...current, [station.id]: { kind: "warning", title: "Station busy", detail: "Wait for the current step to finish, then scan again.", trackingNumber: scannedValue, photoState: "none" } }))
       return
     }
     const trackingNumber = scannedValue.trim()
+    const activePackage = activePackages[station.id]
+    if (activePackage) {
+      if (isTrackingBarcode(trackingNumber)) {
+        setResults((current) => ({ ...current, [station.id]: { kind: "warning", title: "Finish the current package", detail: "Scan a product UPC or choose Continue to photo before scanning another label.", trackingNumber: activePackage.trackingNumber, photoState: "none" } }))
+        return
+      }
+      busyStationsRef.current.add(station.id)
+      setResults((current) => ({ ...current, [station.id]: { kind: "saving", title: "Step 2 · Verifying product", detail: "Comparing this UPC with the matched order when available.", trackingNumber, photoState: "none" } }))
+      try {
+        const result = await onItemScan(activePackage, trackingNumber, crypto.randomUUID())
+        if (result.trackingCandidate) throw new Error(result.message || "That looks like another shipping label.")
+        if (result.notFound) throw new Error(result.message || "That product barcode could not be recorded.")
+        setActivePackages((current) => ({ ...current, [station.id]: result.scan }))
+        const mismatch = result.item?.verificationMatched === false
+        setResults((current) => ({ ...current, [station.id]: { kind: mismatch ? "warning" : "success", title: mismatch ? "UPC does not match order" : "Product UPC recorded", detail: result.message || "Scan another product UPC or continue to the optional photo.", trackingNumber: result.item?.sku || trackingNumber, photoState: "none" } }))
+        await finishStationPackage(station, result.scan, result.message || "Product UPC verification complete.")
+      } catch (error) {
+        setResults((current) => ({ ...current, [station.id]: { kind: "error", title: "Product UPC needs attention", detail: error instanceof Error ? error.message : "The UPC could not be recorded.", trackingNumber, photoState: "none" } }))
+      } finally {
+        busyStationsRef.current.delete(station.id)
+      }
+      return
+    }
     if (!isTrackingBarcode(trackingNumber)) {
       setResults((current) => ({ ...current, [station.id]: { kind: "error", title: "Not a shipping tracking barcode", detail: "The scan was ignored so a SKU, routing code, or label reference is not saved as a package.", trackingNumber, photoState: "none" } }))
       return
@@ -380,6 +455,7 @@ export function OutboundPackingStations({ open, onOpenChange, session, scans, pe
     const trackingKey = normalized(trackingNumber)
     if (scans.some((scan) => normalized(scan.trackingNumber || scan.trackingRaw) === trackingKey)) {
       const existing = scans.find((scan) => normalized(scan.trackingNumber || scan.trackingRaw) === trackingKey)
+      if (existing && !existing.evidenceCount) setActivePackages((current) => ({ ...current, [station.id]: existing }))
       setResults((current) => ({ ...current, [station.id]: { kind: "duplicate", title: "Already scanned", detail: existing?.evidenceCount ? "This package and its photo are already in today's audit." : "This package is already in today's audit. Its photo is still missing.", trackingNumber: existing?.trackingNumber || trackingNumber, photoState: existing?.evidenceCount ? "queued" : "missing" } }))
       return
     }
@@ -389,39 +465,21 @@ export function OutboundPackingStations({ open, onOpenChange, session, scans, pe
     try {
       const response = await onScan(trackingNumber, { deferOrderMatch: true, stationId: station.id, stationName: station.name })
       if (response.duplicate) {
+        if (!response.scan.evidenceCount) setActivePackages((current) => ({ ...current, [station.id]: response.scan }))
         setResults((current) => ({ ...current, [station.id]: { kind: "duplicate", title: "Already scanned", detail: response.scan.evidenceCount ? "This package and its photo are already in today's audit." : "This package is already in today's audit. Its photo is still missing.", trackingNumber: response.scan.trackingNumber, photoState: response.scan.evidenceCount ? "queued" : "missing" } }))
         return
       }
 
       setStationCounts((current) => ({ ...current, [station.id]: (current[station.id] || 0) + 1 }))
-      let photoState: StationResult["photoState"] = "missing"
-      let photoDetail = "Package saved. Photo missing."
-      const video = videoElementsRef.current[station.id]
-      if (station.autoPhoto && video && cameraStates[station.id] === "ready" && !duplicateCameraIds.has(station.cameraId)) {
-        try {
-          await wait(station.captureDelayMs)
-          const captured = await captureCompressedEvidence(video)
-          await onPhoto(response.scan, captured)
-          photoState = "queued"
-          photoDetail = "Package saved. Photo queued for background upload."
-        } catch (error) {
-          photoDetail = `Package saved. Photo is missing: ${error instanceof Error ? error.message : "camera capture failed"}`
-        }
-      } else if (!station.autoPhoto) {
-        photoDetail = "Package saved. Automatic photo is off."
-      } else if (!station.cameraId) {
-        photoDetail = "Package saved. Select a camera to add automatic photos."
-      } else {
-        photoDetail = "Package saved. Camera was not ready, so the photo is missing."
-      }
-      setResults((current) => ({ ...current, [station.id]: { kind: "success", title: `${response.scan.carrier || "Package"} recorded`, detail: photoDetail, trackingNumber: response.scan.trackingNumber, photoState } }))
+      setActivePackages((current) => ({ ...current, [station.id]: response.scan }))
+      setResults((current) => ({ ...current, [station.id]: { kind: "success", title: "Step 2 · Scan product UPC", detail: "UPC verification is optional. Scan one or more products, or continue to the photo.", trackingNumber: response.scan.trackingNumber, photoState: "none" } }))
     } catch (error) {
       setResults((current) => ({ ...current, [station.id]: { kind: "error", title: "Package needs attention", detail: error instanceof Error ? error.message : "The package could not be saved.", trackingNumber, photoState: "missing" } }))
       void loadOperatorSessions()
     } finally {
       busyStationsRef.current.delete(station.id)
     }
-  }, [cameraStates, duplicateCameraIds, isTrackingBarcode, loadOperatorSessions, onPhoto, onScan, operatorPolicy.required, operatorSessions, scans])
+  }, [activePackages, finishStationPackage, isTrackingBarcode, loadOperatorSessions, onItemScan, onScan, operatorPolicy.required, operatorSessions, scans])
 
   const routeScan = useCallback((rawValue: string) => {
     const value = rawValue.trim()
@@ -485,7 +543,7 @@ export function OutboundPackingStations({ open, onOpenChange, session, scans, pe
         <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
           <div>
             <DialogTitle className="flex items-center gap-2"><Monitor className="size-5" /> Packing stations · {session.auditNumber}</DialogTitle>
-            <DialogDescription>{session.warehouseName} · scan label, capture photo, continue packing</DialogDescription>
+            <DialogDescription>{session.warehouseName} · label → optional product UPC → optional photo</DialogDescription>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <Badge variant="secondary">{session.packageCount} packages</Badge>
@@ -515,6 +573,7 @@ export function OutboundPackingStations({ open, onOpenChange, session, scans, pe
             const duplicateCamera = Boolean(station.cameraId && duplicateCameraIds.has(station.cameraId))
             const cameraState = cameraStates[station.id] || "off"
             const operatorSession = operatorSessions[station.id]
+            const activePackage = activePackages[station.id]
             return <Card key={station.id} className={!station.enabled ? "opacity-60" : ""}>
               <CardHeader className="border-b p-4">
                 <div className="flex items-center justify-between gap-3">
@@ -532,7 +591,7 @@ export function OutboundPackingStations({ open, onOpenChange, session, scans, pe
                   <div className="grid gap-1.5"><Label>Scanner prefix</Label><Input className="font-mono" value={station.scannerPrefix} onChange={(event) => updateStation(station.id, { scannerPrefix: event.target.value.toUpperCase() })} placeholder="P1|" /></div>
                   <div className="grid gap-1.5 sm:col-span-2"><Label>Default webcam</Label><Select value={station.cameraId || "none"} onValueChange={(cameraId) => updateStation(station.id, { cameraId: cameraId === "none" ? "" : cameraId })}><SelectTrigger><SelectValue placeholder="Choose camera" /></SelectTrigger><SelectContent><SelectItem value="none">No camera</SelectItem>{devices.map((device, index) => <SelectItem key={device.deviceId || index} value={device.deviceId}>{cameraLabel(device, index)}</SelectItem>)}</SelectContent></Select></div>
                   <div className="grid gap-1.5"><Label>Photo delay</Label><Select value={String(station.captureDelayMs)} onValueChange={(value) => updateStation(station.id, { captureDelayMs: Number(value) })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="0">Immediately</SelectItem><SelectItem value="350">0.35 seconds</SelectItem><SelectItem value="700">0.7 seconds</SelectItem><SelectItem value="1200">1.2 seconds</SelectItem><SelectItem value="2000">2 seconds</SelectItem></SelectContent></Select></div>
-                  <div className="flex items-end justify-between gap-3 rounded-md border px-3 py-2"><div><Label>Automatic photo</Label><p className="text-xs text-muted-foreground">Capture after scan</p></div><Switch checked={station.autoPhoto} onCheckedChange={(autoPhoto) => updateStation(station.id, { autoPhoto })} /></div>
+                  <div className="flex items-end justify-between gap-3 rounded-md border px-3 py-2"><div><Label>Automatic photo</Label><p className="text-xs text-muted-foreground">Capture after UPC step</p></div><Switch checked={station.autoPhoto} onCheckedChange={(autoPhoto) => updateStation(station.id, { autoPhoto })} /></div>
                   <div className="flex items-center justify-between gap-3 rounded-md border px-3 py-2"><div><Label>Station enabled</Label><p className="text-xs text-muted-foreground">Accept scanner input</p></div><Switch checked={station.enabled} onCheckedChange={(enabled) => updateStation(station.id, { enabled })} /></div>
                   <Button variant="outline" className="text-destructive" disabled={stations.length === 1} onClick={() => setStations((current) => current.filter((candidate) => candidate.id !== station.id))}><Trash2 className="size-4" /> Remove station</Button>
                 </div> : null}
@@ -544,8 +603,9 @@ export function OutboundPackingStations({ open, onOpenChange, session, scans, pe
                     <div className="min-w-0"><p className="font-medium">{result.title}</p><p className="mt-0.5 text-xs opacity-80">{result.detail}</p>{result.trackingNumber ? <p className="mt-1 break-all font-mono text-xs">{result.trackingNumber}</p> : null}</div>
                   </div>
                 </div>
+                {activePackage ? <Button onClick={() => void continueToPhoto(station)} disabled={!station.enabled || busyStationsRef.current.has(station.id)}><CheckCircle2 className="size-4" /> Continue to optional photo</Button> : null}
                 <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); const value = manualValues[station.id] || ""; if (value.trim()) { void processScan(station, value); setManualValues((current) => ({ ...current, [station.id]: "" })) } }}>
-                  <Input value={manualValues[station.id] || ""} onChange={(event) => setManualValues((current) => ({ ...current, [station.id]: event.target.value }))} placeholder="Type tracking for this station" className="font-mono" disabled={!station.enabled} />
+                  <Input value={manualValues[station.id] || ""} onChange={(event) => setManualValues((current) => ({ ...current, [station.id]: event.target.value }))} placeholder={activePackage ? "Scan or type product UPC" : "Scan or type package tracking"} className="font-mono" disabled={!station.enabled} />
                   <Button type="submit" variant="outline" disabled={!station.enabled || !manualValues[station.id]?.trim()}>Record</Button>
                 </form>
               </CardContent>

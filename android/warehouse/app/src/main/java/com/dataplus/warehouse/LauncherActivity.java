@@ -3273,7 +3273,7 @@ public class LauncherActivity extends Activity {
                 currentOutboundSession = response.optJSONObject("session");
                 outboundScans = response.optJSONArray("scans");
                 if (outboundScans == null) outboundScans = new JSONArray();
-                activeOutboundPackage = firstIncompleteRequiredPackage();
+                activeOutboundPackage = null;
                 if (currentOutboundSession == null) {
                     showRetry("Outbound audit not found", "DataPlus did not return this handoff.", () -> showOutboundDashboard(true));
                     return;
@@ -3293,10 +3293,6 @@ public class LauncherActivity extends Activity {
     }
 
     private JSONObject firstIncompleteRequiredPackage() {
-        for (int index = 0; index < outboundScans.length(); index++) {
-            JSONObject scan = outboundScans.optJSONObject(index);
-            if (scan != null && scan.optBoolean("liveItemRequired") && !"complete".equalsIgnoreCase(scan.optString("liveItemStatus"))) return scan;
-        }
         return null;
     }
 
@@ -3351,7 +3347,7 @@ public class LauncherActivity extends Activity {
         scannerTitle.addView(Ui.text(this, activeOutboundPackage == null ? "Tracking scanner ready" : "Item scanner ready", 17, Ui.TEXT, true));
         TextView instruction = Ui.text(this, activeOutboundPackage == null
             ? "Scan the shipping label. DataPlus saves it immediately and matches the order in the background."
-            : "Scan each physical item UPC for this package before moving to the next label.", 13, Ui.MUTED, false);
+            : "Scan one or more product UPCs to compare with the order, or continue to the optional photo.", 13, Ui.MUTED, false);
         Ui.margin(instruction, 0, 3, 0, 0);
         scannerTitle.addView(instruction);
         scannerCard.addView(scannerHeading);
@@ -3417,7 +3413,7 @@ public class LauncherActivity extends Activity {
         LinearLayout card = Ui.card(this);
         card.setBackground(Ui.bordered(Ui.WARNING_SOFT, 0xFFFCD34D, 16, this));
         LinearLayout heading = Ui.row(this);
-        heading.addView(Ui.text(this, "Finish this package", 16, Ui.TEXT, true), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        heading.addView(Ui.text(this, "Step 2 · Optional product UPC", 16, Ui.TEXT, true), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         heading.addView(Ui.chip(this, outboundItemProgress(activeOutboundPackage), Ui.WARNING, 0xFFFFFBEB));
         card.addView(heading);
         TextView tracking = Ui.text(this, activeOutboundPackage.optString("trackingNumber", "Package"), 14, Ui.TEXT, true);
@@ -3425,15 +3421,14 @@ public class LauncherActivity extends Activity {
         Ui.margin(tracking, 0, 9, 0, 3);
         card.addView(tracking);
         card.addView(Ui.text(this, outboundOrderLabel(activeOutboundPackage), 13, Ui.MUTED, false));
-        if (!activeOutboundPackage.optBoolean("liveItemRequired")) {
-            Button skip = Ui.button(this, "Skip optional item verification", false);
-            skip.setOnClickListener(view -> {
-                activeOutboundPackage = null;
-                showOutboundScanner();
-            });
-            Ui.margin(skip, 0, 12, 0, 0);
-            card.addView(skip, Ui.matchWrap());
-        }
+        Button skip = Ui.button(this, "Continue to optional photo", true);
+        skip.setOnClickListener(view -> {
+            JSONObject scan = activeOutboundPackage;
+            activeOutboundPackage = null;
+            showOutboundPhotoChoice(scan, false);
+        });
+        Ui.margin(skip, 0, 12, 0, 0);
+        card.addView(skip, Ui.matchWrap());
         LinearLayout.LayoutParams params = Ui.matchWrap();
         params.setMargins(0, Ui.dp(this, 12), 0, 0);
         page.addView(card, params);
@@ -3527,7 +3522,7 @@ public class LauncherActivity extends Activity {
     private void showOutboundPackageDetails(JSONObject scan) {
         boolean unmatched = "unmatched".equalsIgnoreCase(scan.optString("matchStatus"));
         boolean matching = "pending".equalsIgnoreCase(scan.optString("matchStatus"));
-        boolean canScanItems = scan.optInt("liveItemExpectedCount") > 0 && !"complete".equalsIgnoreCase(scan.optString("liveItemStatus"));
+        boolean canScanItems = !"complete".equalsIgnoreCase(scan.optString("liveItemStatus"));
         StringBuilder detail = new StringBuilder();
         detail.append(matching ? "Order matching in background" : unmatched ? "No order match" : outboundOrderLabel(scan));
         if (scan.optInt("liveItemExpectedCount") > 0 || scan.optInt("liveItemScannedCount") > 0) {
@@ -3593,7 +3588,7 @@ public class LauncherActivity extends Activity {
         if (existing != null) {
             scannerMessage("Scanned before: " + tracking, false);
             feedbackDuplicate();
-            showOutboundPackageResult(existing, true, "This package was already scanned in this handoff.");
+            showOutboundPackageResultV2(existing, true, "This package was already scanned in this handoff.");
             return;
         }
         busy = true;
@@ -3623,12 +3618,11 @@ public class LauncherActivity extends Activity {
                     return;
                 }
                 updateOutboundScan(scan);
-                boolean required = scan.optBoolean("liveItemRequired") && !"complete".equalsIgnoreCase(scan.optString("liveItemStatus"));
-                activeOutboundPackage = required ? scan : null;
+                activeOutboundPackage = scan;
                 boolean duplicate = response.optBoolean("duplicate");
                 if (duplicate) feedbackDuplicate();
                 else feedback(true);
-                showOutboundPackageResult(scan, duplicate, response.optString("message", duplicate ? "This package was already scanned in this handoff." : "Package recorded."));
+                showOutboundPackageResultV2(scan, duplicate, response.optString("message", duplicate ? "This package was already scanned in this handoff." : "Package recorded."));
             }
             @Override public void onError(ApiClient.ApiException error) {
                 busy = false;
@@ -3651,6 +3645,124 @@ public class LauncherActivity extends Activity {
             if (!target.isEmpty() && target.equals(saved)) return scan;
         }
         return null;
+    }
+
+    private void showOutboundPackageResultV2(JSONObject scan, boolean duplicate, String message) {
+        if (scan == null) return;
+        if (duplicate && scan.optInt("evidenceCount") > 0) {
+            activeOutboundPackage = null;
+            showOutboundPhotoChoice(scan, true);
+            return;
+        }
+        activeOutboundPackage = scan;
+        Toast.makeText(this, duplicate ? "Already scanned. Scan a product UPC, or continue to its missing photo." : "Label saved. Press the scanner trigger again on a product UPC.", Toast.LENGTH_LONG).show();
+        showOutboundScanner();
+        return;
+        /* Kept below as a compatibility layout for older embedded flows. */
+        /*
+        modalOpen = true;
+        Dialog dialog = bottomDialog();
+        LinearLayout sheet = Ui.column(this, 0);
+        sheet.setPadding(Ui.dp(this, 20), Ui.dp(this, 12), Ui.dp(this, 20), Ui.dp(this, 24));
+        sheet.setBackground(Ui.rounded(Ui.SURFACE, 24, this));
+        TextView title = Ui.text(this, duplicate ? "Package scanned before" : "Step 2 · Scan product UPC", 20, duplicate ? Ui.WARNING : Ui.TEXT, true);
+        Ui.margin(title, 0, 8, 0, 5);
+        sheet.addView(title);
+        sheet.addView(Ui.text(this, duplicate
+            ? "This package is already in today's audit. You can verify a product UPC and add its missing photo."
+            : message, 13, Ui.MUTED, false));
+
+        LinearLayout packageCard = Ui.card(this);
+        TextView tracking = Ui.text(this, scan.optString("trackingNumber", "Package"), 16, Ui.TEXT, true);
+        tracking.setTypeface(Typeface.MONOSPACE);
+        packageCard.addView(tracking);
+        TextView order = Ui.text(this, outboundOrderLabel(scan), 13, Ui.MUTED, false);
+        Ui.margin(order, 0, 8, 0, 0);
+        packageCard.addView(order);
+        TextView progress = Ui.text(this, "Optional UPC verification · " + outboundItemProgress(scan), 13, Ui.PRIMARY, true);
+        Ui.margin(progress, 0, 8, 0, 0);
+        packageCard.addView(progress);
+        LinearLayout.LayoutParams packageParams = Ui.matchWrap();
+        packageParams.setMargins(0, Ui.dp(this, 16), 0, 0);
+        sheet.addView(packageCard, packageParams);
+
+        sheet.addView(Ui.text(this, "Scan one or more product barcodes to compare them with the matched order. This step is optional and never blocks shipment.", 13, Ui.MUTED, false));
+        LinearLayout actions = Ui.row(this);
+        Button skipAll = Ui.button(this, "Skip UPC & photo", false);
+        actions.addView(skipAll, new LinearLayout.LayoutParams(0, Ui.dp(this, 52), 1));
+        Button continuePhoto = Ui.button(this, "Continue to photo", true);
+        LinearLayout.LayoutParams photoParams = new LinearLayout.LayoutParams(0, Ui.dp(this, 52), 1);
+        photoParams.setMargins(Ui.dp(this, 8), 0, 0, 0);
+        actions.addView(continuePhoto, photoParams);
+        Ui.margin(actions, 0, 18, 0, 0);
+        sheet.addView(actions);
+        Button scanItems = Ui.button(this, "Scan product UPC", false);
+        Ui.margin(scanItems, 0, 8, 0, 0);
+        sheet.addView(scanItems, Ui.matchWrap());
+
+        skipAll.setOnClickListener(view -> {
+            activeOutboundPackage = null;
+            dialog.dismiss();
+        });
+        continuePhoto.setOnClickListener(view -> {
+            activeOutboundPackage = null;
+            dialog.dismiss();
+            showOutboundPhotoChoice(scan, duplicate);
+        });
+        scanItems.setOnClickListener(view -> dialog.dismiss());
+        dialog.setContentView(sheet);
+        dialog.setOnDismissListener(value -> {
+            modalOpen = false;
+            showOutboundScanner();
+        });
+        dialog.show();
+        sizeBottomDialog(dialog);
+        */
+    }
+
+    private void showOutboundPhotoChoice(JSONObject scan, boolean duplicate) {
+        if (scan == null) return;
+        int evidenceCount = scan.optInt("evidenceCount");
+        boolean photoSaved = evidenceCount > 0;
+        boolean photoUploading = !photoSaved && hasPendingOutboundPhoto(scan.optString("id"));
+        modalOpen = true;
+        Dialog dialog = bottomDialog();
+        LinearLayout sheet = Ui.column(this, 0);
+        sheet.setPadding(Ui.dp(this, 20), Ui.dp(this, 12), Ui.dp(this, 20), Ui.dp(this, 24));
+        sheet.setBackground(Ui.rounded(Ui.SURFACE, 24, this));
+        String titleLabel = duplicate && photoSaved ? "This order has been scanned" : "Step 3 · Optional package photo";
+        sheet.addView(Ui.text(this, titleLabel, 20, duplicate && photoSaved ? Ui.SUCCESS : Ui.TEXT, true));
+        TextView tracking = Ui.text(this, scan.optString("trackingNumber", "Package"), 14, Ui.MUTED, true);
+        tracking.setTypeface(Typeface.MONOSPACE);
+        Ui.margin(tracking, 0, 8, 0, 0);
+        sheet.addView(tracking);
+        String status = photoSaved
+            ? "Photo saved · " + evidenceCount + ". You can take another if needed."
+            : photoUploading ? "Photo uploading in the background." : "No image saved. Take one now or skip; photos are optional.";
+        TextView statusView = Ui.text(this, status, 14, photoSaved ? Ui.SUCCESS : photoUploading ? Ui.PRIMARY : Ui.ERROR, true);
+        Ui.margin(statusView, 0, 16, 0, 0);
+        sheet.addView(statusView);
+        LinearLayout actions = Ui.row(this);
+        Button skip = Ui.button(this, photoSaved || photoUploading ? "Done" : "Skip photo", false);
+        actions.addView(skip, new LinearLayout.LayoutParams(0, Ui.dp(this, 52), 1));
+        Button take = Ui.button(this, photoSaved || photoUploading ? "Take another" : "Take photo", true);
+        LinearLayout.LayoutParams takeParams = new LinearLayout.LayoutParams(0, Ui.dp(this, 52), 1);
+        takeParams.setMargins(Ui.dp(this, 8), 0, 0, 0);
+        actions.addView(take, takeParams);
+        Ui.margin(actions, 0, 18, 0, 0);
+        sheet.addView(actions);
+        skip.setOnClickListener(view -> dialog.dismiss());
+        take.setOnClickListener(view -> {
+            dialog.dismiss();
+            takeOutboundPhoto(scan);
+        });
+        dialog.setContentView(sheet);
+        dialog.setOnDismissListener(value -> {
+            modalOpen = false;
+            showOutboundScanner();
+        });
+        dialog.show();
+        sizeBottomDialog(dialog);
     }
 
     private void showOutboundPackageResult(JSONObject scan, boolean duplicate, String message) {
@@ -3698,7 +3810,7 @@ public class LauncherActivity extends Activity {
         Ui.margin(order, 0, 9, 0, 0);
         packageCard.addView(order);
         if (scan.optInt("liveItemExpectedCount") > 0) {
-            TextView items = Ui.text(this, (scan.optBoolean("liveItemRequired") ? "Required item scans " : "Optional item scans ") + outboundItemProgress(scan), 13, Ui.WARNING, true);
+            TextView items = Ui.text(this, "Optional item scans " + outboundItemProgress(scan), 13, Ui.WARNING, true);
             Ui.margin(items, 0, 8, 0, 0);
             packageCard.addView(items);
         }
@@ -3742,7 +3854,7 @@ public class LauncherActivity extends Activity {
         Ui.margin(actions, 0, 18, 0, 0);
         sheet.addView(actions);
         skipPhoto.setOnClickListener(view -> {
-            activeOutboundPackage = canScanItems && scan.optBoolean("liveItemRequired") ? scan : null;
+            activeOutboundPackage = canScanItems ? scan : null;
             dialog.dismiss();
         });
         takePhoto.setOnClickListener(view -> {
@@ -3750,7 +3862,7 @@ public class LauncherActivity extends Activity {
             takeOutboundPhoto(scan);
         });
         if (canScanItems) {
-            Button scanItems = Ui.button(this, scan.optBoolean("liveItemRequired") ? "Scan required package items" : "Scan optional package items", false);
+            Button scanItems = Ui.button(this, "Scan optional package items", false);
             scanItems.setOnClickListener(view -> {
                 activeOutboundPackage = scan;
                 dialog.dismiss();
@@ -4150,10 +4262,10 @@ public class LauncherActivity extends Activity {
                     return;
                 }
                 updateOutboundScan(scan);
-                activeOutboundPackage = "complete".equalsIgnoreCase(scan.optString("liveItemStatus")) ? null : scan;
+                activeOutboundPackage = null;
                 feedback(!response.optBoolean("duplicate"));
                 Toast.makeText(LauncherActivity.this, response.optString("message", response.optBoolean("duplicate") ? "Item already scanned." : "Item recorded."), Toast.LENGTH_SHORT).show();
-                showOutboundScanner();
+                showOutboundPhotoChoice(scan, false);
             }
             @Override public void onError(ApiClient.ApiException error) {
                 busy = false;
@@ -4219,7 +4331,7 @@ public class LauncherActivity extends Activity {
                 JSONArray scans = response.optJSONArray("scans");
                 if (session != null) currentOutboundSession = session;
                 if (scans != null) outboundScans = scans;
-                activeOutboundPackage = firstIncompleteRequiredPackage();
+                activeOutboundPackage = null;
                 feedback(true);
                 Toast.makeText(LauncherActivity.this, response.optString("message", "Unmatched packages checked."), Toast.LENGTH_SHORT).show();
                 showOutboundScanner();
@@ -4245,7 +4357,7 @@ public class LauncherActivity extends Activity {
         TextView title = Ui.text(this, "Close outbound handoff", 20, Ui.TEXT, true);
         Ui.margin(title, 0, 8, 0, 5);
         sheet.addView(title);
-        sheet.addView(Ui.text(this, "Confirm who received the packages. Required Live item scans must be complete.", 13, Ui.MUTED, false));
+        sheet.addView(Ui.text(this, "Confirm who received the packages. Product UPC verification and photos are optional.", 13, Ui.MUTED, false));
         TextView driverLabel = Ui.text(this, "Driver / receiving party", 13, Ui.TEXT, true);
         Ui.margin(driverLabel, 0, 18, 0, 6);
         sheet.addView(driverLabel);
@@ -4385,8 +4497,7 @@ public class LauncherActivity extends Activity {
     private String outboundItemVerificationLabel(JSONObject scan) {
         int scanned = scan == null ? 0 : scan.optInt("liveItemScannedCount");
         int expected = scan == null ? 0 : scan.optInt("liveItemExpectedCount");
-        String requirement = scan != null && scan.optBoolean("liveItemRequired") ? "Required" : "Optional";
-        return requirement + " item verification: " + scanned + " of " + expected + " scanned";
+        return "Optional item verification: " + scanned + (expected > 0 ? " of " + expected : "") + " scanned";
     }
 
     private String outboundOrderLabel(JSONObject scan) {
@@ -4440,7 +4551,7 @@ public class LauncherActivity extends Activity {
         page.addView(subtitle);
 
         LinearLayout card = Ui.card(this);
-        card.addView(Ui.text(this, "DataPlus Warehouse 2.4.8", 17, Ui.TEXT, true));
+        card.addView(Ui.text(this, "DataPlus Warehouse 2.4.9", 17, Ui.TEXT, true));
         TextView device = Ui.text(this, "Optimized for G47 · Android " + Build.VERSION.RELEASE, 13, Ui.MUTED, false);
         Ui.margin(device, 0, 5, 0, 15);
         card.addView(device);
