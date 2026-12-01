@@ -39249,8 +39249,19 @@ async function readFulfillmentConsoleProjectionPage(view = "ready", options = {}
   return result;
 }
 
-function batchSummary(batch = {}) {
+function fulfillmentBatchCounts(rows = []) {
+  return rows.reduce((result, row) => {
+    result.total += 1;
+    result[row.status] = Number(result[row.status] || 0) + 1;
+    if (row.pickedAt) result.picked += 1;
+    if (String(row.status || "").toLowerCase() === "failed" && row.releasedAt && !row.documentId && !row.shipmentId && !row.trackingNumber && !(Array.isArray(row.packageSnList) && row.packageSnList.length)) result.retryableFailed += 1;
+    return result;
+  }, { total: 0, picked: 0, retryableFailed: 0 });
+}
+
+function batchSummary(batch = {}, options = {}) {
   const rows = Array.isArray(batch.rows) ? batch.rows : [];
+  const includeRates = options.includeRates !== false;
   const publicRate = (rate) => rate ? {
     id: rate.id,
     provider: rate.provider,
@@ -39284,11 +39295,14 @@ function batchSummary(batch = {}) {
     createdBy: label.createdBy || "",
     channelSyncSuppressed: true
   } : null;
-  const publicRows = rows.map((row) => ({
-    ...row,
-    rates: Array.isArray(row.rates) ? row.rates.map(publicRate) : [],
-    selectedRate: publicRate(row.selectedRate)
-  }));
+  const publicRows = rows.map((row) => {
+    const { rates: privateRates, ...publicRow } = row;
+    return {
+      ...publicRow,
+      ...(includeRates ? { rates: Array.isArray(privateRates) ? privateRates.map(publicRate) : [] } : {}),
+      selectedRate: publicRate(row.selectedRate)
+    };
+  });
   const {
     additionalLabelQuote: _privateAdditionalLabelQuote,
     additionalLabelQuotes: _privateAdditionalLabelQuotes,
@@ -39299,13 +39313,22 @@ function batchSummary(batch = {}) {
     warehouseStatus: normalizeBatchHandlingStatus(batch),
     rows: publicRows,
     additionalLabels: (Array.isArray(batch.additionalLabels) ? batch.additionalLabels : []).map(publicAdditionalLabel).filter(Boolean),
-    counts: rows.reduce((result, row) => {
-      result.total += 1;
-      result[row.status] = Number(result[row.status] || 0) + 1;
-      if (row.pickedAt) result.picked += 1;
-      if (String(row.status || "").toLowerCase() === "failed" && row.releasedAt && !row.documentId && !row.shipmentId && !row.trackingNumber && !(Array.isArray(row.packageSnList) && row.packageSnList.length)) result.retryableFailed += 1;
-      return result;
-    }, { total: 0, picked: 0, retryableFailed: 0 })
+    counts: fulfillmentBatchCounts(rows)
+  };
+}
+
+function batchOperationSummary(batch = {}) {
+  const rows = Array.isArray(batch.rows) ? batch.rows : [];
+  return {
+    id: batch.id || "",
+    batchNumber: batch.batchNumber || "",
+    status: batch.status || "queued",
+    phase: batch.phase || "purchase",
+    warehouseStatus: normalizeBatchHandlingStatus(batch),
+    printPacketStatus: batch.printPacketStatus || "",
+    createdAt: batch.createdAt || "",
+    updatedAt: batch.updatedAt || "",
+    counts: fulfillmentBatchCounts(rows)
   };
 }
 
@@ -62502,7 +62525,7 @@ async function handleApi(req, res) {
     const batch = state.batches?.[0] || null;
     if (!batch) return sendJson(res, 404, { error: `Shipping batch ${reference || "requested"} was not found.` });
     return sendJson(res, 200, {
-      batch: batchSummary(batch),
+      batch: batchSummary(batch, { includeRates: false }),
       printQueue: state.printQueue || [],
       generatedAt: new Date().toISOString()
     });
@@ -62812,7 +62835,7 @@ async function handleApi(req, res) {
         }
         Object.assign(row, {
           status: "rated",
-          rates: review.rates,
+          rates: [review.selectedRate],
           selectedRate: review.selectedRate,
           estimatedDeliveryAt: review.estimatedDeliveryAt || "",
           shipDate: review.shipDate || new Date().toISOString().slice(0, 10),
@@ -62914,7 +62937,7 @@ async function handleApi(req, res) {
       ...activeRouteIds.map((routeId) => ({ routeId, reason: "A label purchase is already active for this shipment." })),
       ...staleRouteIds.map((routeId) => ({ routeId, reason: "Shipment is no longer pending." }))
     ];
-    return sendJson(res, existingBatch ? 200 : 201, { batch: batchSummary(batch), skipped, skippedCount: skipped.length, message: body.useSavedRates === true ? `${batch.batchNumber} ${existingBatch ? "reopened" : "created"} for ${rows.length} shipment${rows.length === 1 ? "" : "s"}.${skipped.length ? ` ${skipped.length} ineligible shipment${skipped.length === 1 ? " was" : "s were"} skipped.` : ""}` : `${batch.batchNumber} rate review created for ${rows.length} shipment${rows.length === 1 ? "" : "s"}. No label has been purchased.` });
+    return sendJson(res, existingBatch ? 200 : 201, { batch: batchOperationSummary(batch), skipped, skippedCount: skipped.length, message: body.useSavedRates === true ? `${batch.batchNumber} ${existingBatch ? "reopened" : "created"} for ${rows.length} shipment${rows.length === 1 ? "" : "s"}.${skipped.length ? ` ${skipped.length} ineligible shipment${skipped.length === 1 ? " was" : "s were"} skipped.` : ""}` : `${batch.batchNumber} rate review created for ${rows.length} shipment${rows.length === 1 ? "" : "s"}. No label has been purchased.` });
   }
 
   if (req.method === "PATCH" && parts[0] === "api" && parts[1] === "fulfillment" && parts[2] === "label-batches" && parts[3] && parts[4] === "rows" && parts[5] && postgres.isPostgresEnabled()) {
@@ -63207,10 +63230,14 @@ async function handleApi(req, res) {
     const routeIds = [...new Set((Array.isArray(body.routeIds) ? body.routeIds : []).map(String).filter(Boolean))].slice(0, 500);
     if (!routeIds.length) return sendJson(res, 400, { error: "Select at least one rated fulfillment row." });
     const recentJobs = await postgres.readOperationJobs(100).catch(() => []) || [];
-    const existing = recentJobs.find((job) => String(job.workerTask || job.raw?.workerTask || "") === "fulfillment-label-purchase"
+    const printRequestId = String(body.printRequestId || "").trim();
+    const requestJob = printRequestId ? recentJobs.find((job) => String(job.workerTask || job.raw?.workerTask || "") === "fulfillment-label-purchase"
+      && String(job.workerPayload?.batchId || job.raw?.workerPayload?.batchId || "") === String(batch.id)
+      && String(job.printRequestId || job.raw?.printRequestId || job.workerPayload?.printRequestId || job.raw?.workerPayload?.printRequestId || "") === printRequestId) : null;
+    const existing = requestJob || recentJobs.find((job) => String(job.workerTask || job.raw?.workerTask || "") === "fulfillment-label-purchase"
       && String(job.workerPayload?.batchId || job.raw?.workerPayload?.batchId || "") === String(batch.id)
       && ["queued", "running"].includes(String(job.status || "").toLowerCase()));
-    if (existing) return sendJson(res, 202, { job: clientImportJob(existing), batch: batchSummary(batch), message: "This shipping batch is already being purchased in the background." });
+    if (existing) return sendJson(res, 202, { job: clientImportJob(existing), batch: batchOperationSummary(batch), message: requestJob ? "Reconnected to the existing label-purchase request." : "This shipping batch is already being purchased in the background." });
 
     const requested = new Set(routeIds);
     const eligible = (batch.rows || []).filter((row) => ["rated", "queued"].includes(String(row.status || ""))
@@ -63233,7 +63260,7 @@ async function handleApi(req, res) {
       actor: authUser?.name || authUser?.username || "DataPlus"
     });
     invalidateFulfillmentConsoleSnapshot(fulfillmentBatchOrderIds(batch));
-    return sendJson(res, 202, { job: clientImportJob(job), batch: batchSummary(batch), message: job.message });
+    return sendJson(res, 202, { job: clientImportJob(job), batch: batchOperationSummary(batch), message: job.message });
   }
 
   if (req.method === "POST" && parts[0] === "api" && parts[1] === "fulfillment" && parts[2] === "label-batches" && parts[3] && parts[4] === "process" && postgres.isPostgresEnabled()) {

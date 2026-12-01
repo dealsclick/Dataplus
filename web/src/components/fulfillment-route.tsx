@@ -968,6 +968,18 @@ function shippingBatchHref(batch: Record<string, any>) {
   return `/fulfillment/batches/${encodeURIComponent(String(batch.batchNumber || batch.id || ""))}`
 }
 
+async function queueLabelPurchase(batchId: string, payload: Record<string, unknown>) {
+  const path = `/api/fulfillment/label-batches/${encodeURIComponent(batchId)}/process-jobs`
+  const request = () => api<{ job: ImportJob; batch?: Record<string, any>; message?: string }>(path, { method: "POST", body: JSON.stringify(payload) })
+  try {
+    return { response: await request(), reconnected: false }
+  } catch (error) {
+    const status = Number((error as Error & { status?: number })?.status || 0)
+    if (status && ![502, 504].includes(status)) throw error
+    return { response: await request(), reconnected: true }
+  }
+}
+
 function ShippingBatchesWorkspace({ batchReference = "" }: { batchReference?: string }) {
   const [data, setData] = useState<Record<string, any>>({ batches: [], printQueue: [], page: 1, pageSize: 25, total: 0, totalPages: 1 })
   const [queryDraft, setQueryDraft] = useState("")
@@ -1010,8 +1022,8 @@ function ShippingBatchesWorkspace({ batchReference = "" }: { batchReference?: st
       if (action === "purchase") {
         const routeIds = [...new Set((batch.rows || []).filter((row: Record<string, any>) => ["rated", "queued"].includes(String(row.status || ""))).flatMap((row: Record<string, any>) => row.routeIds || [row.routeId]).map(String).filter(Boolean))]
         if (!routeIds.length) throw new Error("This batch has no rated labels waiting to be purchased.")
-        const result = await api<{ message?: string }>(`/api/fulfillment/label-batches/${encodeURIComponent(id)}/process-jobs`, { method: "POST", body: JSON.stringify({ routeIds, printRequestId: crypto.randomUUID() }) })
-        toast.success(result.message || `${String(batch.batchNumber || "Batch")} label purchase queued.`)
+        const { response, reconnected } = await queueLabelPurchase(id, { routeIds, printRequestId: crypto.randomUUID() })
+        toast.success(reconnected ? "DataPlus reconnected to the label purchase after the gateway response was interrupted." : response.message || `${String(batch.batchNumber || "Batch")} label purchase queued.`)
       } else if (action === "retry") {
         const result = await api<{ message?: string }>(`/api/fulfillment/label-batches/${encodeURIComponent(id)}/retry-released`, { method: "POST", body: "{}" })
         toast.success(result.message || "Released labels reopened in the same batch.")
@@ -2149,13 +2161,13 @@ export function FulfillmentPage() {
       setLabelPurchaseProgress({ active: true, total: routeIds.length, purchased: 0, failed: 0, pending: 0, batchNumber: String(batch?.batchNumber || ""), message: "Queueing carrier label purchase" })
       try {
         const printRequestId = crypto.randomUUID()
-        const queued = await api<{ job: ImportJob; batch?: Record<string, any>; message?: string }>(`/api/fulfillment/label-batches/${encodeURIComponent(batchId)}/process-jobs`, { method: "POST", body: JSON.stringify({ routeIds, printRequestId, adminPin, confirmOverLimit }) })
+        const { response: queued, reconnected } = await queueLabelPurchase(batchId, { routeIds, printRequestId, adminPin, confirmOverLimit })
         const jobId = String(queued.job?.id || "")
         if (!jobId) throw new Error("The background label-purchase job was not created.")
         window.localStorage.setItem("dataplus:fulfillment-label-purchase-job", jobId)
         setLabelPurchaseJobId(jobId)
         setLabelPurchaseProgress((current) => current ? { ...current, total: Number(queued.batch?.counts?.total || current.total), message: queued.message || "Shipping-label purchase queued" } : current)
-        toast.success(`${String(batch?.batchNumber || "Shipping batch")} started. You can leave this page while labels are purchased.`)
+        toast.success(reconnected ? `${String(batch?.batchNumber || "Shipping batch")} is still running. DataPlus reconnected after the gateway response was interrupted.` : `${String(batch?.batchNumber || "Shipping batch")} started. You can leave this page while labels are purchased.`)
       } catch (error) {
         const payload = (error as Error & { payload?: Record<string, unknown> })?.payload
         if (payload?.requiresAdminPin === true) {
@@ -2497,13 +2509,13 @@ export function FulfillmentPage() {
       setBatchRecoveryOpen(false)
       setLabelPurchaseProgress((current) => current ? { ...current, batchNumber: String(created.batch?.batchNumber || ""), message: "Queueing carrier label purchase" } : current)
       const printRequestId = crypto.randomUUID()
-      const queued = await api<{ job: ImportJob; batch?: Record<string, any>; message?: string }>(`/api/fulfillment/label-batches/${encodeURIComponent(batchId)}/process-jobs`, { method: "POST", body: JSON.stringify({ routeIds: purchaseRouteIds, printRequestId, adminPin, confirmOverLimit }) })
+      const { response: queued, reconnected } = await queueLabelPurchase(batchId, { routeIds: purchaseRouteIds, printRequestId, adminPin, confirmOverLimit })
       const jobId = String(queued.job?.id || "")
       if (!jobId) throw new Error("The background label-purchase job was not created.")
       window.localStorage.setItem("dataplus:fulfillment-label-purchase-job", jobId)
       setLabelPurchaseJobId(jobId)
       setLabelPurchaseProgress((current) => current ? { ...current, total: Number(queued.batch?.counts?.total || current.total), message: queued.message || "Shipping-label purchase queued" } : current)
-      toast.success(`${created.batch?.batchNumber || "Shipping batch"} started. You can leave this page while labels are purchased.`)
+      toast.success(reconnected ? `${created.batch?.batchNumber || "Shipping batch"} is still running. DataPlus reconnected after the gateway response was interrupted.` : `${created.batch?.batchNumber || "Shipping batch"} started. You can leave this page while labels are purchased.`)
     } catch (error) {
       consolidationPurchaseInlineRef.current = false
       setLabelPurchaseProgress((current) => current ? { ...current, active: false, message: "Label purchase stopped" } : current)

@@ -39,7 +39,11 @@ const quickSearchOperations = vm.runInNewContext(`(${dbSource.slice(quickStart, 
   assert.deepEqual(Array.from(batchQueries[0].params), ["batch1291%", "batch1291", 6]);
 
   assert.match(serverSource, /shippingBatchDetailMatch[\s\S]*readFulfillmentLabelPurchaseState\(reference\)/, "the API must load one batch by ID or batch number");
+  assert.match(serverSource, /shippingBatchDetailMatch[\s\S]*batchSummary\(batch, \{ includeRates: false \}\)/, "batch detail must omit unused carrier quote arrays");
   assert.match(serverSource, /summaryOnly[\s\S]*listFulfillmentShippingBatchSummaries/, "the index API must use lightweight aggregate rows");
+  assert.match(serverSource, /function batchOperationSummary[\s\S]*counts: fulfillmentBatchCounts\(rows\)/, "label purchase mutations must return compact batch progress");
+  assert.match(serverSource, /rates: \[review\.selectedRate\]/, "purchase batches must persist only the selected saved quote");
+  assert.match(serverSource, /requestJob[\s\S]*Reconnected to the existing label-purchase request/, "label purchase requests must be idempotent by print request ID");
   assert.match(serverSource, /type: "shipping-batch"[\s\S]*\/fulfillment\/batches\//, "search results must link to the dedicated batch page");
   assert.match(appSource, /ShippingBatchDetailPage[\s\S]*\^\\\/fulfillment\\\/batches\\\/\[\^\/\]\+/, "the React router must recognize batch detail URLs");
   assert.match(fulfillmentSource, /export function ShippingBatchDetailPage\(\)/, "the batch detail page must be exported");
@@ -47,6 +51,7 @@ const quickSearchOperations = vm.runInNewContext(`(${dbSource.slice(quickStart, 
   assert.match(fulfillmentSource, /Carrier breakdown/, "the batch index must display carrier breakdown");
   assert.match(fulfillmentSource, /shippingBatchCost\(batch\)/, "the batch index must display label cost");
   assert.match(fulfillmentSource, /summary: "1"/, "the batch index must request summary-only data");
+  assert.match(fulfillmentSource, /async function queueLabelPurchase[\s\S]*\[502, 504\][\s\S]*reconnected: true/, "the client must reconnect after an uncertain gateway response");
 
   console.log("Shipping batch page and search tests passed");
 })().catch((error) => {
