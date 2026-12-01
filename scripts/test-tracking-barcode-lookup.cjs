@@ -12,10 +12,13 @@ assert(trackingLookupCandidates('JJD000225478000123456').includes('JJD0002254780
 assert(trackingLookupCandidates(']C1SPXBDL011972610090001070').includes('SPXBDL011972610090001070'));
 const speedXWarehouseLabel = 'SPXRIC011972611240042687';
 const gofoWarehouseLabel = 'GFUS01085514514306';
+const laserShipWarehouseLabel = '1LSD96I00100GVQ';
 assert.equal(canonicalTrackingValue(`]C1${speedXWarehouseLabel}`), speedXWarehouseLabel);
 assert(trackingLookupCandidates(`]C1${speedXWarehouseLabel}`).includes(speedXWarehouseLabel));
 assert.equal(canonicalTrackingValue(`]C1${gofoWarehouseLabel}`), gofoWarehouseLabel);
 assert(trackingLookupCandidates(`]C1${gofoWarehouseLabel}`).includes(gofoWarehouseLabel));
+assert.equal(canonicalTrackingValue(`]C1${laserShipWarehouseLabel}`), laserShipWarehouseLabel);
+assert(trackingLookupCandidates(`]C1${laserShipWarehouseLabel}`).includes(laserShipWarehouseLabel));
 const supportedCarrierScannerValues = [
   '1Z999AA10123456784',
   'T1234567890',
@@ -23,6 +26,7 @@ const supportedCarrierScannerValues = [
   '123456789012',
   'JD014600006281234567',
   'C12345678901234',
+  laserShipWarehouseLabel,
   'TBA123456789012',
   speedXWarehouseLabel,
   gofoWarehouseLabel,

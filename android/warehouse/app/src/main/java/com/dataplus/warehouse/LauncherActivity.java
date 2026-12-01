@@ -4440,7 +4440,7 @@ public class LauncherActivity extends Activity {
         page.addView(subtitle);
 
         LinearLayout card = Ui.card(this);
-        card.addView(Ui.text(this, "DataPlus Warehouse 2.4.7", 17, Ui.TEXT, true));
+        card.addView(Ui.text(this, "DataPlus Warehouse 2.4.8", 17, Ui.TEXT, true));
         TextView device = Ui.text(this, "Optimized for G47 · Android " + Build.VERSION.RELEASE, 13, Ui.MUTED, false);
         Ui.margin(device, 0, 5, 0, 15);
         card.addView(device);
@@ -4921,7 +4921,8 @@ public class LauncherActivity extends Activity {
         if (value.matches("\\d{10,40}")) return true;
         if (value.matches("1Z[0-9A-Z]{16}")) return true;
         if (value.matches("[A-Z]{2}\\d{9}[A-Z]{2}")) return true;
-        if (value.matches("(?:T\\d{10}|C\\d{14}|D\\d{14}|1LS[0-9A-Z]{8,}|TB[AMCD][0-9A-Z]{8,})")) return true;
+        // LaserShip labels now use the merged OnTrac network but retain a 1LS prefix.
+        if (value.matches("(?:T\\d{10}|C\\d{14}|D\\d{14}|1LS[0-9A-Z]{8,24}|TB[AMCD][0-9A-Z]{8,})")) return true;
         if (value.matches("(?:GM|JVGL|JJD|JD)[0-9A-Z]{8,}")) return true;
         if (value.matches("(?:SPX|SPD)[0-9A-Z]{8,}")) return true;
         if (value.matches("(?:GFUS[0-9A-Z]{10,}|GF[0-9A-Z]{10,}|GOFO[0-9A-Z]{6,})")) return true;
