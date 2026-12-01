@@ -37064,6 +37064,52 @@ function refreshFulfillmentPrintJobManifest(batch = {}, printJob = {}) {
   return { changed, purchasedCount: documentIds.length, outstandingCount: outstandingRows.length };
 }
 
+function fulfillmentPrintPacketReadyNotification(batch = {}, printJob = {}) {
+  const batchId = String(batch.id || "").trim();
+  const printJobId = String(printJob.id || "").trim();
+  const documentIds = [...new Set((printJob.documentIds || []).map(String).filter(Boolean))];
+  if (!batchId || !printJobId || printJob.documentManifestFinalized !== true || !documentIds.length) return null;
+  const batchNumber = String(batch.batchNumber || batchId).trim();
+  const printNumber = String(printJob.printNumber || "").trim();
+  const targetUserId = String(printJob.targetUserId || batch.labelPurchaseRequestedByUserId || batch.createdById || "").trim();
+  const labelCount = documentIds.length;
+  return {
+    tenantId: String(printJob.tenantId || batch.tenantId || LEGACY_TENANT),
+    companyId: String(printJob.companyId || batch.companyId || LEGACY_COMPANY),
+    severity: "success",
+    category: "fulfillment-label-ready",
+    title: `${batchNumber} labels ready to print`,
+    message: `${labelCount} purchased label${labelCount === 1 ? " is" : "s are"} ready. Open the batch to preview and print the complete packet.`,
+    source: "fulfillment",
+    entityType: "fulfillment_label_batch",
+    entityId: batchNumber,
+    actionUrl: `/fulfillment/batches/${encodeURIComponent(batchNumber)}`,
+    actorName: "DataPlus fulfillment",
+    targetUserId: targetUserId || undefined,
+    dedupeKey: `fulfillment-print-ready:${printJobId}`,
+    raw: {
+      priority: "high",
+      requiresAction: true,
+      batchId,
+      batchNumber,
+      printJobId,
+      printNumber,
+      labelCount
+    }
+  };
+}
+
+async function notifyFulfillmentPrintPacketReady(batch = {}, printJob = {}) {
+  const notification = fulfillmentPrintPacketReadyNotification(batch, printJob);
+  if (!notification || !postgres.isPostgresEnabled()) return null;
+  try {
+    return await postgres.createSystemNotification(notification);
+  } catch (error) {
+    console.warn(`Unable to create labels-ready notification for ${notification.entityId}: ${error.message}`);
+    return null;
+  }
+}
+
 async function reconcileFulfillmentBatchPurchaseEvidence(state, batch, prefetchedOrders = null) {
   if (!batch || !Array.isArray(batch.rows) || !batch.rows.length) return { changed: 0, orders: [] };
   const orderIds = [...new Set(batch.rows.map((row) => String(row.orderId || "").trim()).filter(Boolean))];
@@ -37351,6 +37397,7 @@ async function buildFulfillmentPrintPacket(state, printJob, options = {}) {
       });
     }
     invalidateFulfillmentConsoleSnapshot(fulfillmentBatchOrderIds(batch));
+    await notifyFulfillmentPrintPacketReady(batch, printJob);
   }
   const outstandingRows = fulfillmentPrintJobOutstandingRows(batch, printJob);
   const hasPrintableManifest = (printJob.documentIds || []).some((documentId) => String(documentId || "").trim());
@@ -39938,6 +39985,9 @@ async function ensureFulfillmentBatchPrintJob(state, batch, routeIds = [], print
     : purchased.map((row) => String(row.documentId)).filter(Boolean);
   const outstandingRows = scopedRows.filter((row) => ["queued", "rated", "processing", "label_pending"].includes(String(row.status || "").toLowerCase()));
   Object.assign(printJob, {
+    tenantId: printJob.tenantId || batch.tenantId || LEGACY_TENANT,
+    companyId: printJob.companyId || batch.companyId || LEGACY_COMPANY,
+    targetUserId: printJob.targetUserId || batch.labelPurchaseRequestedByUserId || batch.createdById || "",
     routeIds: manifestExposed ? (existing.routeIds || []) : (requested.size ? [...requested] : []),
     documentIds: manifestDocumentIds,
     documentManifestLocked: true,
@@ -40009,6 +40059,10 @@ async function createFulfillmentRecoveryBatch(state, sourceBatch, rows = [], act
     recoveryKey,
     sourceBatchId: sourceBatch.id,
     sourceBatchNumber: sourceBatch.batchNumber || "",
+    tenantId: sourceBatch.tenantId || LEGACY_TENANT,
+    companyId: sourceBatch.companyId || LEGACY_COMPANY,
+    createdById: sourceBatch.createdById || "",
+    labelPurchaseRequestedByUserId: sourceBatch.labelPurchaseRequestedByUserId || sourceBatch.createdById || "",
     recoveryReason: String(options.reason || "Purchased labels became available after the original print packet was created."),
     rows: purchasedRows.map((row) => ({
       ...row,
@@ -40041,6 +40095,9 @@ async function createFulfillmentRecoveryBatch(state, sourceBatch, rows = [], act
     recoveryOnly: true,
     sourceBatchId: sourceBatch.id,
     sourceBatchNumber: sourceBatch.batchNumber || "",
+    tenantId: sourceBatch.tenantId || LEGACY_TENANT,
+    companyId: sourceBatch.companyId || LEGACY_COMPANY,
+    targetUserId: sourceBatch.labelPurchaseRequestedByUserId || sourceBatch.createdById || "",
     createdAt: now,
     updatedAt: now,
     createdBy: actor
@@ -40070,6 +40127,9 @@ async function runFulfillmentLabelPurchaseWorkerJob(job = {}) {
     state = await readFulfillmentLabelPurchaseState(batchId);
     batch = state.batches.find((row) => String(row.id || "") === batchId);
     if (!batch) throw new Error("The shipping batch was not found.");
+    batch.tenantId = String(job.workerPayload?.tenantId || batch.tenantId || LEGACY_TENANT);
+    batch.companyId = String(job.workerPayload?.companyId || batch.companyId || LEGACY_COMPANY);
+    batch.labelPurchaseRequestedByUserId = String(job.workerPayload?.requestedByUserId || batch.labelPurchaseRequestedByUserId || batch.createdById || "");
     const requested = new Set(routeIds);
     const inScope = (row) => !requested.size || (row.routeIds || [row.routeId]).some((routeId) => requested.has(String(routeId)));
     const candidates = (batch.rows || []).filter((row) => inScope(row) && ["rated", "queued"].includes(String(row.status || "")));
@@ -40165,6 +40225,7 @@ async function runFulfillmentLabelPurchaseWorkerJob(job = {}) {
 
     const printJob = await ensureFulfillmentBatchPrintJob(state, batch, routeIds, printRequestId, actor);
     await persistFulfillmentLabelPurchaseState(state, { includePrintQueue: true });
+    await notifyFulfillmentPrintPacketReady(batch, printJob);
     invalidateFulfillmentConsoleSnapshot(fulfillmentBatchOrderIds(batch));
     const counts = fulfillmentLabelPurchaseCounts(batch, routeIds);
     const pending = Number(counts.label_pending || 0);
@@ -40308,6 +40369,9 @@ async function queueFulfillmentLabelPurchaseJob(options = {}) {
       confirmOverLimit: options.confirmOverLimit === true,
       adminPinAuthorized: options.adminPinAuthorized === true,
       requestedBy: options.actor || "DataPlus",
+      requestedByUserId: String(options.requestedByUserId || ""),
+      tenantId: String(options.tenantId || LEGACY_TENANT),
+      companyId: String(options.companyId || LEGACY_COMPANY),
       // Carrier purchases must not wait behind long-running manual catalog jobs.
       // The label-purchase workload limit still serializes batches safely.
       background: true
@@ -40632,6 +40696,10 @@ async function recoverTemuFulfillmentBatch(batchReference, actor = "DataPlus rec
     fulfillmentLabelBatches: state.batches.slice(0, 1000),
     fulfillmentPrintQueue: state.printQueue.slice(0, 2000)
   });
+  await Promise.all([
+    notifyFulfillmentPrintPacketReady(batch, printJob),
+    recoveryBatch && recoveryPrintJob ? notifyFulfillmentPrintPacketReady(recoveryBatch, recoveryPrintJob) : null
+  ]);
   invalidateFulfillmentConsoleSnapshot(fulfillmentBatchOrderIds(batch));
   return {
     batchNumber: batch.batchNumber,
@@ -62925,7 +62993,8 @@ async function handleApi(req, res) {
       batch.retriedBy = authUser?.name || authUser?.username || "DataPlus operator";
       state.batches = [batch, ...state.batches.filter((entry) => entry !== batch)];
     } else {
-      batch = { id: crypto.randomUUID(), batchNumber: requestedBatchNumber || await postgres.nextFulfillmentBatchNumberAtomic(batchPrefix), recoveredBatchNumber: Boolean(requestedBatchNumber), status: "queued", phase: body.useSavedRates === true ? "purchase" : "rates", selectionMode: body.selectionMode === "cheapest" ? "cheapest" : "rules", labelFormat: String(body.labelFormat || state.settings.defaultLabelFormat), printSize: String(body.printSize || state.settings.defaultPrintSize), includePackingSlips: body.includePackingSlips !== false, packingSlipOrientation: body.packingSlipOrientation === "landscape" ? "landscape" : "portrait", rows, createdAt: now, updatedAt: now, createdBy: authUser?.name || authUser?.username || "DataPlus" };
+      const scope = notificationScope(req);
+      batch = { id: crypto.randomUUID(), batchNumber: requestedBatchNumber || await postgres.nextFulfillmentBatchNumberAtomic(batchPrefix), recoveredBatchNumber: Boolean(requestedBatchNumber), status: "queued", phase: body.useSavedRates === true ? "purchase" : "rates", selectionMode: body.selectionMode === "cheapest" ? "cheapest" : "rules", labelFormat: String(body.labelFormat || state.settings.defaultLabelFormat), printSize: String(body.printSize || state.settings.defaultPrintSize), includePackingSlips: body.includePackingSlips !== false, packingSlipOrientation: body.packingSlipOrientation === "landscape" ? "landscape" : "portrait", rows, tenantId: scope.tenantId, companyId: scope.companyId, createdAt: now, updatedAt: now, createdBy: authUser?.name || authUser?.username || "DataPlus", createdById: String(authUser?.id || "") };
       state.batches.unshift(batch);
     }
     await postgres.upsertStateEntityDocument("fulfillmentLabelBatches", batch);
@@ -63244,6 +63313,11 @@ async function handleApi(req, res) {
     const eligibleRouteIds = [...new Set(eligible.flatMap((row) => (Array.isArray(row.routeIds) ? row.routeIds : [row.routeId]).map(String).filter(Boolean)))];
     batch.confirmOverLimit = body.confirmOverLimit === true;
     batch.phase = "purchase";
+    const scope = notificationScope(req);
+    batch.tenantId = scope.tenantId;
+    batch.companyId = scope.companyId;
+    batch.labelPurchaseRequestedByUserId = String(authUser?.id || batch.createdById || "");
+    batch.labelPurchaseRequestedBy = authUser?.name || authUser?.username || "DataPlus";
     batch.printPacketStatus = "incomplete";
     batch.printPacketUpdatedAt = new Date().toISOString();
     batch.status = "queued";
@@ -63255,7 +63329,10 @@ async function handleApi(req, res) {
       printRequestId: body.printRequestId,
       confirmOverLimit: batch.confirmOverLimit,
       adminPinAuthorized: false,
-      actor: authUser?.name || authUser?.username || "DataPlus"
+      actor: authUser?.name || authUser?.username || "DataPlus",
+      requestedByUserId: authUser?.id || "",
+      tenantId: scope.tenantId,
+      companyId: scope.companyId
     });
     invalidateFulfillmentConsoleSnapshot(fulfillmentBatchOrderIds(batch));
     return sendJson(res, 202, { job: clientImportJob(job), batch: batchOperationSummary(batch), message: job.message });
@@ -63338,6 +63415,11 @@ async function handleApi(req, res) {
     }
     batch.phase = mode;
     if (mode === "purchase") {
+      const scope = notificationScope(req);
+      batch.tenantId = scope.tenantId;
+      batch.companyId = scope.companyId;
+      batch.labelPurchaseRequestedByUserId = String(authUser?.id || batch.createdById || "");
+      batch.labelPurchaseRequestedBy = authUser?.name || authUser?.username || "DataPlus";
       batch.printPacketStatus = "incomplete";
       batch.printPacketUpdatedAt = new Date().toISOString();
     }
@@ -63414,6 +63496,9 @@ async function handleApi(req, res) {
       if (purchasedInScope.length) {
         await ensureFulfillmentBatchPrintJob(state, batch, [...requestedRouteIds], printRequestId, authUser?.name || authUser?.username || "DataPlus");
         await postgres.writeStateDocuments({ fulfillmentPrintQueue: state.printQueue.slice(0, 2000) });
+        const readyPrintJob = state.printQueue.find((row) => String(row.printRequestId || "") === printRequestId)
+          || state.printQueue.find((row) => String(row.batchId || "") === String(batch.id) && row.recoveryOnly !== true);
+        await notifyFulfillmentPrintPacketReady(batch, readyPrintJob);
         invalidateFulfillmentConsoleSnapshot(fulfillmentBatchOrderIds(batch));
       }
     }
