@@ -38188,6 +38188,9 @@ async function linkPurchasedShipmentToGroup(masterOrder, masterShipment, actor =
   masterShipment.sharedLabel = true;
   masterShipment.sharedLabelMaster = true;
   masterShipment.shipmentGroupTotalShippingCost = totalShippingCost;
+  masterShipment.shippingCostAllocationMethod = "equal_order_split";
+  masterShipment.shippingCostAllocationCount = loaded.orders.length;
+  masterShipment.shippingCostAllocationIndex = 0;
   masterShipment.shippingCost = sharedShipmentCostAllocation(totalShippingCost, loaded.orders.length, 0);
   masterOrder.shippingCost = masterShipment.shippingCost;
 
@@ -38234,6 +38237,10 @@ async function linkPurchasedShipmentToGroup(masterOrder, masterShipment, actor =
       warehouseId: masterShipment.warehouseId || masterOrder.shipmentGroupWarehouseId || childOrder.shipmentGroupWarehouseId || "",
       warehouseName: masterShipment.warehouseName || masterOrder.fulfillmentWarehouseName || "",
       shippingCost: costAllocation,
+      shipmentGroupTotalShippingCost: totalShippingCost,
+      shippingCostAllocationMethod: "equal_order_split",
+      shippingCostAllocationCount: loaded.orders.length,
+      shippingCostAllocationIndex: index,
       package: masterShipment.package || packageRecord,
       packages: masterShipment.packages || [],
       lines: shipmentLines,
@@ -39595,6 +39602,11 @@ async function processFulfillmentBatchRow(row, batch, db, operationsSettings, mo
     row.trackingNumber = existing.trackingNumber || "";
     row.completedAt = new Date().toISOString();
     return;
+  }
+  if (String(order.source || order.channelSource || order.channel || "").trim().toLowerCase() === "temu"
+    && String(selection.rate.provider || "").trim().toLowerCase() === "veeqo") {
+    const preflight = await preflightTemuBeforeVeeqoLabel(order, db);
+    if (preflight.blocked) throw new Error(`${preflight.reason} The Veeqo label was not purchased. Use or recover the existing Temu label.`);
   }
   await attachSelectedLabel(String(selection.rate.action || "").toLowerCase() === "retrieve_existing_label" ? "outsourced" : "dataplus");
 }
@@ -63193,41 +63205,6 @@ async function handleApi(req, res) {
       && (Array.isArray(row.routeIds) ? row.routeIds : [row.routeId]).some((routeId) => requested.has(String(routeId))));
     if (!eligible.length) return sendJson(res, 409, { error: "The selected labels are no longer waiting to be purchased. Refresh Fulfillment to see their current status." });
     const eligibleRouteIds = [...new Set(eligible.flatMap((row) => (Array.isArray(row.routeIds) ? row.routeIds : [row.routeId]).map(String).filter(Boolean)))];
-    const db = await readFulfillmentShippingContext();
-    const orders = await postgres.readOrdersByIds([...new Set(eligible.map((row) => String(row.orderId || "")).filter(Boolean))]);
-    const cancellations = [];
-    for (let index = 0; index < orders.length; index += 4) {
-      const checked = await Promise.all(orders.slice(index, index + 4).map(async (order) => ({ order, cancellation: await marketplaceCancellationForLabelPurchase(order, db) })));
-      cancellations.push(...checked.filter(({ cancellation }) => cancellation.canceled));
-    }
-    let adminPinAuthorized = false;
-    if (cancellations.length) {
-      const authorization = verifyOperationsAdminPin(readSystemSettingsStore(db.systemSettings || dbCache.data?.systemSettings || {}), body);
-      if (authorization.error) {
-        for (const { order, cancellation } of cancellations) {
-          order.marketplaceStatus = "canceled";
-          order.marketplaceCancellation = { status: "canceled", rawStatus: cancellation.rawStatus, source: cancellation.source, checkedAt: cancellation.checkedAt || new Date().toISOString() };
-          order.updatedAt = new Date().toISOString();
-          await postgres.saveOrder(order);
-          clearOrderApiCache(order.id);
-        }
-        return sendJson(res, 409, {
-          error: `${cancellations.length} selected order${cancellations.length === 1 ? " is" : "s are"} canceled on the marketplace. Enter the administrator PIN to authorize label purchase.`,
-          requiresAdminPin: true,
-          reason: "marketplace_canceled",
-          orderNumbers: cancellations.map(({ order }) => order.orderNumber || order.id)
-        });
-      }
-      adminPinAuthorized = true;
-      for (const { order, cancellation } of cancellations) {
-        order.marketplaceStatus = "canceled";
-        order.marketplaceCancellation = { status: "canceled", rawStatus: cancellation.rawStatus, source: cancellation.source, checkedAt: cancellation.checkedAt || new Date().toISOString() };
-        addOrderTimeline(order, { type: "shipping_label", title: "Canceled marketplace order label override approved", message: `${authUser?.name || authUser?.username || "DataPlus"} authorized this background label purchase with the administrator PIN.`, user: authUser?.name || authUser?.username || "DataPlus" });
-        order.updatedAt = new Date().toISOString();
-        await postgres.saveOrder(order);
-        clearOrderApiCache(order.id);
-      }
-    }
     batch.confirmOverLimit = body.confirmOverLimit === true;
     batch.phase = "purchase";
     batch.printPacketStatus = "incomplete";
@@ -63236,12 +63213,11 @@ async function handleApi(req, res) {
     batch.updatedAt = new Date().toISOString();
     await persistFulfillmentLabelPurchaseState(state);
     const job = await queueFulfillmentLabelPurchaseJob({
-      db,
       batchId: batch.id,
       routeIds: eligibleRouteIds,
       printRequestId: body.printRequestId,
       confirmOverLimit: batch.confirmOverLimit,
-      adminPinAuthorized,
+      adminPinAuthorized: false,
       actor: authUser?.name || authUser?.username || "DataPlus"
     });
     invalidateFulfillmentConsoleSnapshot(fulfillmentBatchOrderIds(batch));
@@ -71710,7 +71686,7 @@ async function handleApi(req, res) {
       if (Number(stock.qty || 0) < demand) return sendJson(res, 409, { error: `Insufficient ${sku} stock at ${warehouse.name} for this combined shipment.` });
     }
     const actor = authUser?.name || authUser?.username || body.user || "System";
-    const totalCost = Math.max(0, Number(masterShipment.shippingCost || masterOrder.shippingCost || 0));
+    const totalCost = Math.max(0, Number(masterShipment.shipmentGroupTotalShippingCost ?? masterShipment.shippingCost ?? masterOrder.shippingCost ?? 0));
     const now = new Date().toISOString();
     const totalCostCents = Math.round(totalCost * 100);
     const baseCostCents = Math.floor(totalCostCents / allGroupOrders.length);
@@ -71741,7 +71717,7 @@ async function handleApi(req, res) {
       }
       const costAllocation = allocationFor(childOrder);
       const sharedShipment = {
-        id: crypto.randomUUID(), reference: `${String(childOrder.orderNumber || childOrder.id).replace(/^#/, "")}-SG`, status: "fulfilled", provider: masterShipment.provider || "shared_shipment", labelProvider: masterShipment.labelProvider || masterShipment.provider || "Shared shipment", purchaseOrigin: masterShipment.purchaseOrigin || "unknown", carrier: masterShipment.carrier || masterShipment.carrierName || "Carrier", carrierName: masterShipment.carrierName || masterShipment.carrier || "Carrier", service: masterShipment.service || "", trackingNumber: masterShipment.trackingNumber, trackingUrl: masterShipment.trackingUrl || trackingUrlForCarrier(masterShipment.carrierName || masterShipment.carrier, masterShipment.trackingNumber), shipDate: masterShipment.shipDate || now.slice(0, 10), fulfilledAt: now, warehouseId: warehouse.id, warehouseName: warehouse.name, shippingCost: costAllocation, package: masterShipment.package || {}, packages: masterShipment.packages || [], lines: fulfillmentLines.map((line) => ({ ...line, qtyAllocated: line.qtyFulfilled })), shipmentGroupId: groupId, masterOrderId: masterOrder.id, masterShipmentId: masterShipment.id, sharedLabel: true, channelSync: { status: "pending", channel: orderSourceChannelName(childOrder, "Channel"), updatedAt: now, message: `Shared shipment ${groupId} recorded in DataPlus. Send the tracking to this channel after review.` }, createdAt: now
+        id: crypto.randomUUID(), reference: `${String(childOrder.orderNumber || childOrder.id).replace(/^#/, "")}-SG`, status: "fulfilled", provider: masterShipment.provider || "shared_shipment", labelProvider: masterShipment.labelProvider || masterShipment.provider || "Shared shipment", purchaseOrigin: masterShipment.purchaseOrigin || "unknown", carrier: masterShipment.carrier || masterShipment.carrierName || "Carrier", carrierName: masterShipment.carrierName || masterShipment.carrier || "Carrier", service: masterShipment.service || "", trackingNumber: masterShipment.trackingNumber, trackingUrl: masterShipment.trackingUrl || trackingUrlForCarrier(masterShipment.carrierName || masterShipment.carrier, masterShipment.trackingNumber), shipDate: masterShipment.shipDate || now.slice(0, 10), fulfilledAt: now, warehouseId: warehouse.id, warehouseName: warehouse.name, shippingCost: costAllocation, shipmentGroupTotalShippingCost: totalCost, shippingCostAllocationMethod: "equal_order_split", shippingCostAllocationCount: allGroupOrders.length, shippingCostAllocationIndex: Math.max(0, allGroupOrders.findIndex((candidate) => candidate.id === childOrder.id)), package: masterShipment.package || {}, packages: masterShipment.packages || [], lines: fulfillmentLines.map((line) => ({ ...line, qtyAllocated: line.qtyFulfilled })), shipmentGroupId: groupId, groupOrderIds: allGroupOrders.map((entry) => entry.id), masterOrderId: masterOrder.id, masterShipmentId: masterShipment.id, sharedLabel: true, sharedLabelMaster: false, channelSync: { status: "pending", channel: orderSourceChannelName(childOrder, "Channel"), updatedAt: now, message: `Shared shipment ${groupId} recorded in DataPlus. Send the tracking to this channel after review.` }, createdAt: now
       };
       childOrder.fulfillmentLines = fulfillmentLines;
       childOrder.shipments = [sharedShipment, ...(Array.isArray(childOrder.shipments) ? childOrder.shipments : [])];
@@ -71765,8 +71741,13 @@ async function handleApi(req, res) {
     }
     const masterAllocation = allocationFor(masterOrder);
     masterShipment.shippingCost = masterAllocation;
+    masterShipment.shipmentGroupTotalShippingCost = totalCost;
+    masterShipment.shippingCostAllocationMethod = "equal_order_split";
+    masterShipment.shippingCostAllocationCount = allGroupOrders.length;
+    masterShipment.shippingCostAllocationIndex = Math.max(0, allGroupOrders.findIndex((candidate) => candidate.id === masterOrder.id));
     masterShipment.shipmentGroupId = groupId;
     masterShipment.sharedLabel = true;
+    masterShipment.sharedLabelMaster = true;
     masterShipment.groupOrderIds = allGroupOrders.map((entry) => entry.id);
     masterOrder.shippingCost = masterAllocation;
     masterOrder.updatedAt = now;
