@@ -34376,7 +34376,18 @@ async function veeqoCancellationPath(shipment = {}, settings = {}) {
 let fulfillmentTrackingRefreshPromise = null;
 const FULFILLMENT_TRACKING_REFRESH_INTERVAL_MS = 10 * 60_000;
 
-const FULFILLMENT_WORKER_SOFT_RSS_BYTES = Math.max(256 * 1024 * 1024, Number(process.env.FULFILLMENT_WORKER_SOFT_RSS_MB || 700) * 1024 * 1024);
+function fulfillmentRateMemoryBudget(env = process.env) {
+  const workerLane = String(env.DATAPLUS_WORKER_LANE || "").trim();
+  const configuredMb = Number(workerLane ? env.FULFILLMENT_WORKER_SOFT_RSS_MB : env.FULFILLMENT_WEB_SOFT_RSS_MB);
+  const fallbackMb = workerLane ? 700 : 2400;
+  const minimumMb = workerLane ? 256 : 512;
+  const limitMb = Math.max(minimumMb, Number.isFinite(configuredMb) && configuredMb > 0 ? configuredMb : fallbackMb);
+  return workerLane
+    ? { bytes: limitMb * 1024 * 1024, mb: limitMb, label: `${workerLane} worker` }
+    : { bytes: limitMb * 1024 * 1024, mb: limitMb, label: "web process" };
+}
+
+const FULFILLMENT_WORKER_SOFT_RSS_BYTES = fulfillmentRateMemoryBudget({ ...process.env, DATAPLUS_WORKER_LANE: process.env.DATAPLUS_WORKER_LANE || "carrier" }).bytes;
 
 function fulfillmentWorkerMemoryPressure() {
   const memory = process.memoryUsage();
@@ -34385,10 +34396,11 @@ function fulfillmentWorkerMemoryPressure() {
 
 function fulfillmentRateMemoryStage(order = {}, stage = "unknown") {
   const memory = process.memoryUsage();
+  const budget = fulfillmentRateMemoryBudget();
   const mb = (value) => Math.round(Number(value || 0) / 1024 / 1024);
-  console.info(`[fulfillment-rate-memory] order=${String(order.orderNumber || order.id || "unknown")} stage=${stage} rss=${mb(memory.rss)}MB heap=${mb(memory.heapUsed)}MB external=${mb(memory.external)}MB`);
-  if (memory.rss >= FULFILLMENT_WORKER_SOFT_RSS_BYTES) {
-    throw new Error(`Carrier rate request stopped at ${mb(memory.rss)} MB RSS during ${stage} before reaching the worker memory ceiling.`);
+  console.info(`[fulfillment-rate-memory] order=${String(order.orderNumber || order.id || "unknown")} stage=${stage} process=${budget.label} rss=${mb(memory.rss)}MB limit=${mb(budget.bytes)}MB heap=${mb(memory.heapUsed)}MB external=${mb(memory.external)}MB`);
+  if (memory.rss >= budget.bytes) {
+    throw new Error(`Carrier rate request stopped at ${mb(memory.rss)} MB RSS during ${stage} because the ${budget.label} reached its ${mb(budget.bytes)} MB safety threshold.`);
   }
   return memory;
 }
@@ -90361,6 +90373,7 @@ module.exports = {
   linkPurchasedShipmentToGroup,
   drainFulfillmentConsoleProjectionPatches,
   activeFulfillmentLabelPurchaseBatchIds,
+  fulfillmentRateMemoryBudget,
   temuLabelRecoveryRowEligible,
   createFulfillmentRecoveryBatch,
   recoverTemuFulfillmentBatch,
