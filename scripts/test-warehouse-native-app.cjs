@@ -153,6 +153,7 @@ const outboundWorkspace = read('web/src/components/outbound-audit-workspace.tsx'
 assert.match(scanner, /scanner\|barcode\|imager\|infrared\|monochrome/)
 assert.match(scanner, /selectRegularRearCameraDeviceId[\s\S]*width: \{ ideal: 3840 \}[\s\S]*height: \{ ideal: 2160 \}/)
 assert.match(outboundWorkspace, /preferRegularRearCamera: isNativeWarehouseWebView\(\)/)
+assert.match(outboundWorkspace, /scanType: mode === "scan" \? "tracking" : "general"/)
 assert.match(outboundWorkspace, /photoDeepLink[\s\S]*params\.get\("auditId"\)[\s\S]*params\.get\("scanId"\)[\s\S]*params\.get\("photo"\) === "1"/)
 assert.match(outboundWorkspace, /initialMode === "photo" \? "photo"/)
 assert.match(launcher, /Label saved\. Press the scanner trigger again on a product UPC/)

@@ -137,7 +137,7 @@ function isPackageTrackingBarcode(scan: AuditScan, value = "") {
 function isLikelyPackageTrackingBarcode(value = "") {
   const normalized = normalizedScanValue(value)
   if (!normalized) return false
-  return /^(?:1Z[0-9A-Z]{16}|T\d{10}|9[23456]\d{18,20}|[A-Z]{2}\d{9}US|(?:GM|JVGL|JJD|JD)[0-9A-Z]{8,24}|C\d{14}|1LS[0-9A-Z]{8,24}|TB[AMCD]\d{8,}|(?:SPX|SPD)\d{8,}|GFUS[0-9A-Z]{12,30}|GF\d{10,}|GOFO[0-9A-Z]{6,}|SWX[0-9A-Z]{12,30}|SWIFTX[0-9A-Z]{6,}|U?US[0-9A-Z]{12,30}|\d{15,34})$/.test(normalized)
+  return /^(?:1Z[0-9A-Z]{16}|T\d{10}|9[23456]\d{18,20}|[A-Z]{2}\d{9}US|(?:GM|JVGL|JJD|JD)[0-9A-Z]{8,24}|C\d{14}|1LS[0-9A-Z]{8,24}|TB[AMCD]\d{8,}|(?:SPX|SPD)\d{8,}|GFUS[0-9A-Z]{12,30}|GF\d{10,}|GOFO[0-9A-Z]{6,}|SWX[0-9A-Z]{12,30}|SWIFTX[0-9A-Z]{6,}|UUS[0-9A-Z]{12,30}|\d{15,34})$/.test(normalized)
 }
 
 function isLikelyPackingStationTrackingBarcode(value = "") {
@@ -189,7 +189,7 @@ function scanOrderReference(scan: AuditScan) {
 function AuditCamera({ open, initialScan, initialMode, onOpenChange, onScan, onItemScan, onQuickCreate, onRemoveItem, onPhoto, pendingUploads }: {
   open: boolean
   initialScan?: AuditScan | null
-  initialMode?: "photo" | null
+  initialMode?: "items" | "photo" | null
   onOpenChange: (open: boolean) => void
   onScan: (tracking: string) => Promise<ScanResponse>
   onItemScan: (scan: AuditScan, barcode: string, clientScanId: string, options?: { forceItem?: boolean }) => Promise<LiveItemResponse>
@@ -227,7 +227,7 @@ function AuditCamera({ open, initialScan, initialMode, onOpenChange, onScan, onI
     if (!open) return
     if (initialScan) {
       setActiveScan(initialScan)
-      setMode(initialMode === "photo" ? "photo" : itemScanAvailable(initialScan) && initialScan.liveItemStatus !== "complete" ? "items" : initialScan.evidenceCount ? "scan" : "photo")
+      setMode(initialMode === "photo" ? "photo" : initialMode === "items" ? "items" : itemScanAvailable(initialScan) && initialScan.liveItemStatus !== "complete" ? "items" : initialScan.evidenceCount ? "scan" : "photo")
       setLastItem(initialScan.liveItems[initialScan.liveItems.length - 1] || null)
     } else {
       setMode("scan")
@@ -260,7 +260,11 @@ function AuditCamera({ open, initialScan, initialMode, onOpenChange, onScan, onI
       if (result.duplicate && result.scan.evidenceCount) {
         setActiveScan(null)
         setMode("scan")
-      } else if (itemScanAvailable(result.scan) && result.scan.liveItemStatus !== "complete") {
+      } else if (result.duplicate && result.scan.liveItemStatus === "complete") {
+        clearPhoto()
+        setActiveScan(result.scan)
+        setMode("photo")
+      } else if (itemScanAvailable(result.scan)) {
         clearPhoto()
         setActiveScan(result.scan)
         setLastItem(result.scan.liveItems[result.scan.liveItems.length - 1] || null)
@@ -404,7 +408,7 @@ function AuditCamera({ open, initialScan, initialMode, onOpenChange, onScan, onI
           lastScanRef.current = { value, at: now }
           if (modeRef.current === "items") void submitItem(value)
           else void submit(value)
-        }, { scanType: "general", preferRegularRearCamera: isNativeWarehouseWebView() })
+        }, { scanType: mode === "scan" ? "tracking" : "general", preferRegularRearCamera: isNativeWarehouseWebView() })
         controlsRef.current = controls
         setTorchAvailable(controls.torchAvailable)
         setScannerEngine(controls.engine)
@@ -422,7 +426,7 @@ function AuditCamera({ open, initialScan, initialMode, onOpenChange, onScan, onI
       controlsRef.current?.stop()
       controlsRef.current = null
     }
-  }, [attempt, open, submit, submitItem])
+  }, [attempt, mode, open, submit, submitItem])
 
   async function capturePhoto() {
     if (!videoRef.current || !activeScan) return
@@ -543,7 +547,7 @@ export function OutboundAuditWorkspace({ warehouses = [] }: { warehouses?: Row[]
   const [scannerOpen, setScannerOpen] = useState(false)
   const [packingStationsOpen, setPackingStationsOpen] = useState(false)
   const [scannerInitialScan, setScannerInitialScan] = useState<AuditScan | null>(null)
-  const [scannerInitialMode, setScannerInitialMode] = useState<"photo" | null>(null)
+  const [scannerInitialMode, setScannerInitialMode] = useState<"items" | "photo" | null>(null)
   const [closeOpen, setCloseOpen] = useState(false)
   const [manualTracking, setManualTracking] = useState("")
   const [uploadStates, setUploadStates] = useState<Record<string, "uploading" | "failed">>({})
@@ -754,9 +758,9 @@ export function OutboundAuditWorkspace({ warehouses = [] }: { warehouses?: Row[]
       const result = await recordScan(tracking)
       if (result.scan.matchStatus === "unmatched" || result.duplicate) toast.warning(result.message || "Package recorded.")
       else toast.success(result.message || "Package recorded.")
-      if ((itemScanAvailable(result.scan) && result.scan.liveItemStatus !== "complete") || !result.scan.evidenceCount) {
+      if (itemScanAvailable(result.scan) || !result.scan.evidenceCount) {
         setScannerInitialScan(result.scan)
-        setScannerInitialMode(null)
+        setScannerInitialMode(!result.duplicate && itemScanAvailable(result.scan) ? "items" : result.scan.liveItemStatus !== "complete" ? "items" : "photo")
         setScannerOpen(true)
       }
       setManualTracking("")

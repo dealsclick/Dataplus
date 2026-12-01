@@ -29,6 +29,8 @@ assert.equal(inferCarrierFromTracking("GFUS01083339081733"), "GOFO");
 assert.equal(inferCarrierFromTracking("SPXRIC011972611240042687"), "SpeedX");
 assert.equal(inferCarrierFromTracking("GFUS01085514514306"), "GOFO");
 assert.equal(inferCarrierFromTracking("SWX523010000247149463"), "SwiftX");
+assert.equal(inferCarrierFromTracking("UUS6BW7070205227853"), "UniUni");
+assert.equal(canonicalCarrierName("Uni Uni"), "UniUni");
 for (const sample of [
   "1Z999AA10123456784",
   "T1234567890",
@@ -42,12 +44,14 @@ for (const sample of [
   "SPXRIC011972611240042687",
   "GFUS01085514514306",
   "SWX523010000247149463",
+  "UUS6BW7070205227853",
 ]) assert.equal(isLikelyTrackingNumber(sample), true, `${sample} must be treated as package tracking`);
 assert.equal(inferCarrierFromTracking("1234567890"), "", "ambiguous numeric tracking is not guessed");
 assert.equal(inferCarrierFromTracking("1234567890", "DHL eCommerce"), "DHL", "saved carrier resolves an ambiguous number");
 assert.equal(inferCarrierFromTracking("LOCAL123", "Veeqo"), "", "a label provider is not treated as a carrier");
 assert.match(carrierTrackingUrl("UPS", "1Z999AA10123456784"), /^https:\/\/www\.ups\.com\/track/);
 assert.match(carrierTrackingUrl("", "9400111899223856928499"), /^https:\/\/tools\.usps\.com/);
+assert.match(carrierTrackingUrl("", "UUS6BW7070205227853"), /^https:\/\/www\.uniuni\.com\/tracking/);
 assert.equal(carrierTrackingUrl("", "LOCAL123"), "");
 assert.equal(canonicalCarrierName("fed ex"), "FedEx");
 assert.equal(isCarrierProviderPlaceholder("Buy Shipping"), true);

@@ -143,6 +143,7 @@ const scannerSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'src', '
 assert.match(scannerSource, /BarcodeDetector/);
 assert.match(scannerSource, /width: \{ ideal: 1280/);
 assert.match(scannerSource, /reader\.possibleFormats/);
+assert.match(scannerSource, /1LS\[A-Z0-9\]\{8,24\}\|UUS\[A-Z0-9\]\{12,30\}/);
 assert.doesNotMatch(scannerSource, /ideal: 1920, max: 1920/);
 
 const workspaceSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'src', 'components', 'outbound-audit-workspace.tsx'), 'utf8');
@@ -158,6 +159,9 @@ assert.match(workspaceSource, /Optional item verification/);
 assert.match(workspaceSource, /Step 1 · Scan package label/);
 assert.match(workspaceSource, /Step 2 · Scan product UPC/);
 assert.match(workspaceSource, /Step 3 · Package photo/);
+assert.match(workspaceSource, /scanType: mode === "scan" \? "tracking" : "general"/);
+assert.match(workspaceSource, /else if \(itemScanAvailable\(result\.scan\)\)/);
+assert.match(workspaceSource, /!result\.duplicate && itemScanAvailable\(result\.scan\) \? "items"/);
 assert.match(workspaceSource, /UPC verification is optional and never blocks shipping/);
 assert.doesNotMatch(workspaceSource, /incompleteLiveScans/);
 assert.match(workspaceSource, /Use current audit/);
