@@ -3347,7 +3347,7 @@ public class LauncherActivity extends Activity {
         scannerTitle.addView(Ui.text(this, activeOutboundPackage == null ? "Tracking scanner ready" : "Item scanner ready", 17, Ui.TEXT, true));
         TextView instruction = Ui.text(this, activeOutboundPackage == null
             ? "Scan the shipping label. DataPlus saves it immediately and matches the order in the background."
-            : "Scan one or more product UPCs to compare with the order, or continue to the optional photo.", 13, Ui.MUTED, false);
+            : "Scan product UPCs continuously, then tap Finish scanning when the final package is ready for its photo.", 13, Ui.MUTED, false);
         Ui.margin(instruction, 0, 3, 0, 0);
         scannerTitle.addView(instruction);
         scannerCard.addView(scannerHeading);
@@ -3421,7 +3421,7 @@ public class LauncherActivity extends Activity {
         Ui.margin(tracking, 0, 9, 0, 3);
         card.addView(tracking);
         card.addView(Ui.text(this, outboundOrderLabel(activeOutboundPackage), 13, Ui.MUTED, false));
-        Button skip = Ui.button(this, "Continue to optional photo", true);
+        Button skip = Ui.button(this, "Finish scanning", true);
         skip.setOnClickListener(view -> {
             JSONObject scan = activeOutboundPackage;
             activeOutboundPackage = null;
@@ -3522,7 +3522,7 @@ public class LauncherActivity extends Activity {
     private void showOutboundPackageDetails(JSONObject scan) {
         boolean unmatched = "unmatched".equalsIgnoreCase(scan.optString("matchStatus"));
         boolean matching = "pending".equalsIgnoreCase(scan.optString("matchStatus"));
-        boolean canScanItems = !"complete".equalsIgnoreCase(scan.optString("liveItemStatus"));
+        boolean canScanItems = true;
         StringBuilder detail = new StringBuilder();
         detail.append(matching ? "Order matching in background" : unmatched ? "No order match" : outboundOrderLabel(scan));
         if (scan.optInt("liveItemExpectedCount") > 0 || scan.optInt("liveItemScannedCount") > 0) {
@@ -4262,10 +4262,10 @@ public class LauncherActivity extends Activity {
                     return;
                 }
                 updateOutboundScan(scan);
-                activeOutboundPackage = null;
+                activeOutboundPackage = scan;
                 feedback(!response.optBoolean("duplicate"));
                 Toast.makeText(LauncherActivity.this, response.optString("message", response.optBoolean("duplicate") ? "Item already scanned." : "Item recorded."), Toast.LENGTH_SHORT).show();
-                showOutboundPhotoChoice(scan, false);
+                showOutboundScanner();
             }
             @Override public void onError(ApiClient.ApiException error) {
                 busy = false;
@@ -4551,7 +4551,7 @@ public class LauncherActivity extends Activity {
         page.addView(subtitle);
 
         LinearLayout card = Ui.card(this);
-        card.addView(Ui.text(this, "DataPlus Warehouse 2.4.9", 17, Ui.TEXT, true));
+        card.addView(Ui.text(this, "DataPlus Warehouse 2.4.10", 17, Ui.TEXT, true));
         TextView device = Ui.text(this, "Optimized for G47 · Android " + Build.VERSION.RELEASE, 13, Ui.MUTED, false);
         Ui.margin(device, 0, 5, 0, 15);
         card.addView(device);
@@ -5029,6 +5029,7 @@ public class LauncherActivity extends Activity {
     private boolean isLikelyOutboundTracking(String rawValue) {
         String value = normalizedScannerValue(rawValue).replaceAll("[^0-9A-Za-z]", "").toUpperCase(Locale.US);
         if (value.isEmpty() || value.length() > 80) return false;
+        if (isValidProductGtin(value)) return false;
         if (value.matches("\\d{10,40}")) return true;
         if (value.matches("1Z[0-9A-Z]{16}")) return true;
         if (value.matches("[A-Z]{2}\\d{9}[A-Z]{2}")) return true;
@@ -5041,10 +5042,29 @@ public class LauncherActivity extends Activity {
         return value.matches("[A-Z]{2,6}[0-9A-Z]{10,}");
     }
 
+    private boolean isValidProductGtin(String rawValue) {
+        String value = normalizedScannerValue(rawValue).replaceAll("[^0-9]", "");
+        if (!value.matches("(?:\\d{8}|\\d{12}|\\d{13}|\\d{14})")) return false;
+        int sum = 0;
+        boolean weightThree = true;
+        for (int index = value.length() - 2; index >= 0; index--) {
+            int digit = value.charAt(index) - '0';
+            sum += digit * (weightThree ? 3 : 1);
+            weightThree = !weightThree;
+        }
+        int expectedCheckDigit = (10 - (sum % 10)) % 10;
+        return expectedCheckDigit == value.charAt(value.length() - 1) - '0';
+    }
+
     private void rejectNonTrackingBarcode(String barcode) {
         String preview = barcode.length() > 14 ? barcode.substring(0, 14) + "…" : barcode;
-        scannerMessage("Ignored non-tracking barcode " + preview + ". Scan the carrier tracking barcode.", false);
-        Toast.makeText(this, "Not a tracking barcode. Aim at the long barcode under the tracking number.", Toast.LENGTH_LONG).show();
+        boolean productBarcode = isValidProductGtin(barcode);
+        scannerMessage(productBarcode
+            ? "Product UPC detected: " + preview + ". Scan the carrier tracking barcode first."
+            : "Ignored non-tracking barcode " + preview + ". Scan the carrier tracking barcode.", false);
+        Toast.makeText(this, productBarcode
+            ? "Product UPC detected. Scan the shipping label tracking barcode first."
+            : "Not a tracking barcode. Aim at the long barcode under the tracking number.", Toast.LENGTH_LONG).show();
         feedback(false);
         focusScanner();
     }

@@ -15,8 +15,8 @@ const ui = read('android/warehouse/app/src/main/java/com/dataplus/warehouse/Ui.j
 const server = read('server.js')
 
 assert.match(build, /applicationId 'com\.dataplus\.warehouse'/)
-assert.match(build, /versionCode 20/)
-assert.match(build, /versionName '2\.4\.9'/)
+assert.match(build, /versionCode 21/)
+assert.match(build, /versionName '2\.4\.10'/)
 assert.doesNotMatch(build, /android-browser-helper|trusted-web-activity/i)
 
 assert.match(manifest, /android:name="\.LauncherActivity"/)
@@ -88,6 +88,9 @@ assert.match(launcher, /findOutboundPackage\(tracking\)[\s\S]*Scanned before:[\s
 assert.match(launcher, /isLikelyOutboundTracking\(barcode\)[\s\S]*rejectNonTrackingBarcode\(barcode\)/)
 assert.match(launcher, /isLikelyOutboundTracking\(tracking\)[\s\S]*rejectNonTrackingBarcode\(tracking\)/)
 assert.match(launcher, /Ignored non-tracking barcode[\s\S]*Aim at the long barcode under the tracking number/)
+assert.match(launcher, /isValidProductGtin\(value\)[\s\S]*return false[\s\S]*value\.matches\("\\\\d\{10,40\}"\)/)
+assert.match(launcher, /\(\?:\\\\d\{8\}\|\\\\d\{12\}\|\\\\d\{13\}\|\\\\d\{14\}\)[\s\S]*expectedCheckDigit/)
+assert.match(launcher, /Product UPC detected\. Scan the shipping label tracking barcode first/)
 assert.match(launcher, /value\.matches\("\\\\d\{10,40\}"\)[\s\S]*1Z\[0-9A-Z\]\{16\}[\s\S]*1LS\[0-9A-Z\]\{8,24\}[\s\S]*SPX[\s\S]*GFUS[\s\S]*SWX/)
 assert.match(launcher, /routeOutboundDashboardScan\(barcode, true\)[\s\S]*recordOutboundPackage\(barcode, true\)/)
 assert.match(launcher, /Operating date · [\s\S]*outboundSessionDate\(audit\)/)
@@ -121,7 +124,7 @@ assert.match(photoCapture, /CAMERA_PREFERENCE[\s\S]*putString\(CAMERA_PREFERENCE
 assert.match(photoCapture, /Rear[\s\S]*monochrome \/ scanner[\s\S]*recommended/)
 
 assert.match(api, /https:\/\/dataplusapp\.duckdns\.org/)
-assert.match(api, /DataPlus-Warehouse-Android\/2\.4\.9/)
+assert.match(api, /DataPlus-Warehouse-Android\/2\.4\.10/)
 assert.match(api, /CookieManager\.getInstance\(\)/)
 assert.match(api, /setRequestProperty\("Cookie", cookies\)/)
 assert.match(api, /setCookie\(BASE_URL, cookie\)/)
@@ -142,7 +145,7 @@ assert.match(launcher, /switchWarehouseOperator[\s\S]*credentialType[\s\S]*wareh
 
 assert.match(webFallback, /TRUSTED_ORIGIN/)
 assert.match(webFallback, /MIXED_CONTENT_NEVER_ALLOW/)
-assert.match(webFallback, /setUserAgentString[\s\S]*DataPlusWarehouse\/2\.4\.9/)
+assert.match(webFallback, /setUserAgentString[\s\S]*DataPlusWarehouse\/2\.4\.10/)
 assert.match(webFallback, /setAllowFileAccess\(false\)/)
 assert.match(webFallback, /setAllowContentAccess\(false\)/)
 assert.match(webFallback, /PermissionRequest\.RESOURCE_VIDEO_CAPTURE/)
@@ -157,7 +160,10 @@ assert.match(outboundWorkspace, /scanType: mode === "scan" \? "tracking" : "gene
 assert.match(outboundWorkspace, /photoDeepLink[\s\S]*params\.get\("auditId"\)[\s\S]*params\.get\("scanId"\)[\s\S]*params\.get\("photo"\) === "1"/)
 assert.match(outboundWorkspace, /initialMode === "photo" \? "photo"/)
 assert.match(launcher, /Label saved\. Press the scanner trigger again on a product UPC/)
-assert.match(launcher, /showOutboundPhotoChoice\(scan, false\)/)
+assert.match(launcher, /Scan product UPCs continuously, then tap Finish scanning/)
+assert.match(launcher, /Button skip = Ui\.button\(this, "Finish scanning", true\)/)
+assert.match(launcher, /recordOutboundItem\(String rawBarcode\)[\s\S]*updateOutboundScan\(scan\);[\s\S]*activeOutboundPackage = scan;[\s\S]*showOutboundScanner\(\);/)
+assert.doesNotMatch(launcher, /recordOutboundItem\(String rawBarcode\)[\s\S]*updateOutboundScan\(scan\);[\s\S]*activeOutboundPackage = null;[\s\S]*showOutboundPhotoChoice\(scan, false\);/)
 assert.match(launcher, /Step 3 · Optional package photo/)
 assert.match(launcher, /Skip photo/)
 
