@@ -866,8 +866,8 @@ test("session readiness blockers stay separate from product corrections", () => 
   assert.ok(review.session.items.every((item) => item.launch.sessionBlockers.includes("Mark the session ready before publishing.")));
 });
 
-test("TikTok readiness requires a real launch image and retires stale failure text", () => {
-  const blocked = launchReadiness({
+test("TikTok readiness uses the generic launch image and retires stale failure text", () => {
+  const ready = launchReadiness({
     id: "session-photo",
     status: "ready",
     channel: "tiktok_live",
@@ -889,21 +889,12 @@ test("TikTok readiness requires a real launch image and retires stale failure te
     reviewedAt: "2026-12-02T22:30:00.000Z"
   });
 
-  assert.equal(blocked.session.items[0].launch.status, "blocked");
-  assert.equal(blocked.session.items[0].launch.error, "");
-  assert.match(blocked.session.items[0].launch.productBlockers[0], /session product photo/i);
-  assert.equal(blocked.session.items[0].launch.lastFailure.error, "TikTok-hosted product image URI is missing.");
-  assert.equal(blocked.session.items[0].launch.lastFailure.jobId, "job-old");
-  assert.equal(blocked.session.items[0].launch.updatedAt, "2026-12-02T22:30:00.000Z");
-
-  const ready = launchReadiness({
-    ...blocked.session,
-    items: blocked.session.items.map((item) => ({ ...item, launchImage: "data:image/png;base64,AAAA" }))
-  }, [{ id: "product-1", sku: "BUS495-3494-23RESB", status: "active" }], {
-    reviewedAt: "2026-12-02T22:31:00.000Z"
-  });
   assert.equal(ready.session.items[0].launch.status, "ready");
+  assert.equal(ready.session.items[0].launch.error, "");
   assert.deepEqual(ready.session.items[0].launch.productBlockers, []);
+  assert.equal(ready.session.items[0].launch.lastFailure.error, "TikTok-hosted product image URI is missing.");
+  assert.equal(ready.session.items[0].launch.lastFailure.jobId, "job-old");
+  assert.equal(ready.session.items[0].launch.updatedAt, "2026-12-02T22:30:00.000Z");
 });
 
 test("channel job results persist listing identity and failed rows remain retryable", () => {

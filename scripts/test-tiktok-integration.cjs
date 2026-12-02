@@ -316,6 +316,8 @@ async function main() {
   assert.equal(serverSource.includes('TikTok LIVE status check timed out after 20 seconds.'), true, 'LIVE detection must return a warning before the reverse proxy times out.');
   assert.equal(serverSource.includes('detectedFrom: "session_creation"'), true, 'Creating a session from an active broadcast must persist explicit TikTok room provenance.');
   assert.equal(tiktokMarketplaceSource.includes("'/product/202309/images/upload'"), true, 'TikTok live-session photo overrides must upload to the TikTok product image API.');
+  assert.equal(tiktokMarketplaceSource.includes('GENERIC_TIKTOK_PRODUCT_IMAGE.filename'), true, 'TikTok launches must upload the generic product image when no real image exists.');
+  assert.equal(fs.existsSync(path.join(__dirname, '..', 'web', 'public', 'tiktok', 'generic-tools-product.png')), true, 'The generic TikTok product image must ship with the web application.');
   assert.equal(tiktokMarketplaceSource.includes('title: launchTitle'), true, 'TikTok live-session launches must use the reviewed session title.');
   assert.equal(tiktokMarketplaceSource.includes('seller_sku: merchantSku'), true, 'TikTok live-session launches must use the reviewed manufacturer SKU as seller SKU.');
   assert.equal(tiktokMarketplaceSource.includes('sourceLiveSessionId'), true, 'TikTok launch evidence must remain linked to the source live session.');

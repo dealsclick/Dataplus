@@ -64677,7 +64677,8 @@ async function handleApi(req, res) {
       warehouses: exportContext.warehouses || [],
       defaults: {
         ...TIKTOK_LIVE_AUCTION_DEFAULTS,
-        warehouseId: exportContext.defaultWarehouseId || ""
+        warehouseId: exportContext.defaultWarehouseId || "",
+        publicBaseUrl: configuredPublicAppUrl(req)
       }
     });
     if (!exportResult.productCount) {
