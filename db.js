@@ -19262,6 +19262,10 @@ async function readProductsByKeys(keys = [], options = {}) {
           and active = true
         union
         select product_id
+        from product_supplier_links
+        where lower(source_sku) = any($1)
+        union
+        select product_id
         from product_shadow_skus
         where active = true
           and (
