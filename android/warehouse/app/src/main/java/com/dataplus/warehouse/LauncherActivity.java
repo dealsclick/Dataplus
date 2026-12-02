@@ -4551,7 +4551,7 @@ public class LauncherActivity extends Activity {
         page.addView(subtitle);
 
         LinearLayout card = Ui.card(this);
-        card.addView(Ui.text(this, "DataPlus Warehouse 2.4.11", 17, Ui.TEXT, true));
+        card.addView(Ui.text(this, "DataPlus Warehouse 2.4.12", 17, Ui.TEXT, true));
         TextView device = Ui.text(this, "Optimized for G47 · Android " + Build.VERSION.RELEASE, 13, Ui.MUTED, false);
         Ui.margin(device, 0, 5, 0, 15);
         card.addView(device);
@@ -5044,7 +5044,7 @@ public class LauncherActivity extends Activity {
     }
 
     private boolean isValidProductGtin(String rawValue) {
-        String value = normalizedScannerValue(rawValue).replaceAll("[^0-9]", "");
+        String value = normalizedScannerValue(rawValue).replaceAll("[^0-9A-Za-z]", "");
         if (!value.matches("(?:\\d{8}|\\d{12}|\\d{13}|\\d{14})")) return false;
         int sum = 0;
         boolean weightThree = true;

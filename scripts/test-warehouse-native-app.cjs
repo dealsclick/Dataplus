@@ -15,8 +15,8 @@ const ui = read('android/warehouse/app/src/main/java/com/dataplus/warehouse/Ui.j
 const server = read('server.js')
 
 assert.match(build, /applicationId 'com\.dataplus\.warehouse'/)
-assert.match(build, /versionCode 22/)
-assert.match(build, /versionName '2\.4\.11'/)
+assert.match(build, /versionCode 23/)
+assert.match(build, /versionName '2\.4\.12'/)
 assert.doesNotMatch(build, /android-browser-helper|trusted-web-activity/i)
 
 assert.match(manifest, /android:name="\.LauncherActivity"/)
@@ -90,6 +90,7 @@ assert.match(launcher, /isLikelyOutboundTracking\(tracking\)[\s\S]*rejectNonTrac
 assert.match(launcher, /Ignored non-tracking barcode[\s\S]*Aim at the long barcode under the tracking number/)
 assert.match(launcher, /isValidProductGtin\(value\)[\s\S]*return false[\s\S]*value\.matches\("\\\\d\{10,40\}"\)/)
 assert.match(launcher, /\(\?:\\\\d\{8\}\|\\\\d\{12\}\|\\\\d\{13\}\|\\\\d\{14\}\)[\s\S]*expectedCheckDigit/)
+assert.match(launcher, /isValidProductGtin[\s\S]*replaceAll\("\[\^0-9A-Za-z\]", ""\)[\s\S]*value\.matches\("\(\?:\\\\d\{8\}/)
 assert.match(launcher, /Product UPC detected\. Scan the shipping label tracking barcode first/)
 assert.match(launcher, /value\.matches\("\\\\d\{10,40\}"\)[\s\S]*1Z\[0-9A-Z\]\{16\}[\s\S]*1LS\[0-9A-Z\]\{8,24\}[\s\S]*SPX[\s\S]*GFUS[\s\S]*SWX/)
 assert.match(launcher, /VH\[0-9A-Z\]\{12\}\|\[0-9A-F\]\{17\}/)
@@ -125,7 +126,7 @@ assert.match(photoCapture, /CAMERA_PREFERENCE[\s\S]*putString\(CAMERA_PREFERENCE
 assert.match(photoCapture, /Rear[\s\S]*monochrome \/ scanner[\s\S]*recommended/)
 
 assert.match(api, /https:\/\/dataplusapp\.duckdns\.org/)
-assert.match(api, /DataPlus-Warehouse-Android\/2\.4\.11/)
+assert.match(api, /DataPlus-Warehouse-Android\/2\.4\.12/)
 assert.match(api, /CookieManager\.getInstance\(\)/)
 assert.match(api, /setRequestProperty\("Cookie", cookies\)/)
 assert.match(api, /setCookie\(BASE_URL, cookie\)/)
@@ -146,7 +147,7 @@ assert.match(launcher, /switchWarehouseOperator[\s\S]*credentialType[\s\S]*wareh
 
 assert.match(webFallback, /TRUSTED_ORIGIN/)
 assert.match(webFallback, /MIXED_CONTENT_NEVER_ALLOW/)
-assert.match(webFallback, /setUserAgentString[\s\S]*DataPlusWarehouse\/2\.4\.11/)
+assert.match(webFallback, /setUserAgentString[\s\S]*DataPlusWarehouse\/2\.4\.12/)
 assert.match(webFallback, /setAllowFileAccess\(false\)/)
 assert.match(webFallback, /setAllowContentAccess\(false\)/)
 assert.match(webFallback, /PermissionRequest\.RESOURCE_VIDEO_CAPTURE/)
