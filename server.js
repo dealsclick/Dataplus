@@ -47619,13 +47619,13 @@ async function recordOutboundLiveItem({ scope, auditId, scanId, barcodeValue, cl
     }
     const remainingTargets = expectedLines.filter((line) => Number(assignedCounts.get(outboundLiveLineKey(line)) || 0) < Math.max(0, Number(line.qty || 0)));
     let target = remainingTargets[0];
-    if (!target && !scan.liveItemRequired && expectedLines.length === 0) {
+    if (!target && !scan.liveItemRequired) {
       target = {
         orderId: "",
         orderNumber: "",
         lineIndex: scan.liveItems.length,
         listingSku: "",
-        listingTitle: "Unmatched package item",
+        listingTitle: expectedLines.length ? "Additional package item" : "Unmatched package item",
         qty: 1,
         soldPrice: 0,
         shipmentGroupId: "",
