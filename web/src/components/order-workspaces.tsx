@@ -1594,7 +1594,7 @@ export function detectTrackingCarrier(trackingNumber = "") {
   if (/^(?:9[23456]|82)\d{18,20}$/.test(tracking) || /^[A-Z]{2}\d{9}US$/.test(tracking)) return "USPS"
   if (/^(?:\d{12}|\d{15})$/.test(tracking)) return "FedEx"
   if (/^(?:GM|JVGL|JJD)\d{10,22}$/.test(tracking)) return "DHL"
-  if (/^(?:C\d{14}|1LS[0-9A-Z]{8,24})$/.test(tracking)) return "OnTrac"
+  if (/^(?:[CD]\d{10,20}|(?:1LS|LS|LX|BN)[0-9A-Z]{8,30})$/.test(tracking)) return "OnTrac"
   if (/^TB[AMCD]\d{8,}$/.test(tracking)) return "Amazon Shipping"
   if (/^(?:SPX|SPD)\d{8,}$/.test(tracking)) return "SpeedX"
   if (/^(?:GF\d{10,}|GOFO[0-9A-Z]{6,})$/.test(tracking)) return "GOFO"

@@ -4551,7 +4551,7 @@ public class LauncherActivity extends Activity {
         page.addView(subtitle);
 
         LinearLayout card = Ui.card(this);
-        card.addView(Ui.text(this, "DataPlus Warehouse 2.4.13", 17, Ui.TEXT, true));
+        card.addView(Ui.text(this, "DataPlus Warehouse 2.4.14", 17, Ui.TEXT, true));
         TextView device = Ui.text(this, "Optimized for G47 · Android " + Build.VERSION.RELEASE, 13, Ui.MUTED, false);
         Ui.margin(device, 0, 5, 0, 15);
         card.addView(device);
@@ -5031,12 +5031,13 @@ public class LauncherActivity extends Activity {
         if (value.isEmpty() || value.length() > 80) return false;
         if (value.matches("1Z[0-9A-Z]{16}")) return true;
         if (value.matches("[A-Z]{2}\\d{9}[A-Z]{2}")) return true;
-        // LaserShip labels now use the merged OnTrac network but retain a 1LS prefix.
-        if (value.matches("(?:T\\d{10}|C\\d{14}|D\\d{14}|1LS[0-9A-Z]{8,24}|TB[AMCD][0-9A-Z]{8,})")) return true;
+        // OnTrac documents C, D, 1LS, LS, LX, and BN tracking prefixes.
+        if (value.matches("(?:T\\d{10}|[CD]\\d{10,20}|(?:1LS|LS|LX|BN)[0-9A-Z]{8,30}|TB[AMCD][0-9A-Z]{8,})")) return true;
         if (value.matches("(?:GM|JVGL|JJD|JD)[0-9A-Z]{8,}")) return true;
         if (value.matches("(?:SPX|SPD)[0-9A-Z]{8,}")) return true;
         if (value.matches("(?:GFUS[0-9A-Z]{10,}|GF[0-9A-Z]{10,}|GOFO[0-9A-Z]{6,})")) return true;
         if (value.matches("(?:SWX[0-9A-Z]{12,}|SWIFTX[0-9A-Z]{6,})")) return true;
+        if (value.matches("UUS[0-9A-Z]{12,30}")) return true;
         if (value.matches("(?:VH[0-9A-Z]{12}|[0-9A-F]{17})")) return true;
         if (isValidProductGtin(value)) return false;
         if (value.matches("\\d{10,40}")) return true;

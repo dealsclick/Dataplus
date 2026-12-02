@@ -23,6 +23,10 @@ assert.equal(inferCarrierFromTracking("JD014600006281234567"), "DHL");
 assert.equal(inferCarrierFromTracking("TBA123456789012"), "Amazon Shipping");
 assert.equal(inferCarrierFromTracking("C12345678901234"), "OnTrac");
 assert.equal(inferCarrierFromTracking("1LSD96I00100GVQ"), "OnTrac");
+assert.equal(inferCarrierFromTracking("D12345678901234"), "OnTrac");
+assert.equal(inferCarrierFromTracking("LS123456789012"), "OnTrac");
+assert.equal(inferCarrierFromTracking("LX123456789012"), "OnTrac");
+assert.equal(inferCarrierFromTracking("BN123456789012"), "OnTrac");
 assert.equal(canonicalCarrierName("LaserShip"), "OnTrac");
 assert.equal(inferCarrierFromTracking("GF6383377250020"), "GOFO");
 assert.equal(inferCarrierFromTracking("GFUS01083339081733"), "GOFO");
@@ -43,6 +47,10 @@ for (const sample of [
   "JD014600006281234567",
   "C12345678901234",
   "1LSD96I00100GVQ",
+  "D12345678901234",
+  "LS123456789012",
+  "LX123456789012",
+  "BN123456789012",
   "TBA123456789012",
   "SPXRIC011972611240042687",
   "GFUS01085514514306",

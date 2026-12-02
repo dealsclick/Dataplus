@@ -111,7 +111,7 @@ public final class WebFallbackActivity extends Activity {
 
         webView = new WebView(this);
         WebSettings settings = webView.getSettings();
-        settings.setUserAgentString(settings.getUserAgentString() + " DataPlusWarehouse/2.4.13");
+        settings.setUserAgentString(settings.getUserAgentString() + " DataPlusWarehouse/2.4.14");
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(false);

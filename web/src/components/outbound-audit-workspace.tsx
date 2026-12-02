@@ -137,7 +137,7 @@ function isPackageTrackingBarcode(scan: AuditScan, value = "") {
 function isLikelyPackageTrackingBarcode(value = "") {
   const normalized = normalizedScanValue(value)
   if (!normalized) return false
-  return /^(?:1Z[0-9A-Z]{16}|T\d{10}|9[23456]\d{18,20}|[A-Z]{2}\d{9}US|(?:GM|JVGL|JJD|JD)[0-9A-Z]{8,24}|C\d{14}|1LS[0-9A-Z]{8,24}|TB[AMCD]\d{8,}|(?:SPX|SPD)\d{8,}|GFUS[0-9A-Z]{12,30}|GF\d{10,}|GOFO[0-9A-Z]{6,}|SWX[0-9A-Z]{12,30}|SWIFTX[0-9A-Z]{6,}|UUS[0-9A-Z]{12,30}|VH[0-9A-Z]{12}|[0-9A-F]{17}|\d{15,34})$/.test(normalized)
+  return /^(?:1Z[0-9A-Z]{16}|T\d{10}|9[23456]\d{18,20}|[A-Z]{2}\d{9}US|(?:GM|JVGL|JJD|JD)[0-9A-Z]{8,24}|[CD]\d{10,20}|(?:1LS|LS|LX|BN)[0-9A-Z]{8,30}|TB[AMCD]\d{8,}|(?:SPX|SPD)\d{8,}|GFUS[0-9A-Z]{12,30}|GF\d{10,}|GOFO[0-9A-Z]{6,}|SWX[0-9A-Z]{12,30}|SWIFTX[0-9A-Z]{6,}|UUS[0-9A-Z]{12,30}|VH[0-9A-Z]{12}|[0-9A-F]{17}|\d{15,34})$/.test(normalized)
 }
 
 function isLikelyPackingStationTrackingBarcode(value = "") {

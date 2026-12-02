@@ -15,8 +15,8 @@ const ui = read('android/warehouse/app/src/main/java/com/dataplus/warehouse/Ui.j
 const server = read('server.js')
 
 assert.match(build, /applicationId 'com\.dataplus\.warehouse'/)
-assert.match(build, /versionCode 24/)
-assert.match(build, /versionName '2\.4\.13'/)
+assert.match(build, /versionCode 25/)
+assert.match(build, /versionName '2\.4\.14'/)
 assert.doesNotMatch(build, /android-browser-helper|trusted-web-activity/i)
 
 assert.match(manifest, /android:name="\.LauncherActivity"/)
@@ -90,7 +90,7 @@ assert.match(launcher, /isLikelyOutboundTracking\(tracking\)[\s\S]*rejectNonTrac
 assert.match(launcher, /Ignored non-tracking barcode[\s\S]*Aim at the long barcode under the tracking number/)
 const outboundTrackingClassifier = launcher.slice(launcher.indexOf('private boolean isLikelyOutboundTracking'), launcher.indexOf('private boolean isValidProductGtin'))
 const productGtinGuard = outboundTrackingClassifier.indexOf('isValidProductGtin(value)')
-for (const carrierMarker of ['1Z[0-9A-Z]{16}', '1LS[0-9A-Z]{8,24}', 'TB[AMCD][0-9A-Z]{8,}', 'GM|JVGL|JJD|JD', 'SPX|SPD', 'GFUS[0-9A-Z]{10,}', 'SWX[0-9A-Z]{12,}', 'VH[0-9A-Z]{12}']) {
+for (const carrierMarker of ['1Z[0-9A-Z]{16}', '1LS|LS|LX|BN', '[CD]\\\\d{10,20}', 'TB[AMCD][0-9A-Z]{8,}', 'GM|JVGL|JJD|JD', 'SPX|SPD', 'GFUS[0-9A-Z]{10,}', 'SWX[0-9A-Z]{12,}', 'UUS[0-9A-Z]{12,30}', 'VH[0-9A-Z]{12}']) {
   assert.ok(outboundTrackingClassifier.indexOf(carrierMarker) >= 0 && outboundTrackingClassifier.indexOf(carrierMarker) < productGtinGuard, `${carrierMarker} must be recognized before UPC validation`)
 }
 assert.ok(productGtinGuard < outboundTrackingClassifier.indexOf('value.matches("\\\\d{10,40}")'), 'UPC validation must still reject ambiguous numeric product barcodes before the generic numeric fallback')
@@ -130,7 +130,7 @@ assert.match(photoCapture, /CAMERA_PREFERENCE[\s\S]*putString\(CAMERA_PREFERENCE
 assert.match(photoCapture, /Rear[\s\S]*monochrome \/ scanner[\s\S]*recommended/)
 
 assert.match(api, /https:\/\/dataplusapp\.duckdns\.org/)
-assert.match(api, /DataPlus-Warehouse-Android\/2\.4\.13/)
+assert.match(api, /DataPlus-Warehouse-Android\/2\.4\.14/)
 assert.match(api, /CookieManager\.getInstance\(\)/)
 assert.match(api, /setRequestProperty\("Cookie", cookies\)/)
 assert.match(api, /setCookie\(BASE_URL, cookie\)/)
@@ -151,7 +151,7 @@ assert.match(launcher, /switchWarehouseOperator[\s\S]*credentialType[\s\S]*wareh
 
 assert.match(webFallback, /TRUSTED_ORIGIN/)
 assert.match(webFallback, /MIXED_CONTENT_NEVER_ALLOW/)
-assert.match(webFallback, /setUserAgentString[\s\S]*DataPlusWarehouse\/2\.4\.13/)
+assert.match(webFallback, /setUserAgentString[\s\S]*DataPlusWarehouse\/2\.4\.14/)
 assert.match(webFallback, /setAllowFileAccess\(false\)/)
 assert.match(webFallback, /setAllowContentAccess\(false\)/)
 assert.match(webFallback, /PermissionRequest\.RESOURCE_VIDEO_CAPTURE/)

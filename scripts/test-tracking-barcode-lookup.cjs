@@ -13,6 +13,7 @@ assert(trackingLookupCandidates(']C1SPXBDL011972610090001070').includes('SPXBDL0
 const speedXWarehouseLabel = 'SPXRIC011972611240042687';
 const gofoWarehouseLabel = 'GFUS01085514514306';
 const laserShipWarehouseLabel = '1LSD96I00100GVQ';
+const laserShipPrefixLabels = ['D12345678901234', 'LS123456789012', 'LX123456789012', 'BN123456789012'];
 const uniUniWarehouseLabel = 'UUS6BW7070205227853';
 const vehoWarehouseLabel = '062D7499D8F812BF3';
 assert.equal(canonicalTrackingValue(`]C1${speedXWarehouseLabel}`), speedXWarehouseLabel);
@@ -21,6 +22,10 @@ assert.equal(canonicalTrackingValue(`]C1${gofoWarehouseLabel}`), gofoWarehouseLa
 assert(trackingLookupCandidates(`]C1${gofoWarehouseLabel}`).includes(gofoWarehouseLabel));
 assert.equal(canonicalTrackingValue(`]C1${laserShipWarehouseLabel}`), laserShipWarehouseLabel);
 assert(trackingLookupCandidates(`]C1${laserShipWarehouseLabel}`).includes(laserShipWarehouseLabel));
+for (const label of laserShipPrefixLabels) {
+  assert.equal(canonicalTrackingValue(`]C1${label}`), label);
+  assert(trackingLookupCandidates(`]C1${label}`).includes(label));
+}
 assert.equal(canonicalTrackingValue(`]C1${uniUniWarehouseLabel}`), uniUniWarehouseLabel);
 assert(trackingLookupCandidates(`]C1${uniUniWarehouseLabel}`).includes(uniUniWarehouseLabel));
 assert.equal(canonicalTrackingValue(`]C1${vehoWarehouseLabel}`), vehoWarehouseLabel.toUpperCase());
