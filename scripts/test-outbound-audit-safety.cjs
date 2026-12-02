@@ -144,6 +144,7 @@ assert.match(scannerSource, /BarcodeDetector/);
 assert.match(scannerSource, /width: \{ ideal: 1280/);
 assert.match(scannerSource, /reader\.possibleFormats/);
 assert.match(scannerSource, /1LS\[A-Z0-9\]\{8,24\}\|UUS\[A-Z0-9\]\{12,30\}/);
+assert.match(scannerSource, /VH\[A-Z0-9\]\{12\}\|\[0-9A-F\]\{17\}/);
 assert.doesNotMatch(scannerSource, /ideal: 1920, max: 1920/);
 
 const workspaceSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'src', 'components', 'outbound-audit-workspace.tsx'), 'utf8');

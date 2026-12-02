@@ -4551,7 +4551,7 @@ public class LauncherActivity extends Activity {
         page.addView(subtitle);
 
         LinearLayout card = Ui.card(this);
-        card.addView(Ui.text(this, "DataPlus Warehouse 2.4.10", 17, Ui.TEXT, true));
+        card.addView(Ui.text(this, "DataPlus Warehouse 2.4.11", 17, Ui.TEXT, true));
         TextView device = Ui.text(this, "Optimized for G47 · Android " + Build.VERSION.RELEASE, 13, Ui.MUTED, false);
         Ui.margin(device, 0, 5, 0, 15);
         card.addView(device);
@@ -5039,6 +5039,7 @@ public class LauncherActivity extends Activity {
         if (value.matches("(?:SPX|SPD)[0-9A-Z]{8,}")) return true;
         if (value.matches("(?:GFUS[0-9A-Z]{10,}|GF[0-9A-Z]{10,}|GOFO[0-9A-Z]{6,})")) return true;
         if (value.matches("(?:SWX[0-9A-Z]{12,}|SWIFTX[0-9A-Z]{6,})")) return true;
+        if (value.matches("(?:VH[0-9A-Z]{12}|[0-9A-F]{17})")) return true;
         return value.matches("[A-Z]{2,6}[0-9A-Z]{10,}");
     }
 

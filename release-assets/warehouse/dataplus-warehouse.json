@@ -1,7 +1,7 @@
 {
-  "version": "2.4.10",
-  "sha256": "92ab4240cfc8af0871f73653d075142ec72dc9777201d59e0aca37f1036c65e6",
+  "version": "2.4.11",
+  "sha256": "e40df1d9ca59fc377c85ca25f754e2dcfdd5de481fe3dde085c3d1d9773922bb",
   "bytes": 265032,
-  "publishedAt": "2026-12-02T19:10:48.422Z",
+  "publishedAt": "2026-12-02T20:58:21.323Z",
   "sourceFile": "app-release-signed.apk"
 }

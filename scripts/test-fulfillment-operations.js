@@ -14,6 +14,9 @@ test("carrier settings seed services and preserve enablement choices", () => {
   const ups = defaults.carriers.find((carrier) => carrier.id === "ups");
   assert.equal(ups.enabled, true);
   assert.ok(ups.services.some((service) => service.name === "UPS Ground" && service.enabled));
+  const veho = defaults.carriers.find((carrier) => carrier.id === "veho");
+  assert.equal(veho.enabled, true);
+  assert.ok(veho.services.some((service) => service.name === "Veho Standard" && service.enabled));
 
   const configured = normalizeSettings({ carriers: [{ id: "ups", enabled: false, services: [{ id: "ups-ground", name: "UPS Ground", enabled: false }] }] });
   const configuredUps = configured.carriers.find((carrier) => carrier.id === "ups");

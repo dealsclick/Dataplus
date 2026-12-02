@@ -725,7 +725,7 @@ export function UniversalShippingLabelDialog({ open, onOpenChange, orderId, orde
     const service = String(rate.service || "").trim()
     const provider = String(rate.provider || "").trim().toLowerCase()
     if (provider === "veeqo" && (!carrier || carrier.toLowerCase() === "veeqo")) {
-      const match = service.match(/\b(USPS|UPS|FedEx|DHL|OnTrac|LaserShip)\b/i)
+      const match = service.match(/\b(USPS|UPS|FedEx|DHL|OnTrac|LaserShip|Veho)\b/i)
       return match ? match[1].replace(/fedex/i, "FedEx") : "Veeqo"
     }
     return carrier || String(rate.provider || "Carrier")
@@ -1599,6 +1599,7 @@ export function detectTrackingCarrier(trackingNumber = "") {
   if (/^(?:SPX|SPD)\d{8,}$/.test(tracking)) return "SpeedX"
   if (/^(?:GF\d{10,}|GOFO[0-9A-Z]{6,})$/.test(tracking)) return "GOFO"
   if (/^SWIFTX[0-9A-Z]{6,}$/.test(tracking)) return "SwiftX"
+  if (/^(?:VH[0-9A-Z]{12}|[0-9A-F]{17})$/.test(tracking)) return "Veho"
   return ""
 }
 

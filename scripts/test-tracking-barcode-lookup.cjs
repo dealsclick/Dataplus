@@ -14,6 +14,7 @@ const speedXWarehouseLabel = 'SPXRIC011972611240042687';
 const gofoWarehouseLabel = 'GFUS01085514514306';
 const laserShipWarehouseLabel = '1LSD96I00100GVQ';
 const uniUniWarehouseLabel = 'UUS6BW7070205227853';
+const vehoWarehouseLabel = '062D7499D8F812BF3';
 assert.equal(canonicalTrackingValue(`]C1${speedXWarehouseLabel}`), speedXWarehouseLabel);
 assert(trackingLookupCandidates(`]C1${speedXWarehouseLabel}`).includes(speedXWarehouseLabel));
 assert.equal(canonicalTrackingValue(`]C1${gofoWarehouseLabel}`), gofoWarehouseLabel);
@@ -22,6 +23,8 @@ assert.equal(canonicalTrackingValue(`]C1${laserShipWarehouseLabel}`), laserShipW
 assert(trackingLookupCandidates(`]C1${laserShipWarehouseLabel}`).includes(laserShipWarehouseLabel));
 assert.equal(canonicalTrackingValue(`]C1${uniUniWarehouseLabel}`), uniUniWarehouseLabel);
 assert(trackingLookupCandidates(`]C1${uniUniWarehouseLabel}`).includes(uniUniWarehouseLabel));
+assert.equal(canonicalTrackingValue(`]C1${vehoWarehouseLabel}`), vehoWarehouseLabel.toUpperCase());
+assert(trackingLookupCandidates(`]C1${vehoWarehouseLabel}`).includes(vehoWarehouseLabel.toUpperCase()));
 const supportedCarrierScannerValues = [
   '1Z999AA10123456784',
   'T1234567890',
@@ -35,6 +38,7 @@ const supportedCarrierScannerValues = [
   gofoWarehouseLabel,
   'SWX523010000247149463',
   uniUniWarehouseLabel,
+  vehoWarehouseLabel,
 ];
 for (const tracking of supportedCarrierScannerValues) {
   assert.equal(canonicalTrackingValue(`]C1${tracking}`), tracking, `${tracking} must survive native Code 128 normalization`);

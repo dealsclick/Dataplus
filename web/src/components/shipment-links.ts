@@ -1,4 +1,4 @@
-export const shipmentTrackingCarriers = ["UPS", "FedEx", "USPS", "DHL", "OnTrac", "Amazon Shipping", "Other"]
+export const shipmentTrackingCarriers = ["UPS", "FedEx", "USPS", "DHL", "OnTrac", "Amazon Shipping", "Veho", "Other"]
 
 export function shipmentDisplayValue(shipment: Record<string, unknown>, ...keys: string[]) {
   for (const key of keys) {
@@ -21,5 +21,6 @@ export function trackingUrlForShipment(shipment: Record<string, unknown>, carrie
   if (trackingNumber && carrier.includes("dhl")) return `https://www.dhl.com/us-en/home/tracking.html?tracking-id=${encodeURIComponent(trackingNumber)}`
   if (trackingNumber && carrier.includes("ontrac")) return `https://www.ontrac.com/tracking/?number=${encodeURIComponent(trackingNumber)}`
   if (trackingNumber && carrier.includes("amazon")) return `https://track.amazon.com/tracking/${encodeURIComponent(trackingNumber)}`
+  if (trackingNumber && carrier.includes("veho")) return `https://track.shipveho.com/#/${/^VH/i.test(trackingNumber) ? "trackingid" : "barcode"}/${encodeURIComponent(trackingNumber)}`
   return ""
 }
