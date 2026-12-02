@@ -720,6 +720,7 @@ test("live launch uses manufacturer SKU and remaining reserved quantity", () => 
       sku: "BUS210787TRV",
       supplierSku: "210787",
       manufacturerSku: "48-89-2801",
+      launchImage: "data:image/png;base64,AAAA",
       salePrice: 24.99,
       reservedQty: 8,
       soldQty: 3,
@@ -745,6 +746,7 @@ test("live launch inherits the manufacturer SKU from a catalog product matched b
       id: "item-1",
       sku: "BUS495-3494-23RESB",
       supplierSku: "3494-23R",
+      launchImage: "data:image/png;base64,AAAA",
       reservedQty: 1,
       salePrice: 1,
     }],
@@ -811,7 +813,7 @@ test("TikTok Live uses a generated DataPlus SKU for audit-discovered inventory w
     status: "ready",
     channel: "tiktok_live",
     channelAccountId: "tiktok-primary",
-    items: [{ id: "item-1", productId: "product-1", sku: "DPS10221", reservedQty: 2 }],
+    items: [{ id: "item-1", productId: "product-1", sku: "DPS10221", launchImage: "data:image/png;base64,AAAA", reservedQty: 2 }],
   }, [{ id: "product-1", sku: "DPS10221", status: "active" }]);
 
   assert.equal(review.session.items[0].launch.status, "ready");
@@ -850,8 +852,8 @@ test("session readiness blockers stay separate from product corrections", () => 
     channel: "tiktok_live",
     channelAccountId: "tiktok-primary",
     items: [
-      { id: "valid-item", productId: "valid-product", sku: "BUS119976TRV", manufacturerSku: "820RL-L", reservedQty: 6 },
-      { id: "missing-mpn", productId: "draft-product", sku: "TEMP10299", reservedQty: 1 },
+      { id: "valid-item", productId: "valid-product", sku: "BUS119976TRV", manufacturerSku: "820RL-L", launchImage: "data:image/png;base64,AAAA", reservedQty: 6 },
+      { id: "missing-mpn", productId: "draft-product", sku: "TEMP10299", launchImage: "data:image/png;base64,AAAA", reservedQty: 1 },
     ],
   }, [
     { id: "valid-product", sku: "BUS119976TRV", status: "active" },
@@ -862,6 +864,46 @@ test("session readiness blockers stay separate from product corrections", () => 
   assert.deepEqual(review.session.items[0].launch.productBlockers, []);
   assert.deepEqual(review.session.items[1].launch.productBlockers, ["A manufacturer SKU or generated DataPlus DPS SKU is required as the channel merchant SKU."]);
   assert.ok(review.session.items.every((item) => item.launch.sessionBlockers.includes("Mark the session ready before publishing.")));
+});
+
+test("TikTok readiness requires a real launch image and retires stale failure text", () => {
+  const blocked = launchReadiness({
+    id: "session-photo",
+    status: "ready",
+    channel: "tiktok_live",
+    channelAccountId: "shop-1",
+    items: [{
+      id: "item-1",
+      productId: "product-1",
+      manufacturerSku: "495-3494-23R",
+      reservedQty: 1,
+      launch: {
+        status: "failed",
+        error: "TikTok-hosted product image URI is missing.",
+        jobId: "job-old",
+        jobNumber: 77,
+        updatedAt: "2026-11-30T23:28:00.000Z"
+      }
+    }]
+  }, [{ id: "product-1", sku: "BUS495-3494-23RESB", status: "active" }], {
+    reviewedAt: "2026-12-02T22:30:00.000Z"
+  });
+
+  assert.equal(blocked.session.items[0].launch.status, "blocked");
+  assert.equal(blocked.session.items[0].launch.error, "");
+  assert.match(blocked.session.items[0].launch.productBlockers[0], /session product photo/i);
+  assert.equal(blocked.session.items[0].launch.lastFailure.error, "TikTok-hosted product image URI is missing.");
+  assert.equal(blocked.session.items[0].launch.lastFailure.jobId, "job-old");
+  assert.equal(blocked.session.items[0].launch.updatedAt, "2026-12-02T22:30:00.000Z");
+
+  const ready = launchReadiness({
+    ...blocked.session,
+    items: blocked.session.items.map((item) => ({ ...item, launchImage: "data:image/png;base64,AAAA" }))
+  }, [{ id: "product-1", sku: "BUS495-3494-23RESB", status: "active" }], {
+    reviewedAt: "2026-12-02T22:31:00.000Z"
+  });
+  assert.equal(ready.session.items[0].launch.status, "ready");
+  assert.deepEqual(ready.session.items[0].launch.productBlockers, []);
 });
 
 test("channel job results persist listing identity and failed rows remain retryable", () => {
