@@ -84,6 +84,8 @@ public class LauncherActivity extends Activity {
     private static final int OUTBOUND_PHOTO_MAX_BYTES = 1_500_000;
     private static final int RETURN_PHOTO_MAX_BYTES = 900_000;
     private static final String PENDING_OUTBOUND_PHOTOS = "pending_outbound_photos";
+    private static final String LAST_USER_ACTIVITY_AT = "last_user_activity_at";
+    private static final long INACTIVITY_TIMEOUT_MS = 5 * 60 * 1000L;
 
     private final ApiClient api = new ApiClient();
     private final ApiClient photoApi = new ApiClient();
@@ -101,6 +103,8 @@ public class LauncherActivity extends Activity {
     private String screen = "loading";
     private String dashboardMode = SCREEN_RECEIVING;
     private JSONObject user;
+    private JSONArray companies = new JSONArray();
+    private JSONObject activeCompany;
     private JSONObject currentAudit;
     private String scannerWorkspaceTab = "scan";
     private JSONArray audits = new JSONArray();
@@ -134,10 +138,13 @@ public class LauncherActivity extends Activity {
     private boolean modalOpen;
     private final StringBuilder scanBuffer = new StringBuilder();
     private final Handler scannerSubmitHandler = new Handler(Looper.getMainLooper());
+    private final Handler inactivityHandler = new Handler(Looper.getMainLooper());
+    private final Runnable inactivityLogout = this::lockForInactivity;
     private Runnable pendingScannerSubmit;
     private boolean updatingScannerCapture;
     private long lastScanKeyAt;
     private long lastCompletedScanAt;
+    private long lastUserActivityAt;
     private String selectedBin = "";
     private List<JSONObject> activeBins = new ArrayList<>();
     private SharedPreferences preferences;
@@ -148,6 +155,7 @@ public class LauncherActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         preferences = getSharedPreferences("warehouse_native", MODE_PRIVATE);
+        lastUserActivityAt = preferences.getLong(LAST_USER_ACTIVITY_AT, 0L);
         configureSystemBars();
         buildShell();
         watchNetworkState();
@@ -160,16 +168,30 @@ public class LauncherActivity extends Activity {
             try { connectivityManager.unregisterNetworkCallback(networkCallback); }
             catch (Exception ignored) {}
         }
+        inactivityHandler.removeCallbacks(inactivityLogout);
         tones.release();
         super.onDestroy();
     }
 
     @Override
+    protected void onPause() {
+        if (lastUserActivityAt > 0L) preferences.edit().putLong(LAST_USER_ACTIVITY_AT, lastUserActivityAt).apply();
+        super.onPause();
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
+        resumeInactivityTimer();
         updateNetworkState();
         retryPendingOutboundPhotos();
         if (isHardwareScannerScreen()) focusScanner();
+    }
+
+    @Override
+    public void onUserInteraction() {
+        super.onUserInteraction();
+        recordUserActivity();
     }
 
     @Override
@@ -329,6 +351,10 @@ public class LauncherActivity extends Activity {
         item.setGravity(Gravity.CENTER);
         item.setTag(target);
         item.setOnClickListener(view -> {
+            if (isBuySupplyCompany() && (SCREEN_OUTBOUND.equals(target) || SCREEN_RETURNS.equals(target))) {
+                Toast.makeText(this, "This workflow is still limited to LINQ. BuySupply inventory, receiving, and audits are available.", Toast.LENGTH_LONG).show();
+                return;
+            }
             if (SCREEN_MORE.equals(target)) showMore();
             else if (SCREEN_OUTBOUND.equals(target)) showOutboundDashboard(false);
             else if (SCREEN_RETURNS.equals(target)) showReturnsDashboard(false);
@@ -365,9 +391,8 @@ public class LauncherActivity extends Activity {
         api.get("/api/auth/session", new ApiClient.Callback() {
             @Override public void onSuccess(JSONObject response) {
                 user = response.optJSONObject("user");
-                updateAccountLabel();
-                showDashboard(SCREEN_RECEIVING, true);
-                showPinSetupDialog();
+                if (!resumeInactivityTimer()) return;
+                loadCompanyContext(LauncherActivity.this::openSignedInWorkspace);
             }
             @Override public void onError(ApiClient.ApiException error) {
                 if (error.isUnauthorized()) showLogin();
@@ -379,6 +404,7 @@ public class LauncherActivity extends Activity {
     private void showLogin() {
         screen = "login";
         user = null;
+        inactivityHandler.removeCallbacks(inactivityLogout);
         refreshPinSetupBanner();
         bottomNav.setVisibility(View.GONE);
         backButton.setVisibility(View.GONE);
@@ -463,9 +489,8 @@ public class LauncherActivity extends Activity {
                 @Override public void onSuccess(JSONObject response) {
                     busy = false;
                     user = response.optJSONObject("user");
-                    updateAccountLabel();
-                    showDashboard(SCREEN_RECEIVING, true);
-                    showPinSetupDialog();
+                    startInactivityTimer();
+                    loadCompanyContext(LauncherActivity.this::openSignedInWorkspace);
                 }
                 @Override public void onError(ApiClient.ApiException error) {
                     busy = false;
@@ -485,6 +510,57 @@ public class LauncherActivity extends Activity {
         page.addView(card, Ui.matchWrap());
         scroll.addView(page);
         setScreen(scroll);
+    }
+
+    private void openSignedInWorkspace() {
+        updateAccountLabel();
+        showDashboard(SCREEN_RECEIVING, true);
+        showPinSetupDialog();
+    }
+
+    private void loadCompanyContext(Runnable continuation) {
+        api.get("/api/organization", new ApiClient.Callback() {
+            @Override public void onSuccess(JSONObject response) {
+                companies = response.optJSONArray("companies");
+                if (companies == null) companies = new JSONArray();
+                JSONObject selection = response.optJSONObject("selection");
+                String tenantId = selection == null ? "organization-default" : selection.optString("tenantId", "organization-default");
+                String companyId = selection == null ? "linq-usa" : selection.optString("companyId", "linq-usa");
+                activeCompany = null;
+                for (int index = 0; index < companies.length(); index++) {
+                    JSONObject company = companies.optJSONObject(index);
+                    if (company != null && tenantId.equals(company.optString("tenant_id")) && companyId.equals(company.optString("id"))) {
+                        activeCompany = company;
+                        break;
+                    }
+                }
+                if (activeCompany == null && companies.length() > 0) activeCompany = companies.optJSONObject(0);
+                continuation.run();
+            }
+            @Override public void onError(ApiClient.ApiException error) {
+                if (error.isUnauthorized()) showLogin();
+                else {
+                    activeCompany = null;
+                    companies = new JSONArray();
+                    continuation.run();
+                }
+            }
+        });
+    }
+
+    private String activeCompanyName() {
+        if (activeCompany == null) return "LINQ USA dba Dealsclick";
+        return activeCompany.optString("name", activeCompany.optString("id", "Company"));
+    }
+
+    private boolean warehouseCompanySupported(JSONObject company) {
+        if (company == null) return false;
+        String id = company.optString("id");
+        return "linq-usa".equals(id) || "buysupply".equals(id);
+    }
+
+    private boolean isBuySupplyCompany() {
+        return activeCompany != null && "buysupply".equals(activeCompany.optString("id"));
     }
 
     private EditText input(String hint, boolean password) {
@@ -4551,12 +4627,19 @@ public class LauncherActivity extends Activity {
         page.addView(subtitle);
 
         LinearLayout card = Ui.card(this);
-        card.addView(Ui.text(this, "DataPlus Warehouse 2.4.14", 17, Ui.TEXT, true));
+        card.addView(Ui.text(this, "DataPlus Warehouse 2.4.15", 17, Ui.TEXT, true));
         TextView device = Ui.text(this, "Optimized for G47 · Android " + Build.VERSION.RELEASE, 13, Ui.MUTED, false);
         Ui.margin(device, 0, 5, 0, 15);
         card.addView(device);
+        TextView company = Ui.text(this, "Company · " + activeCompanyName(), 13, Ui.TEXT, true);
+        Ui.margin(company, 0, 0, 0, 12);
+        card.addView(company);
+        Button switchCompany = Ui.button(this, "Switch company", false);
+        switchCompany.setOnClickListener(view -> showCompanySwitcher());
+        card.addView(switchCompany, Ui.matchWrap());
         Button full = Ui.button(this, "Open all warehouse tools", false);
         full.setOnClickListener(view -> openWeb("/warehouse/mobile"));
+        Ui.margin(full, 0, 9, 0, 0);
         card.addView(full, Ui.matchWrap());
         Button signOut = Ui.button(this, "Sign out", false);
         signOut.setTextColor(Ui.ERROR);
@@ -4573,6 +4656,7 @@ public class LauncherActivity extends Activity {
         if (SCREEN_RETURN_RECEIPT.equals(screen)) captureReturnDraftFields();
         PopupMenu menu = new PopupMenu(this, anchor);
         menu.getMenu().add("Refresh");
+        menu.getMenu().add("Switch company · " + activeCompanyName());
         if (!user.optBoolean("warehousePinConfigured")) menu.getMenu().add("Create sign-in PIN");
         menu.getMenu().add("Switch operator");
         menu.getMenu().add("Open full DataPlus");
@@ -4586,13 +4670,81 @@ public class LauncherActivity extends Activity {
                 else if (SCREEN_RETURNS.equals(screen)) showReturnsDashboard(true);
                 else if (SCREEN_SCANNER.equals(screen) && currentAudit != null) openAudit(currentAudit.optString("id"));
                 else showDashboard(dashboardMode, true);
-            } else if ("Create sign-in PIN".equals(title)) showPinSetupDialog();
+            } else if (title.startsWith("Switch company · ")) showCompanySwitcher();
+            else if ("Create sign-in PIN".equals(title)) showPinSetupDialog();
             else if ("Switch operator".equals(title)) showOperatorSwitcher();
             else if ("Open full DataPlus".equals(title)) openWeb("/warehouse/mobile");
             else if ("Sign out".equals(title)) signOut();
             return true;
         });
         menu.show();
+    }
+
+    private void showCompanySwitcher() {
+        if (busy) return;
+        busy = true;
+        api.get("/api/organization", new ApiClient.Callback() {
+            @Override public void onSuccess(JSONObject response) {
+                busy = false;
+                companies = response.optJSONArray("companies");
+                if (companies == null) companies = new JSONArray();
+                List<JSONObject> choices = new ArrayList<>();
+                for (JSONObject company : jsonObjects(companies)) if (warehouseCompanySupported(company)) choices.add(company);
+                if (choices.isEmpty()) {
+                    Toast.makeText(LauncherActivity.this, "No accessible companies are available.", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                String[] labels = new String[choices.size()];
+                for (int index = 0; index < choices.size(); index++) {
+                    JSONObject company = choices.get(index);
+                    labels[index] = company.optString("name", company.optString("id"));
+                    if (activeCompany != null && company.optString("id").equals(activeCompany.optString("id")) && company.optString("tenant_id").equals(activeCompany.optString("tenant_id"))) labels[index] += "  (current)";
+                }
+                new AlertDialog.Builder(LauncherActivity.this)
+                    .setTitle("Switch company")
+                    .setItems(labels, (dialog, which) -> switchCompany(choices.get(which)))
+                    .setNegativeButton("Cancel", null)
+                    .show();
+            }
+            @Override public void onError(ApiClient.ApiException error) {
+                busy = false;
+                if (error.isUnauthorized()) showLogin();
+                else Toast.makeText(LauncherActivity.this, error.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private void switchCompany(JSONObject company) {
+        if (company == null || busy) return;
+        if (activeCompany != null && company.optString("id").equals(activeCompany.optString("id")) && company.optString("tenant_id").equals(activeCompany.optString("tenant_id"))) return;
+        busy = true;
+        showLoading("Switching to " + company.optString("name", "company") + "…");
+        JSONObject body = new JSONObject();
+        try { body.put("tenantId", company.optString("tenant_id")).put("companyId", company.optString("id")); }
+        catch (Exception ignored) {}
+        api.post("/api/organization/select", body, new ApiClient.Callback() {
+            @Override public void onSuccess(JSONObject response) {
+                busy = false;
+                activeCompany = company;
+                currentAudit = null;
+                audits = new JSONArray();
+                warehouses = new JSONArray();
+                receivingVendors = new JSONArray();
+                outboundAudits = new JSONArray();
+                currentOutboundSession = null;
+                outboundScans = new JSONArray();
+                activeOutboundPackage = null;
+                recentReturnReceipts = new JSONArray();
+                Toast.makeText(LauncherActivity.this, "Now using " + activeCompanyName() + ".", Toast.LENGTH_SHORT).show();
+                updateAccountLabel();
+                showDashboard(SCREEN_RECEIVING, true);
+            }
+            @Override public void onError(ApiClient.ApiException error) {
+                busy = false;
+                if (error.isUnauthorized()) showLogin();
+                else showRetry("Unable to switch company", error.getMessage(), LauncherActivity.this::showCompanySwitcher);
+            }
+        });
     }
 
     private void showOperatorSwitcher() {
@@ -4699,6 +4851,7 @@ public class LauncherActivity extends Activity {
                 busy = false;
                 JSONObject nextUser = response.optJSONObject("user");
                 if (nextUser != null) user = nextUser;
+                startInactivityTimer();
                 updateAccountLabel();
                 dialog.dismiss();
                 Toast.makeText(LauncherActivity.this, "Switched to " + operator.optString("name", operator.optString("username")) + ".", Toast.LENGTH_SHORT).show();
@@ -4725,6 +4878,7 @@ public class LauncherActivity extends Activity {
     }
 
     private void signOut() {
+        inactivityHandler.removeCallbacks(inactivityLogout);
         showLoading("Signing out…");
         api.post("/api/auth/logout", new JSONObject(), new ApiClient.Callback() {
             @Override public void onSuccess(JSONObject response) { clearSession(); }
@@ -4735,6 +4889,8 @@ public class LauncherActivity extends Activity {
     private void clearSession() {
         api.clearCookies(() -> {
             user = null;
+            companies = new JSONArray();
+            activeCompany = null;
             currentAudit = null;
             audits = new JSONArray();
             warehouses = new JSONArray();
@@ -4744,7 +4900,58 @@ public class LauncherActivity extends Activity {
             activeOutboundPackage = null;
             clearReturnDraft(true);
             recentReturnReceipts = new JSONArray();
+            lastUserActivityAt = 0L;
+            preferences.edit().remove(LAST_USER_ACTIVITY_AT).apply();
             showLogin();
+        });
+    }
+
+    private void startInactivityTimer() {
+        lastUserActivityAt = System.currentTimeMillis();
+        scheduleInactivityLogout();
+    }
+
+    private void recordUserActivity() {
+        if (user == null || "login".equals(screen)) return;
+        lastUserActivityAt = System.currentTimeMillis();
+        preferences.edit().putLong(LAST_USER_ACTIVITY_AT, lastUserActivityAt).apply();
+        scheduleInactivityLogout();
+    }
+
+    private boolean resumeInactivityTimer() {
+        if (user == null || "login".equals(screen)) return true;
+        long sharedActivityAt = preferences.getLong(LAST_USER_ACTIVITY_AT, lastUserActivityAt);
+        if (sharedActivityAt > lastUserActivityAt) lastUserActivityAt = sharedActivityAt;
+        if (lastUserActivityAt <= 0L) lastUserActivityAt = System.currentTimeMillis();
+        if (System.currentTimeMillis() - lastUserActivityAt >= INACTIVITY_TIMEOUT_MS) {
+            lockForInactivity();
+            return false;
+        }
+        scheduleInactivityLogout();
+        return true;
+    }
+
+    private void scheduleInactivityLogout() {
+        inactivityHandler.removeCallbacks(inactivityLogout);
+        if (user == null || "login".equals(screen)) return;
+        long remaining = INACTIVITY_TIMEOUT_MS - (System.currentTimeMillis() - lastUserActivityAt);
+        inactivityHandler.postDelayed(inactivityLogout, Math.max(1L, remaining));
+    }
+
+    private void lockForInactivity() {
+        if (user == null || "login".equals(screen)) return;
+        long sharedActivityAt = preferences.getLong(LAST_USER_ACTIVITY_AT, lastUserActivityAt);
+        if (sharedActivityAt > lastUserActivityAt) lastUserActivityAt = sharedActivityAt;
+        if (System.currentTimeMillis() - lastUserActivityAt < INACTIVITY_TIMEOUT_MS) {
+            scheduleInactivityLogout();
+            return;
+        }
+        inactivityHandler.removeCallbacks(inactivityLogout);
+        user = null;
+        showLoading("Locked after 5 minutes of inactivity…");
+        api.post("/api/auth/logout", new JSONObject(), new ApiClient.Callback() {
+            @Override public void onSuccess(JSONObject response) { clearSession(); }
+            @Override public void onError(ApiClient.ApiException error) { clearSession(); }
         });
     }
 

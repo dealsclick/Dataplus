@@ -39,7 +39,7 @@ function useCompanyDirectory() {
     try {
       await activateCompany(company)
       const tools = window.location.pathname.startsWith('/orders/tools') || window.location.pathname === '/orders/imports'
-      window.location.assign(tools ? '/orders/tools' : '/orders')
+      window.location.assign(tools ? '/orders/tools' : `${window.location.pathname}${window.location.search}${window.location.hash}`)
     } catch (e) { setError(e instanceof Error ? e.message : 'Unable to switch company.'); setBusy(false) }
   }
   return { active, busy, directory, error, query, select, setQuery }

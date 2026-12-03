@@ -1344,7 +1344,7 @@ function InventorySkuDetailWorkspace() {
     try {
       const result = await api<{ message?: string; receipt?: { id?: string; receiptNumber?: string }; allocationPreview?: ReceiptAllocationPreview }>("/api/warehouse-receipts", {
         method: "POST",
-        body: JSON.stringify({ lookup: item.sku || sku, quantity: Number(receiveQuantity), warehouseId: receiveWarehouseId, locationBin: receiveBin, note: receiveNote, user: "Luis" }),
+        body: JSON.stringify({ lookup: item.sku || sku, quantity: Number(receiveQuantity), warehouseId: receiveWarehouseId, locationBin: receiveBin, note: receiveNote }),
       })
       toast.success(result.message || "Physical inventory received.")
       setReceiveOpen(false)
@@ -1356,7 +1356,7 @@ function InventorySkuDetailWorkspace() {
     if (!receivedAllocation) return
     setSaving(true)
     try {
-      const result = await api<{ message?: string }>(`/api/warehouse-receipts/${encodeURIComponent(receivedAllocation.receiptId)}/allocate`, { method: "POST", body: JSON.stringify({ user: "Luis" }) })
+      const result = await api<{ message?: string }>(`/api/warehouse-receipts/${encodeURIComponent(receivedAllocation.receiptId)}/allocate`, { method: "POST", body: JSON.stringify({}) })
       toast.success(result.message || "Received inventory allocated.")
       setReceivedAllocation(null)
       await load()
@@ -1379,7 +1379,7 @@ function InventorySkuDetailWorkspace() {
     try {
       const result = await api<{ preview?: InventoryAdjustmentPreview }>(`/api/inventory/${encodeURIComponent(sku)}/adjustments`, {
         method: "POST",
-        body: JSON.stringify({ warehouseId: adjustWarehouseId, targetQty: Number(adjustQuantity), reason: adjustReason, note: adjustNote, preview: true, user: "Luis" }),
+        body: JSON.stringify({ warehouseId: adjustWarehouseId, targetQty: Number(adjustQuantity), reason: adjustReason, note: adjustNote, preview: true }),
       })
       setAdjustPreview(result.preview || null)
     } catch (reason) {
@@ -1392,7 +1392,7 @@ function InventorySkuDetailWorkspace() {
     try {
       const result = await api<{ message?: string }>(`/api/inventory/${encodeURIComponent(sku)}/adjustments`, {
         method: "POST",
-        body: JSON.stringify({ warehouseId: adjustWarehouseId, targetQty: Number(adjustQuantity), reason: adjustReason, note: adjustNote, user: "Luis" }),
+        body: JSON.stringify({ warehouseId: adjustWarehouseId, targetQty: Number(adjustQuantity), reason: adjustReason, note: adjustNote }),
       })
       toast.success(result.message || "Inventory adjusted.")
       setAdjustOpen(false)

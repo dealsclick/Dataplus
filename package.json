@@ -18,6 +18,7 @@
     "android:publish": "node scripts/publish-warehouse-apk.cjs",
     "test:warehouse-apk": "node scripts/test-warehouse-apk.cjs",
     "test:warehouse-native": "node scripts/test-warehouse-native-app.cjs",
+    "test:company-warehouse": "node scripts/test-company-warehouse-operations.cjs",
     "test:pin-login": "node scripts/test-pin-login.cjs",
     "db:migrate": "node scripts/migrate-json-to-postgres.js",
     "import:product-dump": "node scripts/import-product-dump.js",

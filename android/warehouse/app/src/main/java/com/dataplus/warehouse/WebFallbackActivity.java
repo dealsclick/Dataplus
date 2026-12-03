@@ -26,6 +26,8 @@ import java.util.Arrays;
 public final class WebFallbackActivity extends Activity {
     static final String EXTRA_PATH = "dataplus_path";
     private static final int CAMERA_REQUEST_CODE = 2417;
+    private static final String SESSION_PREFERENCES = "warehouse_native";
+    private static final String LAST_USER_ACTIVITY_AT = "last_user_activity_at";
     private static final Uri TRUSTED_ORIGIN = Uri.parse(ApiClient.BASE_URL);
 
     private WebView webView;
@@ -36,6 +38,14 @@ public final class WebFallbackActivity extends Activity {
         super.onCreate(savedInstanceState);
         buildScreen();
         webView.loadUrl(safeDataPlusUrl(getIntent().getStringExtra(EXTRA_PATH)));
+    }
+
+    @Override
+    public void onUserInteraction() {
+        super.onUserInteraction();
+        getSharedPreferences(SESSION_PREFERENCES, MODE_PRIVATE).edit()
+            .putLong(LAST_USER_ACTIVITY_AT, System.currentTimeMillis())
+            .apply();
     }
 
     @Override
@@ -111,7 +121,7 @@ public final class WebFallbackActivity extends Activity {
 
         webView = new WebView(this);
         WebSettings settings = webView.getSettings();
-        settings.setUserAgentString(settings.getUserAgentString() + " DataPlusWarehouse/2.4.14");
+        settings.setUserAgentString(settings.getUserAgentString() + " DataPlusWarehouse/2.4.15");
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(false);

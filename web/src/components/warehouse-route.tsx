@@ -1037,7 +1037,7 @@ function ManualReceivingPanel({ mobile = false }: { mobile?: boolean } = {}) {
     if ((mobile && !selectedWarehouse) || busy || !lookup.trim() || !Number.isFinite(Number(quantity)) || Number(quantity) <= 0 || (selectedWarehouse?.requireBinValidation === true && !locationBin)) return
     setBusy(true)
     try {
-      const result = await api<{ receipt?: Record<string, unknown>; message?: string }>("/api/warehouse-receipts", { method: "POST", body: JSON.stringify({ lookup, quantity: Number(quantity), warehouseName: warehouse, locationBin, note, user: "Warehouse" }) })
+      const result = await api<{ receipt?: Record<string, unknown>; message?: string }>("/api/warehouse-receipts", { method: "POST", body: JSON.stringify({ lookup, quantity: Number(quantity), warehouseId: selectedWarehouse?.id, warehouseName: selectedWarehouse?.name || warehouse, locationBin, note }) })
       toast.success(result.message || "Manual receipt posted.")
       setLookup("")
       setQuantity("1")

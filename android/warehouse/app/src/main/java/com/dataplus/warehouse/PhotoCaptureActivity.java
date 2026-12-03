@@ -52,6 +52,8 @@ public final class PhotoCaptureActivity extends Activity {
 
     private static final int CAMERA_PERMISSION_REQUEST = 7402;
     private static final String CAMERA_PREFERENCE = "warehouse.package-photo-camera-id.v1";
+    private static final String SESSION_PREFERENCES = "warehouse_native";
+    private static final String LAST_USER_ACTIVITY_AT = "last_user_activity_at";
     private TextureView textureView;
     private Button captureButton;
     private Button cameraButton;
@@ -86,6 +88,14 @@ public final class PhotoCaptureActivity extends Activity {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         buildCameraUi();
+    }
+
+    @Override
+    public void onUserInteraction() {
+        super.onUserInteraction();
+        getSharedPreferences(SESSION_PREFERENCES, MODE_PRIVATE).edit()
+            .putLong(LAST_USER_ACTIVITY_AT, System.currentTimeMillis())
+            .apply();
     }
 
     private void buildCameraUi() {

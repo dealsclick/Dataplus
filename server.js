@@ -96,7 +96,7 @@ const companyHandler = createCompanyHandler({
 });
 const { createCompanyOperationsHandler } = require("./lib/company-operations-http");
 const companyOperationsHandler = createCompanyOperationsHandler({
-  store: companyStore, selection: companySelection, sendJson, sendHtml, parseBody,
+  store: companyStore, selection: companySelection, sendJson, sendHtml, sendCsv, rowsToCsv, parseBody,
   normalizeDraft: normalizeOrderDraft, buildOrder: buildOrderFromDraft,
   exportDraft: sendOrderDraftExport,
   quoteUps: (input) => upsRating.shopRates(input, process.env, carrierCredentials.getUps()),
@@ -105,6 +105,7 @@ const companyOperationsHandler = createCompanyOperationsHandler({
   quoteEcho: quoteCompanyEcho,
   purchaseUps: (input) => upsRating.createShipment(input, process.env, carrierCredentials.getUps()),
   validateAddress: validateCompanyQuoteAddress,
+  verifyWarehouseAuditAdmin: (body, user) => verifyWarehouseAuditAdminAccess(readSystemSettingsStore(dbCache.data?.systemSettings || {}), body, user),
   competitorProducts,
   competitorInspectOptions: async () => ({ scrapeGraph: getScrapeGraphRuntimeConfig(await readRuntimeSystemSettings(dbCache.data?.systemSettings || {})) }),
   createCompetitorDraftProduct: createQuoteCompetitorDraftProduct,
@@ -59824,8 +59825,9 @@ async function handleApi(req, res) {
     const user = currentAuthUser(req, settings);
     if (user) touchAuthSession(req);
     const featureAccess = user ? await authFeatureAccess(user) : [];
+    const selectedCompany = user ? companySelection(req) || { tenantId: LEGACY_TENANT, companyId: LEGACY_COMPANY } : null;
     return sendJson(res, user ? 200 : 401, user
-      ? { authenticated: true, user: publicAuthUser(user, featureAccess), permissionAreas: AUTH_PERMISSION_AREAS }
+      ? { authenticated: true, user: publicAuthUser(user, featureAccess), permissionAreas: AUTH_PERMISSION_AREAS, selection: selectedCompany }
       : { authenticated: false, permissionAreas: AUTH_PERMISSION_AREAS });
   }
 
@@ -59917,11 +59919,15 @@ async function handleApi(req, res) {
       return sendJson(res, 401, { error: credentialType === "pin" ? "Invalid username or PIN." : "Invalid username or password." });
     }
     clearAuthLoginFailures(failureKey);
+    const previousToken = requestSessionToken(req);
     const token = crypto.randomBytes(32).toString("base64url");
     const sessions = readAuthSessions();
+    const previousScope = previousToken ? sessions[authSessionStorageKey(previousToken)]?.companyScope : null;
+    const companyScope = previousScope || { tenantId: LEGACY_TENANT, companyId: LEGACY_COMPANY };
     const signedInAt = new Date().toISOString();
     sessions[authSessionStorageKey(token)] = {
       userId: user.id,
+      companyScope,
       sessionType: credentialType === "pin" ? "warehouse_pin" : "password",
       createdAt: signedInAt,
       lastSeenAt: signedInAt,
@@ -59937,8 +59943,8 @@ async function handleApi(req, res) {
     if (dbCache.data) dbCache.data.systemSettings = systemSettings;
     setAuthCookie(res, token, credentialType === "pin" ? 12 * 60 * 60 : 14 * 24 * 60 * 60);
     const nextUser = systemSettings.systemUsers.find((candidate) => candidate.id === user.id) || user;
-    void recordUserActivity(req, nextUser, { eventType: "sign_in", action: credentialType === "pin" ? "Signed in with PIN" : "Signed in", sessionId: authSessionPublicId(token), scope: { tenantId: LEGACY_TENANT, companyId: LEGACY_COMPANY } });
-    return sendJson(res, 200, { authenticated: true, user: publicAuthUser(nextUser, await authFeatureAccess(nextUser)), permissionAreas: AUTH_PERMISSION_AREAS });
+    void recordUserActivity(req, nextUser, { eventType: "sign_in", action: credentialType === "pin" ? "Signed in with PIN" : "Signed in", sessionId: authSessionPublicId(token), scope: companyScope });
+    return sendJson(res, 200, { authenticated: true, user: publicAuthUser(nextUser, await authFeatureAccess(nextUser)), permissionAreas: AUTH_PERMISSION_AREAS, selection: companyScope });
   }
 
   if (req.method === "POST" && url.pathname === "/api/auth/logout") {

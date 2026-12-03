@@ -56,6 +56,7 @@ jobs:
         run: |
           createdb --host=127.0.0.1 --username=postgres dataplus_company_test
           node scripts/test-company-workspaces.cjs
+          node scripts/test-company-warehouse-operations.cjs
       - name: Run resumable supplier coverage test
         env:
           PGPASSWORD: postgres
