@@ -560,7 +560,7 @@ type ReceivingPurchaseOrder = {
   activeReceivingAudit?: { auditId?: string; auditNumber?: string; startedAt?: string; startedBy?: string; activeReceivers?: Array<{ user?: string; lastActiveAt?: string }> } | null
 }
 
-function InboundReceivingLauncher({ mobile = false, operatorName = "Warehouse" }: { mobile?: boolean; operatorName?: string } = {}) {
+function InboundReceivingLauncher({ mobile = false, operatorName = "" }: { mobile?: boolean; operatorName?: string } = {}) {
   const [open, setOpen] = useState(false)
   const [warehouses, setWarehouses] = useState<Array<{ id?: string; name?: string }>>([])
   const [warehouseId, setWarehouseId] = useState("")
@@ -1155,7 +1155,7 @@ function AuditSupplierCell({ auditId, auditStatus, line, onLineUpdate }: { audit
     try {
       const result = await api<{ line?: Record<string, unknown>; selection?: AuditSupplierOption; message?: string }>(`/api/warehouse-audits/${encodeURIComponent(auditId)}/lines/${encodeURIComponent(lineKey)}/supplier`, {
         method: "POST",
-        body: JSON.stringify({ supplierKey, user: "Luis" }),
+        body: JSON.stringify({ supplierKey }),
       })
       const selected = result.selection
       const nextLine = result.line || (selected ? {
@@ -1463,7 +1463,7 @@ function WarehouseAuditPanel({
   createOnly = false,
   mobile = false,
   installedApp = false,
-  operatorName = "Luis",
+  operatorName = "",
 }: {
   auditId?: string;
   createOnly?: boolean;
@@ -2034,7 +2034,7 @@ function WarehouseAuditPanel({
     try {
       const result = await api<{ audit?: Record<string, unknown>; summary?: Record<string, unknown>; message?: string }>(
         `/api/warehouse-audits/${encodeURIComponent(String(resumedAudit.id))}/found-stock-import`,
-        { method: "POST", body: JSON.stringify({ csv: foundStockCsv, fileName: foundStockFileName, includeAlreadyListed: includeAlreadyListedFoundStock, user: auditOwner || "Luis" }) },
+        { method: "POST", body: JSON.stringify({ csv: foundStockCsv, fileName: foundStockFileName, includeAlreadyListed: includeAlreadyListedFoundStock, user: auditOwner || operatorName }) },
       );
       applyAuditUpdate(result.audit || resumedAudit);
       setFoundStockCsv("");
@@ -2600,7 +2600,7 @@ function WarehouseAuditPanel({
         `/api/warehouse-audits/${encodeURIComponent(String(resumedAudit.id))}/manual-item`,
         {
           method: "POST",
-          body: JSON.stringify({ ...manualUnknown, photoDataUrls: manualPhotoUrls, user: "Luis" }),
+          body: JSON.stringify({ ...manualUnknown, photoDataUrls: manualPhotoUrls, user: operatorName }),
         },
       );
       applyAuditUpdate(result.audit || resumedAudit);
@@ -2820,7 +2820,7 @@ function WarehouseAuditPanel({
     try {
       const result = await api<{ audit?: Record<string, unknown>; message?: string }>(
         `/api/warehouse-audits/${encodeURIComponent(String(resumedAudit.id))}/return-to-count`,
-        { method: "POST", body: JSON.stringify({ user: "Luis", note }) },
+        { method: "POST", body: JSON.stringify({ user: operatorName, note }) },
       );
       setActive(result.audit || null);
       toast.success(result.message || "Warehouse audit returned to counting.");
@@ -2849,7 +2849,7 @@ function WarehouseAuditPanel({
     try {
       const result = await api<{ audit?: Record<string, unknown>; message?: string }>(
         `/api/warehouse-audits/${encodeURIComponent(String(resumedAudit.id))}/lines/${encodeURIComponent(auditLineKey(countEditLine))}/count`,
-        { method: "POST", body: JSON.stringify({ countedQty, locationBin: countEditBin, note: countEditNote, user: "Luis" }) },
+        { method: "POST", body: JSON.stringify({ countedQty, locationBin: countEditBin, note: countEditNote, user: operatorName }) },
       );
       applyAuditUpdate(result.audit || resumedAudit);
       setCountEditLine(null);
@@ -2926,7 +2926,7 @@ function WarehouseAuditPanel({
     try {
       const result = await api<{ audit?: Record<string, unknown>; message?: string }>(
         `/api/warehouse-audits/${encodeURIComponent(String(resumedAudit.id))}`,
-        { method: "PATCH", body: JSON.stringify({ reason: purposeDraft, supplierId: isReceivingAuditReason(purposeDraft) ? receivingSupplierId : "", supplierName: isReceivingAuditReason(purposeDraft) ? receivingSupplier : "", externalPurchaseOrderNumber: purposeDraft === "external_po_receipt" ? externalPurchaseOrderNumber.trim() : "", user: auditOwner || "Luis" }) },
+        { method: "PATCH", body: JSON.stringify({ reason: purposeDraft, supplierId: isReceivingAuditReason(purposeDraft) ? receivingSupplierId : "", supplierName: isReceivingAuditReason(purposeDraft) ? receivingSupplier : "", externalPurchaseOrderNumber: purposeDraft === "external_po_receipt" ? externalPurchaseOrderNumber.trim() : "", user: auditOwner || operatorName }) },
       );
       applyAuditUpdate(result.audit || resumedAudit);
       setPurposeEditorOpen(false);

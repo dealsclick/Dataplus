@@ -2270,7 +2270,7 @@ function ProductInventoryAdjustmentDialog({ sku, row, onOpenChange, onAdjusted }
     try {
       const result = await api<{ preview?: InventoryAdjustmentPreview; item?: ProductItem; message?: string }>(`/api/inventory/${encodeURIComponent(sku)}/adjustments`, {
         method: "POST",
-        body: JSON.stringify({ warehouseId: row.warehouseId, targetQty: targetNumber, reason, note, preview: previewOnly, user: "Luis" }),
+        body: JSON.stringify({ warehouseId: row.warehouseId, targetQty: targetNumber, reason, note, preview: previewOnly }),
       })
       if (previewOnly) setPreview(result.preview || null)
       else {

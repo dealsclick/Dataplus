@@ -97,7 +97,12 @@ async function invoke(path, method = 'GET', body) {
   assert.equal(result.status, 200)
   assert.equal(result.data.audit.countedQty, 2)
 
-  result = await invoke(`/api/warehouse-audits/${auditId}/complete`, 'POST', { user: user.name })
+  result = await invoke('/api/purchase-orders/po-1/receive', 'POST', { warehouseId: 'buy-wh', sourceAuditId: auditId, sourceAuditNumber: 'CA-000001', items: [{ sku: 'BUY-1', lineIndex: 0, qtyReceived: 2 }], user: user.name })
+  assert.equal(result.status, 200)
+  const purchaseOrderReceiptId = result.data.receipt.id
+  assert.equal(result.data.purchaseOrder.status, 'received')
+
+  result = await invoke(`/api/warehouse-audits/${auditId}/complete`, 'POST', { user: user.name, sourceReceiptId: purchaseOrderReceiptId })
   assert.equal(result.status, 200)
   assert.equal(result.data.audit.status, 'completed')
   assert.equal(result.data.receipt.items[0].qtyReceived, 2)
