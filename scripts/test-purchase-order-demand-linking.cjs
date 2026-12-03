@@ -4,6 +4,8 @@ const {
   createSupplierPurchaseOrdersFromOrders,
   alignPurchaseOrderLinesToVendor,
   linkCustomerOrdersToPurchaseOrder,
+  purchaseOrderOrderReassignmentOptions,
+  reassignPurchaseOrderCustomerOrder,
   repairStalePurchaseDemandLinks,
   reopenPurchaseRequirementsForPurchaseOrder
 } = require("../server");
@@ -208,6 +210,110 @@ function baseDb() {
   assert.equal(po.items[2].vendorSku, "123456", "saving an unchanged supplier must preserve an existing supplier SKU");
   assert.equal(po.items[2].supplierAssignmentReviewRequired, false);
   assert.equal(alignment.reviewLines.length, 1);
+}
+
+{
+  const db = baseDb();
+  const sourcePo = {
+    id: "po-reassign-source",
+    poNumber: "PO#500",
+    status: "draft",
+    type: "customer_demand",
+    inventoryPurpose: "customer_orders",
+    vendorId: "true-value",
+    supplier: "True Value",
+    warehouseId: "si2",
+    warehouseName: "Staten Island 2",
+    orderIds: ["order-move", "order-stay"],
+    orderNumbers: ["90500", "90501"],
+    items: [{
+      sku: "BUS-MOVE",
+      title: "Move test",
+      qty: 2,
+      customerDemandQty: 2,
+      purchaseMultiple: 1,
+      orderId: "order-move",
+      orderNumber: "90500",
+      routeId: "route-move",
+      purchaseDemandLinks: [
+        { orderId: "order-move", orderNumber: "90500", routeId: "route-move", qty: 1 },
+        { orderId: "order-stay", orderNumber: "90501", routeId: "route-stay", qty: 1 }
+      ],
+      receivedQty: 0,
+      unitCost: 10
+    }],
+    timeline: []
+  };
+  const movedOrder = orderFixture("order-move", "90500", "BUS-MOVE", { routes: [purchaseRoute("route-move", "BUS-MOVE", sourcePo)], purchaseOrderIds: [sourcePo.id], purchaseOrderNumbers: [sourcePo.poNumber] });
+  const stayingOrder = orderFixture("order-stay", "90501", "BUS-MOVE", { routes: [purchaseRoute("route-stay", "BUS-MOVE", sourcePo)], purchaseOrderIds: [sourcePo.id], purchaseOrderNumbers: [sourcePo.poNumber] });
+  db.orders = [movedOrder, stayingOrder];
+  db.purchaseOrders = [sourcePo];
+  db.purchaseRequirements = [{ id: "req-move", routeId: "route-move", status: "converted", purchaseOrderId: sourcePo.id, purchaseOrderNumber: sourcePo.poNumber }];
+
+  const result = reassignPurchaseOrderCustomerOrder(db, sourcePo, movedOrder, { mode: "unlink_only", reason: "Buyer selected another source", user: "Test buyer" });
+  assert.equal(result.mode, "unlink_only");
+  assert.equal(sourcePo.items.length, 1);
+  assert.equal(sourcePo.items[0].qty, 1, "editable draft supplier quantity should follow its remaining linked demand");
+  assert.deepEqual(sourcePo.items[0].linkedOrderIds, [stayingOrder.id]);
+  assert.equal(movedOrder.fulfillmentRoutes[0].status, "buyer_review");
+  assert.equal(movedOrder.fulfillmentRoutes[0].purchaseOrderId, "");
+  assert.equal(db.purchaseRequirements[0].status, "buyer_review");
+  assert.equal(sourcePo.timeline.at(-1).type, "customer_demand_unlinked");
+}
+
+{
+  const db = baseDb();
+  const sourcePo = {
+    id: "po-committed-source",
+    poNumber: "PO#501",
+    status: "submitted",
+    type: "customer_demand",
+    inventoryPurpose: "customer_orders",
+    vendorId: "true-value",
+    supplier: "True Value",
+    warehouseId: "si2",
+    warehouseName: "Staten Island 2",
+    submittedAt: "2026-12-01T12:00:00.000Z",
+    items: [{ sku: "BUS-COMMITTED", qty: 1, customerDemandQty: 1, orderId: "order-committed", orderNumber: "90502", routeId: "route-committed", purchaseDemandLinks: [{ orderId: "order-committed", orderNumber: "90502", routeId: "route-committed", qty: 1 }], receivedQty: 0 }],
+    timeline: []
+  };
+  const order = orderFixture("order-committed", "90502", "BUS-COMMITTED", { routes: [purchaseRoute("route-committed", "BUS-COMMITTED", sourcePo)], purchaseOrderIds: [sourcePo.id], purchaseOrderNumbers: [sourcePo.poNumber] });
+  db.orders = [order];
+  db.purchaseOrders = [sourcePo];
+  const preview = purchaseOrderOrderReassignmentOptions(db, sourcePo, order);
+  assert.equal(preview.canReassign, true);
+  assert.equal(preview.sourceQuantityWillRemain, true);
+  assert.throws(() => reassignPurchaseOrderCustomerOrder(db, sourcePo, order, { mode: "new_vendor_po", reason: "Supplier change", user: "Test buyer" }), /original supplier quantity will remain/i);
+  assert.equal(order.fulfillmentRoutes[0].purchaseOrderId, sourcePo.id, "a failed acknowledgement check must not mutate the order");
+}
+
+{
+  const db = baseDb();
+  const sourcePo = { id: "po-existing-source", poNumber: "PO#502", status: "draft", type: "customer_demand", inventoryPurpose: "customer_orders", vendorId: "true-value", supplier: "True Value", warehouseId: "si2", warehouseName: "Staten Island 2", items: [{ sku: "BUS-TARGET", title: "Target test", qty: 1, customerDemandQty: 1, purchaseMultiple: 1, orderId: "order-target", orderNumber: "90503", routeId: "route-target", purchaseDemandLinks: [{ orderId: "order-target", orderNumber: "90503", routeId: "route-target", qty: 1 }], receivedQty: 0, unitCost: 12 }], timeline: [] };
+  const targetPo = { id: "po-existing-target", poNumber: "PO#503", status: "draft", type: "customer_demand", inventoryPurpose: "customer_orders", vendorId: "true-value", supplier: "True Value", warehouseId: "si2", warehouseName: "Staten Island 2", items: [], orderIds: [], orderNumbers: [], timeline: [] };
+  const order = orderFixture("order-target", "90503", "BUS-TARGET", { routes: [purchaseRoute("route-target", "BUS-TARGET", sourcePo)], purchaseOrderIds: [sourcePo.id], purchaseOrderNumbers: [sourcePo.poNumber] });
+  db.orders = [order];
+  db.purchaseOrders = [sourcePo, targetPo];
+  const result = reassignPurchaseOrderCustomerOrder(db, sourcePo, order, { mode: "existing_po", targetPurchaseOrderId: targetPo.id, reason: "Consolidate supplier demand", user: "Test buyer" });
+  assert.equal(result.purchaseOrders[0].id, targetPo.id);
+  assert.equal(sourcePo.status, "superseded");
+  assert.equal(order.fulfillmentRoutes[0].purchaseOrderId, targetPo.id);
+  assert.equal(targetPo.items.length, 1);
+}
+
+{
+  const db = baseDb();
+  db.vendors[0].purchaseOrderRules.dropShipEnabled = true;
+  const sourcePo = { id: "po-dropship-source", poNumber: "PO#504", status: "draft", type: "customer_demand", inventoryPurpose: "customer_orders", vendorId: "true-value", supplier: "True Value", warehouseId: "si2", warehouseName: "Staten Island 2", items: [{ sku: "BUS-DROP", title: "Dropship test", qty: 1, customerDemandQty: 1, purchaseMultiple: 1, orderId: "order-drop", orderNumber: "90504", routeId: "route-drop", purchaseDemandLinks: [{ orderId: "order-drop", orderNumber: "90504", routeId: "route-drop", qty: 1 }], receivedQty: 0, unitCost: 15 }], timeline: [] };
+  const order = orderFixture("order-drop", "90504", "BUS-DROP", { routes: [purchaseRoute("route-drop", "BUS-DROP", sourcePo)], purchaseOrderIds: [sourcePo.id], purchaseOrderNumbers: [sourcePo.poNumber] });
+  order.address = { name: "Test Buyer", line1: "1 Main St", city: "Orlando", state: "FL", postalCode: "32801", country: "US" };
+  db.orders = [order];
+  db.purchaseOrders = [sourcePo];
+  const result = reassignPurchaseOrderCustomerOrder(db, sourcePo, order, { mode: "dropship", reason: "Ship directly to customer", user: "Test buyer" });
+  assert.equal(result.purchaseOrders.length, 1);
+  assert.equal(result.purchaseOrders[0].fulfillmentMode, "dropship_per_order");
+  assert.equal(result.purchaseOrders[0].directToCustomer, true);
+  assert.equal(order.fulfillmentRoutes[0].purchaseOrderId, result.purchaseOrders[0].id);
 }
 
 console.log("Purchase-order demand linking checks passed.");

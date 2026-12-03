@@ -16785,6 +16785,266 @@ function linkCustomerOrdersToPurchaseOrder(db, po, orders = [], options = {}) {
   return { purchaseOrder: po, orders, results, linkedLineCount, linkedOrderCount, repairedOrderCount: staleLinkRepair.orders.length };
 }
 
+function purchaseOrderOrderReassignmentOptions(db, po, order) {
+  const poId = String(po.id || "");
+  const poNumber = String(po.poNumber || "");
+  const routeMatches = (route) => String(route.purchaseOrderId || "") === poId
+    || (poNumber && String(route.purchaseOrderNumber || "").toLowerCase() === poNumber.toLowerCase());
+  const linkedRoutes = (order.fulfillmentRoutes || []).filter(routeMatches);
+  const routeIds = new Set(linkedRoutes.map((route) => String(route.id || "")).filter(Boolean));
+  const linkedLines = (po.items || []).filter((line) => {
+    const demandLinks = Array.isArray(line.purchaseDemandLinks) ? line.purchaseDemandLinks : [];
+    return String(line.orderId || "") === String(order.id || "")
+      || routeIds.has(String(line.routeId || ""))
+      || demandLinks.some((link) => String(link.orderId || "") === String(order.id || "") || routeIds.has(String(link.routeId || "")));
+  });
+  const terminalRoute = linkedRoutes.find((route) => ["received", "shipped", "fulfilled", "delivered", "closed"].includes(String(route.status || "").toLowerCase()));
+  const receivedLine = linkedLines.find((line) => Number(line.receivedQty || 0) > 0);
+  const status = String(po.status || "draft").toLowerCase();
+  const blockedReason = TERMINAL_PURCHASE_DEMAND_PO_STATUSES.has(status)
+    ? `${po.poNumber || "This PO"} is ${status} and its order links are historical.`
+    : terminalRoute
+      ? "This order already has received, shipped, or completed demand on the PO."
+      : receivedLine
+        ? `${receivedLine.sku || "A linked line"} already has received quantity and cannot be reassigned.`
+        : !linkedRoutes.length
+          ? "No active purchasing route from this order is linked to the PO."
+          : "";
+  const sourceEditable = purchaseOrderCanReleaseWaitingDemand(po);
+  const sourceQuantityWillRemain = !sourceEditable || linkedLines.some((line) => {
+    const links = Array.isArray(line.purchaseDemandLinks) ? line.purchaseDemandLinks : [];
+    return line.customerDemandQty === undefined || !links.length;
+  });
+  const sourcePurpose = purchaseOrderPurposeForRecord(po);
+  const sourceVendorId = String(po.vendorId || "");
+  const sourceSupplier = String(po.supplier || "").trim().toLowerCase();
+  const openPurchaseOrders = (db.purchaseOrders || [])
+    .filter((candidate) => String(candidate.id || "") !== poId && !TERMINAL_PURCHASE_DEMAND_PO_STATUSES.has(String(candidate.status || "").toLowerCase()))
+    .map((candidate) => {
+      const candidatePurpose = purchaseOrderPurposeForRecord(candidate);
+      const sameSupplier = sourceVendorId && candidate.vendorId
+        ? String(candidate.vendorId) === sourceVendorId
+        : String(candidate.supplier || "").trim().toLowerCase() === sourceSupplier;
+      const samePurpose = candidatePurpose.inventoryPurpose === sourcePurpose.inventoryPurpose
+        && candidatePurpose.liveChannel === sourcePurpose.liveChannel;
+      const directToCustomer = isDropshipPurchaseOrder(candidate);
+      const editable = purchaseOrderCanReleaseWaitingDemand(candidate);
+      const unavailableReason = directToCustomer
+        ? "Use Convert to dropship for a direct-to-customer PO."
+        : !sameSupplier
+          ? `This PO belongs to ${candidate.supplier || "another supplier"}.`
+          : !samePurpose
+            ? `This PO is for ${candidatePurpose.liveChannelLabel || candidatePurpose.inventoryPurposeLabel}.`
+            : !editable
+              ? "This PO was already sent or is no longer editable."
+              : "";
+      return {
+        id: candidate.id,
+        poNumber: candidate.poNumber,
+        status: candidate.status || "draft",
+        supplier: candidate.supplier || "Unassigned supplier",
+        warehouseName: candidate.warehouseName || (directToCustomer ? "Direct to customer" : "Unassigned warehouse"),
+        units: Number(candidate.totalUnits || (candidate.items || []).reduce((sum, line) => sum + Number(line.qty || 0), 0)),
+        updatedAt: candidate.updatedAt || candidate.createdAt || "",
+        canSelect: !unavailableReason,
+        unavailableReason
+      };
+    })
+    .sort((left, right) => Number(right.canSelect) - Number(left.canSelect)
+      || new Date(String(right.updatedAt || 0)).getTime() - new Date(String(left.updatedAt || 0)).getTime());
+  const vendor = findVendorById(db, po.vendorId) || findVendorByName(db, po.supplier);
+  let dropshipUnavailableReason = "";
+  if (!vendor) dropshipUnavailableReason = "The current supplier profile could not be found.";
+  else if (vendor.purchaseOrderRules?.dropShipEnabled !== true) dropshipUnavailableReason = `${vendor.name || po.supplier || "This supplier"} is not enabled for dropshipping.`;
+  else {
+    try { requireDropshipAddress(order); } catch (error) { dropshipUnavailableReason = error instanceof Error ? error.message : String(error); }
+  }
+  return {
+    purchaseOrderId: po.id,
+    poNumber: po.poNumber,
+    orderId: order.id,
+    orderNumber: order.orderNumber || order.id,
+    supplier: po.supplier || "Unassigned supplier",
+    sourceStatus: status,
+    sourceEditable,
+    sourceQuantityWillRemain,
+    sourceCommitted: purchaseOrderHasSubmissionRecord(po) || !sourceEditable,
+    canReassign: !blockedReason,
+    blockedReason,
+    routeIds: [...routeIds],
+    linkedItems: linkedLines.map((line) => ({
+      sku: line.sku || "",
+      title: line.title || line.sku || "Item",
+      qty: Math.max(0, Number((line.purchaseDemandLinks || []).find((link) => String(link.orderId || "") === String(order.id || ""))?.qty || line.customerDemandQty || line.qty || 0)),
+      receivedQty: Math.max(0, Number(line.receivedQty || 0))
+    })),
+    openPurchaseOrders,
+    dropshipAvailable: !dropshipUnavailableReason,
+    dropshipUnavailableReason
+  };
+}
+
+function releaseCustomerOrderFromPurchaseOrder(db, po, order, input = {}) {
+  const preview = purchaseOrderOrderReassignmentOptions(db, po, order);
+  if (!preview.canReassign) throw new Error(preview.blockedReason || "This order cannot be unlinked from the purchase order.");
+  const now = new Date().toISOString();
+  const user = String(input.user || "Buyer");
+  const reason = String(input.reason || "").trim();
+  const routeIds = new Set(preview.routeIds.map(String));
+  const sourceEditable = preview.sourceEditable;
+  const nextItems = [];
+  let removedLinkCount = 0;
+  let adjustedSupplierQuantity = false;
+  for (const line of po.items || []) {
+    const links = Array.isArray(line.purchaseDemandLinks) ? line.purchaseDemandLinks : [];
+    const directMatch = String(line.orderId || "") === String(order.id || "") || routeIds.has(String(line.routeId || ""));
+    const matchingLinks = links.filter((link) => String(link.orderId || "") === String(order.id || "") || routeIds.has(String(link.routeId || "")));
+    if (!directMatch && !matchingLinks.length) {
+      nextItems.push(line);
+      continue;
+    }
+    if (Number(line.receivedQty || 0) > 0) throw new Error(`${line.sku || "A linked line"} already has received quantity and cannot be reassigned.`);
+    const remainingLinks = links.filter((link) => !matchingLinks.includes(link));
+    removedLinkCount += Math.max(1, matchingLinks.length);
+    if (sourceEditable && line.customerDemandQty !== undefined && links.length) {
+      const remainingDemand = remainingLinks.reduce((sum, link) => sum + Math.max(0, Number(link.qty || 0)), 0);
+      adjustedSupplierQuantity = true;
+      if (remainingDemand <= 0) continue;
+      const purchaseMultiple = Math.max(1, Number(line.purchaseMultiple || line.supplierPurchaseMultiple || 1));
+      line.customerDemandQty = remainingDemand;
+      line.qty = supplierPurchaseQuantity(remainingDemand, purchaseMultiple);
+      line.purchaseSurplusQty = Math.max(0, Number(line.qty || 0) - remainingDemand);
+    }
+    line.purchaseDemandLinks = remainingLinks;
+    line.linkedOrderIds = [...new Set(remainingLinks.map((link) => link.orderId).filter(Boolean))];
+    line.linkedOrderNumbers = [...new Set(remainingLinks.map((link) => link.orderNumber).filter(Boolean))];
+    if (directMatch) {
+      const replacement = remainingLinks[0];
+      if (replacement) {
+        line.orderId = replacement.orderId || "";
+        line.orderNumber = replacement.orderNumber || "";
+        line.routeId = replacement.routeId || "";
+      } else {
+        line.orderId = "";
+        line.orderNumber = "";
+        line.routeId = "";
+      }
+    }
+    nextItems.push(line);
+  }
+  po.items = nextItems;
+  if (sourceEditable && adjustedSupplierQuantity && po.items.length) {
+    recalculateWaitingPurchaseOrder(db, po, findVendorById(db, po.vendorId) || findVendorByName(db, po.supplier));
+  }
+  const remainingDemandLinks = (po.items || []).flatMap((line) => [
+    line.orderId ? { orderId: line.orderId, orderNumber: line.orderNumber } : null,
+    ...(Array.isArray(line.purchaseDemandLinks) ? line.purchaseDemandLinks : [])
+  ]).filter(Boolean);
+  po.orderIds = [...new Set(remainingDemandLinks.map((link) => link.orderId).filter(Boolean))];
+  po.orderNumbers = [...new Set(remainingDemandLinks.map((link) => link.orderNumber).filter(Boolean))];
+  if (!po.items.length && sourceEditable) {
+    po.status = String(input.mode || "") === "unlink_only" ? "canceled" : "superseded";
+    po.workflowStage = "history";
+  }
+  for (const route of order.fulfillmentRoutes || []) {
+    if (!routeIds.has(String(route.id || ""))) continue;
+    route.purchaseOrderReassignments = [...(Array.isArray(route.purchaseOrderReassignments) ? route.purchaseOrderReassignments : []), {
+      purchaseOrderId: po.id, purchaseOrderNumber: po.poNumber, mode: input.mode || "unlink_only", reason, changedAt: now, changedBy: user
+    }].slice(-25);
+    route.purchaseOrderId = "";
+    route.purchaseOrderNumber = "";
+    route.purchaseGroupId = "";
+    route.status = "buyer_review";
+    route.reviewReason = `Unlinked from ${po.poNumber || "purchase order"}: ${reason}`;
+    route.updatedAt = now;
+    const requirement = (db.purchaseRequirements || []).find((candidate) => String(candidate.routeId || "") === String(route.id || ""));
+    if (requirement) {
+      requirement.status = "buyer_review";
+      requirement.purchaseOrderId = "";
+      requirement.purchaseOrderNumber = "";
+      requirement.reviewReason = route.reviewReason;
+      requirement.updatedAt = now;
+    }
+  }
+  order.purchaseOrderIds = (order.purchaseOrderIds || []).filter((id) => String(id || "") !== String(po.id || ""));
+  order.purchaseOrderNumbers = (order.purchaseOrderNumbers || []).filter((number) => String(number || "").toLowerCase() !== String(po.poNumber || "").toLowerCase());
+  if (!(order.fulfillmentRoutes || []).some((route) => route.purchaseOrderId)) order.purchaseGroupId = "";
+  recalculateOrderOperationalStatus(order);
+  order.updatedAt = now;
+  po.updatedAt = now;
+  addPoTimeline(po, {
+    type: "customer_demand_unlinked",
+    title: "Customer order unlinked",
+    message: `Order ${order.orderNumber || order.id} was unlinked from ${po.poNumber || "this PO"}.${sourceEditable && adjustedSupplierQuantity ? " Editable draft quantities were recalculated." : " Supplier quantities were preserved."} Reason: ${reason}`,
+    user
+  });
+  addOrderWorkflowEvent(order, {
+    step: "purchase_order_unlinked",
+    status: "warning",
+    title: "Unlinked from purchase order",
+    message: `${removedLinkCount} purchasing link${removedLinkCount === 1 ? " was" : "s were"} removed from ${po.poNumber || "the PO"}. Reason: ${reason}`,
+    user
+  });
+  return { preview, routeIds: [...routeIds], removedLinkCount };
+}
+
+function reassignPurchaseOrderCustomerOrder(db, po, order, input = {}) {
+  const mode = String(input.mode || "").trim().toLowerCase();
+  if (!["unlink_only", "existing_po", "new_vendor_po", "dropship"].includes(mode)) throw new Error("Choose how this order should be reassigned.");
+  const reason = String(input.reason || "").trim();
+  if (reason.length < 3) throw new Error("Enter a reason for changing the purchase order assignment.");
+  const preview = purchaseOrderOrderReassignmentOptions(db, po, order);
+  if (!preview.canReassign) throw new Error(preview.blockedReason || "This order cannot be reassigned.");
+  if (mode !== "unlink_only" && preview.sourceQuantityWillRemain && input.sourceCommitmentAcknowledged !== true) {
+    throw new Error("Confirm that the original supplier quantity will remain on the source PO before creating another purchasing assignment.");
+  }
+  let targetPo = null;
+  if (mode === "existing_po") {
+    targetPo = (db.purchaseOrders || []).find((candidate) => String(candidate.id || "") === String(input.targetPurchaseOrderId || "")
+      || String(candidate.poNumber || "").toLowerCase() === String(input.targetPurchaseOrderId || "").toLowerCase());
+    if (!targetPo) throw new Error("Choose an open purchase order.");
+    const option = preview.openPurchaseOrders.find((candidate) => String(candidate.id || "") === String(targetPo.id || ""));
+    if (!option?.canSelect) throw new Error(option?.unavailableReason || "The selected purchase order cannot accept this order.");
+  }
+  if (mode === "dropship" && !preview.dropshipAvailable) throw new Error(preview.dropshipUnavailableReason || "This supplier is not ready for dropshipping.");
+  releaseCustomerOrderFromPurchaseOrder(db, po, order, { ...input, mode, reason });
+  let result = { purchaseOrders: [], orders: [order], createdCount: 0, updatedCount: 0 };
+  if (mode !== "unlink_only") {
+    result = createSupplierPurchaseOrdersFromOrders(db, [order.id], {
+      routeIds: preview.routeIds,
+      existingPurchaseOrderId: mode === "existing_po" ? targetPo.id : "",
+      forceNew: mode !== "existing_po",
+      forceDropship: mode === "dropship",
+      forceWarehouse: mode === "new_vendor_po",
+      user: input.user || "Buyer"
+    });
+    if (!result.purchaseOrders.length) throw new Error(result.skippedOrders?.[0]?.reason || "No new purchasing assignment was created.");
+  }
+  const destination = result.purchaseOrders[0] || null;
+  if (!po.items.length && destination) {
+    po.replacedByPurchaseOrderId = destination.id;
+    po.replacedByPurchaseOrderNumber = destination.poNumber;
+  }
+  const now = new Date().toISOString();
+  po.customerDemandReassignments = [...(Array.isArray(po.customerDemandReassignments) ? po.customerDemandReassignments : []), {
+    orderId: order.id,
+    orderNumber: order.orderNumber || order.id,
+    mode,
+    targetPurchaseOrderId: destination?.id || "",
+    targetPurchaseOrderNumber: destination?.poNumber || "",
+    reason,
+    createdAt: now,
+    createdBy: input.user || "Buyer"
+  }].slice(-100);
+  if (destination) addPoTimeline(po, {
+    type: "customer_demand_reassigned",
+    title: mode === "dropship" ? "Customer order converted to dropship" : "Customer order reassigned",
+    message: `Order ${order.orderNumber || order.id} moved to ${destination.poNumber || destination.id}. Reason: ${reason}`,
+    user: input.user || "Buyer"
+  });
+  return { sourcePurchaseOrder: po, purchaseOrders: result.purchaseOrders, order, mode, preview };
+}
+
 const DROPSHIP_REASON_OPTIONS = Object.freeze({
   expedited_shipment: "Expedited shipment",
   replacement_order: "Replacement order",
@@ -72615,6 +72875,70 @@ async function handleApi(req, res) {
     return sendJson(res, 201, { order, notification, message: "Customer notification queued." });
   }
 
+  if (req.method === "GET" && parts[0] === "api" && parts[1] === "purchase-orders" && parts[2] && parts[3] === "orders" && parts[4] && parts[5] === "reassignment-options" && postgres.isPostgresEnabled()) {
+    const [po, order] = await Promise.all([
+      postgres.readPurchaseOrderByKey(parts[2]),
+      postgres.readOrderByKey(parts[4])
+    ]);
+    if (!po || !order) return notFound(res);
+    const [state, openPurchaseOrders] = await Promise.all([
+      postgres.readStateFields(["vendors", "warehouses"], { fallbackToLegacy: false }),
+      postgres.listPurchaseOrders({ statuses: OPEN_PURCHASE_ORDER_STATUSES, limit: 500 })
+    ]);
+    const db = {
+      ...state,
+      orders: [order],
+      purchaseOrders: [...new Map([po, ...(openPurchaseOrders || [])].map((row) => [String(row.id || ""), row])).values()]
+    };
+    return sendJson(res, 200, { preview: purchaseOrderOrderReassignmentOptions(db, po, order) });
+  }
+
+  if (req.method === "POST" && parts[0] === "api" && parts[1] === "purchase-orders" && parts[2] && parts[3] === "orders" && parts[4] && parts[5] === "reassign" && postgres.isPostgresEnabled()) {
+    const body = await parseBody(req);
+    const actor = String(authUser?.name || authUser?.username || authUser?.email || body.user || "Buyer");
+    const actorIdentity = authUser?.id || authUser?.username || authUser?.email || actor;
+    const replay = await replayCompletedPurchaseOrderCreation(req, body, "reassign-po-order", actorIdentity, actor);
+    if (replay) return sendJson(res, 200, replay);
+    const [po, order] = await Promise.all([
+      postgres.readPurchaseOrderByKey(parts[2]),
+      postgres.readOrderByKey(parts[4])
+    ]);
+    if (!po || !order) return notFound(res);
+    try {
+      const [state, openPurchaseOrders] = await Promise.all([
+        postgres.readStateFields(["vendors", "warehouses", "purchaseRequirements", "sequence"], { fallbackToLegacy: false }),
+        postgres.listPurchaseOrders({ statuses: OPEN_PURCHASE_ORDER_STATUSES, limit: 500 })
+      ]);
+      const db = {
+        ...state,
+        orders: [order],
+        purchaseRequirements: Array.isArray(state.purchaseRequirements) ? state.purchaseRequirements : [],
+        purchaseOrders: [...new Map([po, ...(openPurchaseOrders || [])].map((row) => [String(row.id || ""), row])).values()]
+      };
+      const mode = String(body.mode || "").toLowerCase();
+      if (["new_vendor_po", "dropship"].includes(mode)) await reservePurchaseOrderNumbers(db, 1);
+      const result = reassignPurchaseOrderCustomerOrder(db, po, order, { ...body, mode, user: actor });
+      const destination = result.purchaseOrders[0] || null;
+      const message = mode === "unlink_only"
+        ? `Order ${order.orderNumber || order.id} was unlinked from ${po.poNumber}.`
+        : mode === "dropship"
+          ? `Order ${order.orderNumber || order.id} moved to dropship PO ${destination?.poNumber || ""}.`
+          : `Order ${order.orderNumber || order.id} moved to ${destination?.poNumber || "a new purchase order"}.`;
+      const response = { ...result, destinationPurchaseOrder: destination, message };
+      const purchaseOrders = [...new Map([po, ...result.purchaseOrders].map((row) => [String(row.id || ""), row])).values()];
+      const saved = await saveIdempotentPurchaseOrderMutation(req, body, "reassign-po-order", actorIdentity, actor, {
+        purchaseOrders,
+        orders: [order],
+        state: { purchaseRequirements: db.purchaseRequirements || [], sequence: db.sequence || {} }
+      }, response);
+      clearOrderApiCache(order.id);
+      await redisCache.deleteByPrefix("dataplus:purchasing:");
+      return sendJson(res, ["new_vendor_po", "dropship"].includes(mode) && !saved.replayed ? 201 : 200, { ...saved.response, replayed: saved.replayed });
+    } catch (error) {
+      return sendJson(res, Number(error.statusCode || 400), { error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
   if (req.method === "POST" && parts[0] === "api" && parts[1] === "purchase-orders" && parts[2] && parts[3] === "link-orders" && postgres.isPostgresEnabled()) {
     const body = await parseBody(req);
     const po = await postgres.readPurchaseOrderByKey(parts[2]);
@@ -90403,6 +90727,8 @@ module.exports = {
     repairStalePurchaseDemandLinks,
     reopenPurchaseRequirementsForPurchaseOrder,
     linkCustomerOrdersToPurchaseOrder,
+    purchaseOrderOrderReassignmentOptions,
+    reassignPurchaseOrderCustomerOrder,
     activePurchaseDemandDismissal,
     movePurchaseOrderLineToDropship,
   splitPurchaseOrderIntoDropshipPos,

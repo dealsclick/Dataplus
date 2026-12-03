@@ -2012,6 +2012,9 @@ type PoReSourceOffer = { vendorId: string; supplier: string; vendorSku?: string;
 type PoReSourceLine = { lineKey: string; lineIndex: number; routeId: string; orderId: string; orderNumber: string; sku: string; title: string; orderedQty: number; receivedQty: number; openQty: number; currentUnitCost: number; alternatives: PoReSourceOffer[] }
 type PoReSourceSupplier = { vendorId: string; supplier: string; coverageCount: number; totalLineCount: number; currentCost: number; estimatedCost: number; savings: number; completeCoverage: boolean; lines: Array<{ lineKey: string; sku: string; openQty: number; unitCost: number; stockQty?: number; vendorSku?: string }> }
 type PoReSourcePreview = { purchaseOrderId: string; poNumber: string; currentVendorId: string; currentSupplier: string; status: string; committed: boolean; requiresSupplierCancellation: boolean; lines: PoReSourceLine[]; suppliers: PoReSourceSupplier[]; bestSupplierVendorId: string }
+type PoOrderReassignmentMode = "unlink_only" | "existing_po" | "new_vendor_po" | "dropship"
+type PoOrderReassignmentTarget = { id: string; poNumber: string; status: string; supplier: string; warehouseName: string; units: number; updatedAt: string; canSelect: boolean; unavailableReason: string }
+type PoOrderReassignmentPreview = { purchaseOrderId: string; poNumber: string; orderId: string; orderNumber: string; supplier: string; sourceStatus: string; sourceEditable: boolean; sourceQuantityWillRemain: boolean; sourceCommitted: boolean; canReassign: boolean; blockedReason: string; linkedItems: Array<{ sku: string; title: string; qty: number; receivedQty: number }>; openPurchaseOrders: PoOrderReassignmentTarget[]; dropshipAvailable: boolean; dropshipUnavailableReason: string }
 
 export const dropshipReasonOptions = [
   { value: "expedited_shipment", label: "Expedited shipment" },
@@ -2288,6 +2291,13 @@ export function PurchaseOrderDetailPage({ mobileId = "", operatorName = "Buyer" 
   const [linkOrderReferences, setLinkOrderReferences] = useState("")
   const [linkOrderPreview, setLinkOrderPreview] = useState<{ results?: Array<Record<string, unknown>>; missingReferences?: string[]; linkedOrderCount?: number; message?: string } | null>(null)
   const [linkOrderBusy, setLinkOrderBusy] = useState(false)
+  const [reassignOrder, setReassignOrder] = useState<Record<string, unknown> | null>(null)
+  const [reassignPreview, setReassignPreview] = useState<PoOrderReassignmentPreview | null>(null)
+  const [reassignMode, setReassignMode] = useState<PoOrderReassignmentMode>("unlink_only")
+  const [reassignTargetPoId, setReassignTargetPoId] = useState("")
+  const [reassignReason, setReassignReason] = useState("")
+  const [reassignAcknowledged, setReassignAcknowledged] = useState(false)
+  const [reassignBusy, setReassignBusy] = useState(false)
   const [editingOpen, setEditingOpen] = useState(false)
   const [purposeOpen, setPurposeOpen] = useState(false)
   const [purposeDraft, setPurposeDraft] = useState({ inventoryPurpose: "stock", liveChannel: "", amendmentReason: "" })
@@ -2788,6 +2798,65 @@ export function PurchaseOrderDetailPage({ mobileId = "", operatorName = "Buyer" 
     } catch (error) { toast.error(error instanceof Error ? error.message : "Unable to link the selected orders.") }
     finally { setLinkOrderBusy(false) }
   }
+  const closeOrderReassignment = () => {
+    if (reassignBusy) return
+    if (reassignOrder) poMutationRequestIdsRef.current.delete(`order-reassign:${String(reassignOrder.id || "")}`)
+    setReassignOrder(null)
+    setReassignPreview(null)
+    setReassignMode("unlink_only")
+    setReassignTargetPoId("")
+    setReassignReason("")
+    setReassignAcknowledged(false)
+  }
+  const openOrderReassignment = async (order: Record<string, unknown>) => {
+    const orderId = String(order.id || "")
+    if (!orderId || reassignBusy) return
+    setReassignOrder(order)
+    setReassignPreview(null)
+    setReassignMode("unlink_only")
+    setReassignTargetPoId("")
+    setReassignReason("")
+    setReassignAcknowledged(false)
+    setReassignBusy(true)
+    poMutationRequestIdsRef.current.set(`order-reassign:${orderId}`, crypto.randomUUID())
+    try {
+      const result = await api<{ preview?: PoOrderReassignmentPreview }>(`/api/purchase-orders/${encodeURIComponent(id)}/orders/${encodeURIComponent(orderId)}/reassignment-options`)
+      if (!result.preview) throw new Error("The reassignment review could not be loaded.")
+      setReassignPreview(result.preview)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Unable to review this PO assignment.")
+      setReassignOrder(null)
+      poMutationRequestIdsRef.current.delete(`order-reassign:${orderId}`)
+    } finally { setReassignBusy(false) }
+  }
+  const submitOrderReassignment = async () => {
+    const orderId = String(reassignOrder?.id || "")
+    if (!orderId || !reassignPreview?.canReassign || reassignBusy || !reassignReason.trim()) return
+    if (reassignMode === "existing_po" && !reassignTargetPoId) return
+    if (reassignMode === "dropship" && !reassignPreview.dropshipAvailable) return
+    if (reassignMode !== "unlink_only" && reassignPreview.sourceQuantityWillRemain && !reassignAcknowledged) return
+    setReassignBusy(true)
+    try {
+      const requestKey = `order-reassign:${orderId}`
+      const result = await api<{ message?: string }>(`/api/purchase-orders/${encodeURIComponent(id)}/orders/${encodeURIComponent(orderId)}/reassign`, {
+        method: "POST",
+        body: JSON.stringify({
+          requestId: poMutationRequestIdsRef.current.get(requestKey) || crypto.randomUUID(),
+          mode: reassignMode,
+          targetPurchaseOrderId: reassignMode === "existing_po" ? reassignTargetPoId : "",
+          reason: reassignReason.trim(),
+          sourceCommitmentAcknowledged: reassignAcknowledged,
+          user: operatorName,
+        }),
+      })
+      poMutationRequestIdsRef.current.delete(requestKey)
+      toast.success(result.message || "The customer order assignment was updated.")
+      setReassignOrder(null)
+      setReassignPreview(null)
+      await load()
+    } catch (error) { toast.error(error instanceof Error ? error.message : "Unable to change the PO assignment.") }
+    finally { setReassignBusy(false) }
+  }
   const openEditor = () => {
     void loadReferenceData()
     setEditCatalogOpen(false)
@@ -3120,6 +3189,50 @@ export function PurchaseOrderDetailPage({ mobileId = "", operatorName = "Buyer" 
       </DialogContent>
     </Dialog>
   )
+  const orderReassignmentDialog = (
+    <Dialog open={Boolean(reassignOrder)} onOpenChange={(open) => { if (!open) closeOrderReassignment() }}>
+      <DialogContent className="h-[100dvh] max-h-[100dvh] w-full overflow-hidden p-0 sm:h-auto sm:max-h-[90dvh] sm:w-[calc(100%-2rem)] sm:max-w-4xl">
+        <DialogHeader className="border-b px-5 py-4">
+          <DialogTitle>Change PO assignment for order {String(reassignOrder?.orderNumber || reassignOrder?.id || "")}</DialogTitle>
+          <DialogDescription>Choose where this customer demand should go. Received or shipped demand cannot be moved, and every change is recorded on the order and both purchase orders.</DialogDescription>
+        </DialogHeader>
+        <ScrollArea className="max-h-[calc(100dvh-11rem)] sm:max-h-[calc(90dvh-11rem)]">
+          <div className="grid gap-5 px-5 py-4">
+            {reassignBusy && !reassignPreview ? <div className="flex min-h-40 items-center justify-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Reviewing the current PO assignment...</div> : null}
+            {reassignPreview && !reassignPreview.canReassign ? <Alert variant="destructive"><AlertTriangle className="size-4" /><AlertTitle>This assignment cannot be changed</AlertTitle><AlertDescription>{reassignPreview.blockedReason}</AlertDescription></Alert> : null}
+            {reassignPreview?.canReassign ? <>
+              <div className="grid gap-2">
+                <Label>Action</Label>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {([
+                    { value: "unlink_only", label: "Unlink only", description: "Return the order to buyer review without assigning another PO.", icon: Link2 },
+                    { value: "existing_po", label: "Move to existing PO", description: "Choose a compatible open PO for the same supplier and purpose.", icon: ArrowRight },
+                    { value: "new_vendor_po", label: "Create new vendor PO", description: "Create a separate warehouse PO with this supplier.", icon: Plus },
+                    { value: "dropship", label: "Convert to dropship", description: reassignPreview.dropshipAvailable ? "Create a direct-to-customer PO for this supplier." : reassignPreview.dropshipUnavailableReason, icon: Truck },
+                  ] as Array<{ value: PoOrderReassignmentMode; label: string; description: string; icon: typeof Link2 }>).map((option) => {
+                    const disabled = option.value === "dropship" && !reassignPreview.dropshipAvailable
+                    const Icon = option.icon
+                    return <button key={option.value} type="button" disabled={disabled} onClick={() => { setReassignMode(option.value); if (option.value !== "existing_po") setReassignTargetPoId("") }} className={cn("flex min-h-24 items-start gap-3 rounded-md border p-3 text-left transition-colors", reassignMode === option.value ? "border-primary bg-primary/5 ring-1 ring-primary" : "hover:bg-muted/40", disabled && "cursor-not-allowed opacity-50")}>
+                      <span className={cn("mt-0.5 grid size-8 shrink-0 place-items-center rounded-md border", reassignMode === option.value && "border-primary text-primary")}><Icon className="size-4" /></span>
+                      <span className="min-w-0"><span className="block font-medium">{option.label}</span><span className="mt-1 block text-xs leading-5 text-muted-foreground">{option.description}</span></span>
+                    </button>
+                  })}
+                </div>
+              </div>
+              {reassignMode === "existing_po" ? <div className="grid gap-2"><Label>Open purchase order</Label><Command className="rounded-md border"><CommandInput placeholder="Search PO number, supplier, warehouse, or status" /><CommandList className="max-h-64"><CommandEmpty>No open purchase orders match the search.</CommandEmpty><CommandGroup>{reassignPreview.openPurchaseOrders.map((target) => <CommandItem key={target.id} value={`${target.poNumber} ${target.supplier} ${target.warehouseName} ${target.status}`} disabled={!target.canSelect} onSelect={() => { if (target.canSelect) setReassignTargetPoId(target.id) }} className="items-start gap-3 py-3"><span className={cn("mt-0.5 grid size-5 shrink-0 place-items-center rounded-full border", reassignTargetPoId === target.id && "border-primary bg-primary text-primary-foreground")}>{reassignTargetPoId === target.id ? <CheckCircle2 className="size-3.5" /> : null}</span><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><span className="font-medium">{target.poNumber}</span><Badge variant="outline" className="capitalize">{target.status.replace(/_/g, " ")}</Badge><span className="text-xs text-muted-foreground">{numberLabel(target.units)} units</span></div><p className="mt-1 truncate text-xs text-muted-foreground">{target.supplier} · {target.warehouseName}</p>{target.unavailableReason ? <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">{target.unavailableReason}</p> : null}</div></CommandItem>)}</CommandGroup></CommandList></Command>{!reassignPreview.openPurchaseOrders.length ? <p className="text-xs text-muted-foreground">There are no other open purchase orders.</p> : null}</div> : null}
+              <div className="grid gap-2"><Label>Items linked to this PO</Label><div className="overflow-hidden rounded-md border"><Table><TableHeader><TableRow><TableHead>SKU / item</TableHead><TableHead className="text-right">Demand</TableHead><TableHead className="text-right">Received</TableHead></TableRow></TableHeader><TableBody>{reassignPreview.linkedItems.map((item, itemIndex) => <TableRow key={`${item.sku}-${itemIndex}`}><TableCell><a className="font-mono text-xs font-medium text-primary hover:underline" href={`/products/${encodeURIComponent(item.sku)}`}>{item.sku}</a><p className="max-w-lg truncate text-xs text-muted-foreground">{item.title}</p></TableCell><TableCell className="text-right tabular-nums">{numberLabel(item.qty)}</TableCell><TableCell className="text-right tabular-nums">{numberLabel(item.receivedQty)}</TableCell></TableRow>)}</TableBody></Table></div></div>
+              {reassignMode !== "unlink_only" && reassignPreview.sourceQuantityWillRemain ? <Alert className="border-amber-500/40 bg-amber-500/10"><AlertTriangle className="size-4 text-amber-700 dark:text-amber-300" /><AlertTitle>The original supplier quantity will remain on {reassignPreview.poNumber}</AlertTitle><AlertDescription className="grid gap-3"><p>This order can be assigned elsewhere, but DataPlus will not reduce a committed or manually managed supplier quantity. Review the original PO with the supplier separately.</p><label className="flex items-start gap-2 font-medium text-foreground"><Checkbox checked={reassignAcknowledged} onCheckedChange={(checked) => setReassignAcknowledged(checked === true)} /><span>I understand this may create another supplier commitment.</span></label></AlertDescription></Alert> : null}
+              <Field label="Reason for change"><Textarea value={reassignReason} maxLength={1000} onChange={(event) => setReassignReason(event.target.value)} placeholder="Explain why this order is being unlinked or moved" /></Field>
+            </> : null}
+          </div>
+        </ScrollArea>
+        <DialogFooter className="border-t bg-background px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+          <Button variant="outline" disabled={reassignBusy} onClick={closeOrderReassignment}>Cancel</Button>
+          <Button disabled={reassignBusy || !reassignPreview?.canReassign || !reassignReason.trim() || (reassignMode === "existing_po" && !reassignTargetPoId) || (reassignMode === "dropship" && !reassignPreview?.dropshipAvailable) || (reassignMode !== "unlink_only" && Boolean(reassignPreview?.sourceQuantityWillRemain) && !reassignAcknowledged)} onClick={() => void submitOrderReassignment()}>{reassignBusy ? <Loader2 className="size-4 animate-spin" /> : reassignMode === "unlink_only" ? <Link2 className="size-4" /> : <ArrowRight className="size-4" />} {reassignMode === "unlink_only" ? "Unlink order" : reassignMode === "existing_po" ? "Move order" : reassignMode === "dropship" ? "Create dropship PO" : "Create vendor PO"}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
   const statusChangeDialog = (
     <AlertDialog open={Boolean(statusChangeAction)} onOpenChange={(open) => { if (!open && !saving) { setStatusChangeAction(null); setStatusChangeNote("") } }}>
       <AlertDialogContent>
@@ -3232,7 +3345,7 @@ export function PurchaseOrderDetailPage({ mobileId = "", operatorName = "Buyer" 
           {lineReceivers.length ? <p className="text-xs text-muted-foreground">Received by {lineReceivers.join(", ")}</p> : null}
         </CardContent></Card>
       })}
-      {receivingStartDialog}{receivingDialog}{receiptCorrectionDialog}{deletePoDialog}{linkOrdersDialog}{statusChangeDialog}{receivingBalanceReviewDialog}{purposeDialog}
+      {receivingStartDialog}{receivingDialog}{receiptCorrectionDialog}{deletePoDialog}{linkOrdersDialog}{orderReassignmentDialog}{statusChangeDialog}{receivingBalanceReviewDialog}{purposeDialog}
     </>}
   </div>
   if (loading) return <div className="grid gap-3"><Skeleton className="h-28" /><Skeleton className="h-64" /></div>
@@ -3363,6 +3476,7 @@ export function PurchaseOrderDetailPage({ mobileId = "", operatorName = "Buyer" 
     {receiptCorrectionDialog}
     {deletePoDialog}
     {linkOrdersDialog}
+    {orderReassignmentDialog}
     {statusChangeDialog}
     {receivingBalanceReviewDialog}
     <PurchaseOrderProgress po={po} />
@@ -3499,7 +3613,7 @@ export function PurchaseOrderDetailPage({ mobileId = "", operatorName = "Buyer" 
           </div>
           <span className="truncate" title={String(order.buyer || "Customer")}>{String(order.buyer || "Customer")}</span>
           <Badge variant="outline" className="w-fit capitalize">{String(order.operationalStatus || order.status || "-").replace(/_/g, " ")}</Badge>
-          <Popover><PopoverTrigger asChild><Button size="icon-sm" variant="outline" aria-label={`Preview items for order ${String(order.orderNumber || order.id)}`}><Eye className="size-4" /></Button></PopoverTrigger><PopoverContent align="end" className="w-[min(30rem,calc(100vw-2rem))] p-0"><div className="border-b px-4 py-3"><p className="font-semibold">Items on this PO</p><p className="text-xs text-muted-foreground">Order {String(order.orderNumber || order.id)} · {numberLabel(associatedItems.length)} item{associatedItems.length === 1 ? "" : "s"}</p></div><ScrollArea className="max-h-80"><div className="divide-y">{associatedItems.map((item, itemIndex) => { const sku = String(item.sku || "SKU unavailable"); const title = String(item.title || item.name || sku); const qty = Number(item.qty || item.quantity || 0); return <div key={`${String(order.id)}-${String(item.id || item.routeId || sku)}-${itemIndex}`} className="flex min-w-0 items-center gap-3 p-3">{purchaseOrderLineImage(item) ? <CatalogImage src={purchaseOrderLineImage(item)} alt={title} className="size-12 shrink-0" imageClassName="p-1" /> : <span className="grid size-12 shrink-0 place-items-center rounded-md border bg-muted/30"><Boxes className="size-4 text-muted-foreground" /></span>}<div className="min-w-0 flex-1"><a className="font-mono text-xs font-medium text-primary hover:underline" href={`/products/${encodeURIComponent(sku)}`}>{sku}</a><p className="line-clamp-2 text-sm font-medium">{title}</p></div><Badge variant="secondary" className="shrink-0">{numberLabel(qty)} unit{qty === 1 ? "" : "s"}</Badge></div> })}{!associatedItems.length ? <p className="p-4 text-sm text-muted-foreground">No PO-associated item data is available for this order.</p> : null}</div></ScrollArea><div className="border-t p-3"><Button size="sm" variant="outline" className="w-full" asChild><a href={`/orders/${encodeURIComponent(String(order.id))}`}>Open order details</a></Button></div></PopoverContent></Popover>
+          <div className="flex items-center justify-end gap-1"><Popover><PopoverTrigger asChild><Button size="icon-sm" variant="outline" aria-label={`Preview items for order ${String(order.orderNumber || order.id)}`}><Eye className="size-4" /></Button></PopoverTrigger><PopoverContent align="end" className="w-[min(30rem,calc(100vw-2rem))] p-0"><div className="border-b px-4 py-3"><p className="font-semibold">Items on this PO</p><p className="text-xs text-muted-foreground">Order {String(order.orderNumber || order.id)} · {numberLabel(associatedItems.length)} item{associatedItems.length === 1 ? "" : "s"}</p></div><ScrollArea className="max-h-80"><div className="divide-y">{associatedItems.map((item, itemIndex) => { const sku = String(item.sku || "SKU unavailable"); const title = String(item.title || item.name || sku); const qty = Number(item.qty || item.quantity || 0); return <div key={`${String(order.id)}-${String(item.id || item.routeId || sku)}-${itemIndex}`} className="flex min-w-0 items-center gap-3 p-3">{purchaseOrderLineImage(item) ? <CatalogImage src={purchaseOrderLineImage(item)} alt={title} className="size-12 shrink-0" imageClassName="p-1" /> : <span className="grid size-12 shrink-0 place-items-center rounded-md border bg-muted/30"><Boxes className="size-4 text-muted-foreground" /></span>}<div className="min-w-0 flex-1"><a className="font-mono text-xs font-medium text-primary hover:underline" href={`/products/${encodeURIComponent(sku)}`}>{sku}</a><p className="line-clamp-2 text-sm font-medium">{title}</p></div><Badge variant="secondary" className="shrink-0">{numberLabel(qty)} unit{qty === 1 ? "" : "s"}</Badge></div> })}{!associatedItems.length ? <p className="p-4 text-sm text-muted-foreground">No PO-associated item data is available for this order.</p> : null}</div></ScrollArea><div className="border-t p-3"><Button size="sm" variant="outline" className="w-full" asChild><a href={`/orders/${encodeURIComponent(String(order.id))}`}>Open order details</a></Button></div></PopoverContent></Popover><DropdownMenu><DropdownMenuTrigger asChild><Button size="icon-sm" variant="ghost" aria-label={`Actions for order ${String(order.orderNumber || order.id)}`}><MoreHorizontal className="size-4" /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuLabel>Order assignment</DropdownMenuLabel><DropdownMenuItem onClick={() => void openOrderReassignment(order)}><ArrowRight className="size-4" /> Change PO assignment</DropdownMenuItem><DropdownMenuSeparator /><DropdownMenuItem asChild><a href={`/orders/${encodeURIComponent(String(order.id))}`}><ExternalLink className="size-4" /> Open order</a></DropdownMenuItem></DropdownMenuContent></DropdownMenu></div>
         </CardContent></Card>
       })}</TabsContent>
       <TabsContent value="receipts" className="mt-4 grid gap-2">{receipts.map((receipt, index) => { const receiverNames = (Array.isArray(receipt.receivedByUsers) ? receipt.receivedByUsers : [receipt.receivedBy]).map((value) => String(value || "").trim()).filter(Boolean); const sourceAuditId = String(receipt.sourceAuditId || ""); const sourceAuditNumber = String(receipt.sourceAuditNumber || ""); const sourceAuditReference = sourceAuditId || sourceAuditNumber ? canonicalWarehouseAuditReference(sourceAuditNumber, sourceAuditId) : ""; return <Card key={String(receipt.id || index)}><CardContent className="flex items-center justify-between gap-3 p-4 text-sm"><div><p className="font-medium">{sourceAuditReference ? <a className="text-primary hover:underline" href={warehouseAuditUrl(sourceAuditNumber, sourceAuditId)}>{sourceAuditReference}</a> : String(receipt.receiptNumber || `Receipt ${index + 1}`)}</p><p className="text-muted-foreground">{sourceAuditReference ? "Posted from warehouse audit" : "Manual receipt"} · {String(receipt.receivedAt || "-")} · {String(receipt.warehouseName || po.warehouseName || "-")}</p>{receiverNames.length ? <p className="mt-1 text-xs text-emerald-700 dark:text-emerald-300">Received by {receiverNames.join(", ")}</p> : null}</div><Badge variant="outline">{String(receipt.status || "final")}</Badge></CardContent></Card> })}{!receipts.length && <Card><CardContent className="p-4 text-sm text-muted-foreground">{activeReceivingInProgress ? `${numberLabel(Number(activeReceivingAudit.scannedUnits || 0))} unit(s) are scanned in ${canonicalWarehouseAuditReference(activeReceivingAudit.auditNumber, activeReceivingAudit.auditId || "the active receiving audit")} but have not been posted yet.` : "No inventory has been received against this PO."}</CardContent></Card>}</TabsContent>
