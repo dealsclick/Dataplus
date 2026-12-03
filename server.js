@@ -13856,9 +13856,13 @@ function liveSessionScheduleInput(body = {}, current = {}) {
     throw Object.assign(new Error("Scheduled end must be after the scheduled start."), { statusCode: 400 });
   }
   const scheduleTimeZone = String(body.scheduleTimeZone === undefined ? current.scheduleTimeZone || "" : body.scheduleTimeZone || "").trim().slice(0, 100);
-  const channelEventId = String(body.channelEventId === undefined
-    ? current.channelEventId || current.ebayLiveEventId || current.eventId || ""
-    : body.channelEventId || "").trim().slice(0, 200);
+  const existingEventId = String(current.channelEventId || current.ebayLiveEventId || current.eventId || "").trim();
+  const submittedEventId = String(body.channelEventId === undefined ? existingEventId : body.channelEventId || "").trim();
+  if (normalizeLiveInventoryChannel(body.channel ?? body.liveChannel ?? current.channel) === "ebay_live"
+    && submittedEventId && submittedEventId !== existingEventId && !/^[A-Za-z0-9_-]{1,200}$/.test(submittedEventId)) {
+    throw Object.assign(new Error("Enter an eBay Live event ID or paste an eBay Live stream link in the event field."), { statusCode: 400 });
+  }
+  const channelEventId = submittedEventId.slice(0, 200);
   return { scheduledStartAt, scheduledEndAt, scheduleTimeZone, channelEventId };
 }
 
@@ -64716,6 +64720,33 @@ async function handleApi(req, res) {
       purchaseOrders: eligible.slice(0, limit).map(liveSessionPurchaseOrderReference),
       hasMore: eligible.length > limit || (purchaseOrders || []).length === 75
     });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/live-sessions/ebay-events" && postgres.isPostgresEnabled()) {
+    if (!liveSessionScope(req).legacy) return sendJson(res, 409, { error: "Live inventory operations remain available only for LINQ while company isolation is completed." });
+    const { rows } = await postgres.getPool().query({
+      text: `
+        with recent as materialized (
+          select order_id, order_date, coalesce(raw #> '{ebayLive,eventIds}', raw #> '{external,ebayLive,eventIds}') as event_ids
+          from order_records
+          where order_date >= now() - interval '7 days'
+            and lower(coalesce(nullif(source, ''), nullif(channel_source, ''), '')) = 'ebay'
+          order by order_date desc, order_number desc
+          limit 1000
+        )
+        select event_id as "eventId", max(order_date) as "lastOrderAt"
+        from recent
+        cross join lateral jsonb_array_elements_text(
+          case when jsonb_typeof(event_ids) = 'array' then event_ids else '[]'::jsonb end
+        ) event(event_id)
+        where event_id ~ '^[A-Za-z0-9_-]{1,200}$'
+        group by event_id
+        order by max(order_date) desc, event_id
+        limit 20
+      `,
+      query_timeout: 3_000
+    });
+    return sendJson(res, 200, { events: rows });
   }
 
   if (req.method === "GET" && url.pathname === "/api/live-sessions/references" && postgres.isPostgresEnabled()) {

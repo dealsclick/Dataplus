@@ -291,7 +291,7 @@ async function main() {
   assert.equal(serverSource.includes('parts[3] === "tiktok-auction" && parts[4] === "export"'), true, 'Live Sessions must expose a TikTok auction upload export route.');
   assert.equal(liveSessionsSource.includes('Auction upload CSV'), true, 'TikTok Live Sessions must expose the manual auction upload fallback.');
   assert.equal(serverSource.includes('url.pathname === "/api/live-sessions/detect-active"'), true, 'The Live Sessions workspace must detect active TikTok broadcasts without opening each session.');
-  assert.equal(liveSessionsSource.includes('Check live'), true, 'The Live Sessions workspace must expose an explicit TikTok broadcast refresh.');
+  assert.equal(liveSessionsSource.includes('Check TikTok LIVE'), true, 'The Live Sessions workspace must make the TikTok-only broadcast refresh explicit.');
   assert.equal(liveSessionsSource.includes('Live now'), true, 'Active TikTok broadcasts must be visible in the Live Sessions workspace.');
   assert.equal(liveSessionsSource.includes('No DataPlus session is assigned'), true, 'Externally created TikTok broadcasts must remain visibly unassigned.');
   assert.equal(liveSessionsSource.includes('Assign session'), true, 'An unassigned TikTok broadcast must allow explicit session assignment.');
