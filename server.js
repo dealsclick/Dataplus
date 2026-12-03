@@ -14644,15 +14644,50 @@ async function liveSessionLaunchContext(session = {}, db = {}) {
   const linkedAudit = session.linkedAuditId ? await postgres.readWarehouseAudit(session.linkedAuditId) : null;
   const hydrated = linkedAudit ? liveSessionWithAudit(session, linkedAudit) : liveSessionLedger.sessionTotals(session);
   const productKeys = [...new Set((hydrated.items || []).flatMap((item) => [item.productId, item.sku, item.catalogSku]).map((value) => String(value || "").trim()).filter(Boolean))];
-  const products = productKeys.length
+  let products = productKeys.length
     ? await postgres.readProductsByKeys(productKeys, { includeMarketplaceIds: true, includeInventoryLevels: true })
     : [];
   const accounts = liveSessionChannelAccounts(db);
   const selectedAccount = accounts.find((account) => account.channel === normalizeLiveInventoryChannel(hydrated.channel)
     && String(account.id || "") === String(hydrated.channelAccountId || "")) || null;
+  let tiktokProductCheck;
+  if (hydrated.channel === "tiktok_live" && products.length) {
+    const marketplace = getTikTokMarketplace();
+    const channelSettings = findChannelByName(db, "TikTok Shop")?.settings || {};
+    const accountId = String(hydrated.channelAccountId || "");
+    const [taxonomy, enriched, warehouseContext] = await Promise.all([
+      selectedAccount?.connected ? resolveWithin(marketplace.categoryTaxonomyContext(accountId), 8_000, null) : null,
+      enrichTikTokProductCategoryMappings(products),
+      selectedAccount?.connected && !channelSettings.tiktokWarehouseId
+        ? resolveWithin(marketplace.liveAuctionExportContext(accountId), 8_000, null) : null
+    ]);
+    products = enriched;
+    const categories = tiktokCategoryIndex(taxonomy?.categories);
+    const warehouses = warehouseContext?.warehouses || [];
+    const defaultWarehouse = warehouses.find(warehouse => warehouse.isDefault) || (warehouses.length === 1 ? warehouses[0] : null);
+    tiktokProductCheck = (item, product) => {
+      const preview = marketplace.productListing(product, {
+        ...channelSettings, tiktokWarehouseId: channelSettings.tiktokWarehouseId || defaultWarehouse?.id
+      }, { accountId, quantity: item.remainingQty });
+      const requestedId = sourceTextValue(item.tiktokLaunchCategoryId || preview.computed.categoryId);
+      const category = requestedId ? categories.byId.get(requestedId) : categories.match(tiktokLocalProductType(product));
+      const issues = preview.issues.filter((issue) => /freight|warehouse mapping|package weight|package dimensions/i.test(issue));
+      if (!category) issues.push(!taxonomy
+        ? "TikTok categories could not be verified for this shop. Retry readiness."
+        : requestedId ? "The saved TikTok category is not an available leaf for this shop. Choose a category."
+          : "Choose a TikTok category.");
+      return {
+        issues,
+        categoryId: category?.categoryId || requestedId,
+        categoryName: category?.fullName || "",
+        imageSource: item.launchImage ? "Session photo" : preview.computed.imageCount ? "TikTok product photo" : "Generic fallback"
+      };
+    };
+  }
   const plan = liveSessionLedger.launchReadiness(hydrated, products, {
     accountConnected: Boolean(selectedAccount?.connected),
     channelSupported: ["ebay_live", "tiktok_live"].includes(normalizeLiveInventoryChannel(hydrated.channel)),
+    tiktokProductCheck,
     reviewedAt: new Date().toISOString()
   });
   return { ...plan, products, selectedAccount, linkedAudit };
@@ -26152,32 +26187,26 @@ function getTemuCredentials() {
 }
 
 let tiktokMarketplace;
+const { availableTikTokLeaf, tiktokCategoryIndex } = require("./lib/tiktok-category-matching");
 function tiktokLocalProductType(product = {}) {
-  return sourceTextValue(
-    product._tiktokProductType
-    || product.productType
-    || product.mainCategory
-    || product.category
-    || product.attributes?.productType
-    || product.productManagerFields?.productType
-    || product.sourceCategory
-    || product.vendorCategory
-  );
+  return [product._tiktokProductType, product.productType, product.attributes?.productType,
+    product.productManagerFields?.productType, product.mainCategory, product.category,
+    product.sourceCategory, product.vendorCategory].map(sourceTextValue)
+    .find(value => /[a-z0-9]/i.test(value)) || "";
 }
 
 async function searchTikTokTaxonomy(query = "", limit = 12, accountId = "") {
   const context = await getTikTokMarketplace().categoryTaxonomyContext(accountId);
   const terms = String(query || "").toLowerCase().match(/[a-z0-9]+/g) || [];
   const rows = (context.categories || [])
-    .filter((category) => category.leafCategoryTreeNode === true)
-    .filter((category) => !category.permissionStatuses?.length || category.permissionStatuses.includes("AVAILABLE"))
+    .filter(availableTikTokLeaf)
     .map((category) => {
       const fullName = String(category.fullName || category.name || "");
       const normalized = fullName.toLowerCase();
       const score = terms.reduce((total, term) => total + (normalized.includes(term) ? 1 : 0), 0);
       return { ...category, score };
     })
-    .filter((category) => !terms.length || category.score > 0)
+    .filter((category) => !terms.length || category.score === terms.length)
     .sort((left, right) => right.score - left.score || String(left.fullName).localeCompare(String(right.fullName)))
     .slice(0, Math.max(1, Math.min(25, Number(limit || 12))))
     .map(({ score, ...category }) => ({
@@ -26191,7 +26220,8 @@ async function searchTikTokTaxonomy(query = "", limit = 12, accountId = "") {
     categories: rows,
     source: context.source,
     categoryTreeVersion: context.categoryTreeVersion,
-    syncedAt: context.syncedAt
+    syncedAt: context.syncedAt,
+    refreshWarning: context.refreshWarning
   };
 }
 
@@ -66260,10 +66290,16 @@ async function handleApi(req, res) {
     const db = await readDbFast({ skipInventory: true });
     const plan = await liveSessionLaunchContext(target, db);
     const persisted = liveSessionWithoutEmbeddedAudit(plan.session);
-    const mutation = await postgres.mutateLiveSessionsAtomically((sessions) => ({
-      sessions: sessions.map((session) => String(session.id) === String(target.id) ? persisted : session),
-      result: { session: persisted }
-    }));
+    const mutation = await postgres.mutateLiveSessionsAtomically((sessions) => {
+      const { __position, ...current } = sessions.find((session) => String(session.id) === String(target.id)) || {};
+      if (JSON.stringify(current) !== JSON.stringify(target)) {
+        throw Object.assign(new Error("The live session changed during review. Run readiness again."), { statusCode: 409 });
+      }
+      return {
+        sessions: sessions.map((session) => String(session.id) === String(target.id) ? { ...persisted, __position } : session),
+        result: { session: persisted }
+      };
+    });
     return sendJson(res, 200, {
       session: mutation?.result?.session,
       summary: plan.summary,
@@ -66309,6 +66345,10 @@ async function handleApi(req, res) {
     const rows = await postgres.readEntityDocumentCollectionFast("liveSessions");
     const target = liveSessionRecordForKey(rows, scope, parts[2]);
     if (!target) return notFound(res);
+    const channel = normalizeLiveInventoryChannel(target.channel);
+    if (channel === "tiktok_live" && body.confirmLiveAuction !== true) {
+      return sendJson(res, 409, { error: "Refresh the page and confirm the starting bids before submitting TikTok LIVE auctions." });
+    }
     const db = await readDbFast({ skipInventory: true });
     const plan = await liveSessionLaunchContext(target, db);
     const requestedIds = new Set((Array.isArray(body.itemIds) ? body.itemIds : []).map((value) => String(value || "")).filter(Boolean));
@@ -66323,7 +66363,6 @@ async function handleApi(req, res) {
         summary: plan.summary
       });
     }
-    const channel = normalizeLiveInventoryChannel(plan.session.channel);
     let queued;
     try {
       if (channel === "ebay_live") {
@@ -66358,6 +66397,7 @@ async function handleApi(req, res) {
           accountId: plan.session.channelAccountId,
           skus: groups.map((group) => group.productKey),
           launchOverrides: groups,
+          liveAuction: true,
           sourceLiveSessionId: plan.session.id,
           sourceLiveSessionNumber: plan.session.sessionNumber,
           actor: String(authUser?.id || authUser?.username || "live-session")
@@ -66411,7 +66451,9 @@ async function handleApi(req, res) {
       duplicate: queued?.duplicate === true,
       message: queued?.duplicate
         ? `Launch Job #${queuedJob?.jobNumber || queuedJob?.id} is already active for this session.`
-        : `${groups.length} dated merchant SKU${groups.length === 1 ? "" : "s"} queued for ${plan.session.channelLabel || "channel"} on ${plan.session.channelAccountName || "the selected shop"}.`
+        : channel === "tiktok_live"
+          ? `${groups.length} LIVE auction listing(s) queued for ${plan.session.channelAccountName || "the selected shop"}.`
+          : `${groups.length} dated merchant SKU${groups.length === 1 ? "" : "s"} queued for ${plan.session.channelLabel || "channel"} on ${plan.session.channelAccountName || "the selected shop"}.`
     });
   }
 
@@ -66428,8 +66470,9 @@ async function handleApi(req, res) {
     if (normalizeLiveInventoryChannel(target.channel) !== "tiktok_live") return sendJson(res, 409, { error: "Select TikTok Live as this session's destination first." });
     const creatorId = String(body.creatorId || target.tiktokCreatorId || "").trim();
     if (!creatorId) return sendJson(res, 409, { error: "Authorize and select the official TikTok account that hosts this shop's LIVE sessions." });
-    const productIds = [...new Set((target.items || []).map((item) => String(item.launch?.listingId || "").trim()).filter(Boolean))];
-    if (!productIds.length) return sendJson(res, 409, { error: "Publish the session products to TikTok Shop and refresh the launch results before syncing to LIVE." });
+    const standardItems = (target.items || []).filter(item => item.launch?.listingType !== "live_auction");
+    const productIds = [...new Set(standardItems.map((item) => String(item.launch?.listingId || "").trim()).filter(Boolean))];
+    if (!productIds.length) return sendJson(res, 409, { error: "Add approved LIVE auctions to the broadcast in TikTok Live Manager." });
     let synced;
     try {
       synced = await getTikTokMarketplace().syncCreatorLiveProducts({ creatorId, productIds });
@@ -66706,6 +66749,17 @@ async function handleApi(req, res) {
     const scope = liveSessionScope(req);
     if (!scope.legacy) return sendJson(res, 409, { error: "Live inventory operations remain available only for LINQ while company isolation is completed." });
     const key = decodeURIComponent(parts[2]);
+    let verifiedCategoryAccount = "";
+    let verifiedCategories = new Map();
+    if (Array.isArray(body.items) && body.items.some(edit => sourceTextValue(edit?.tiktokLaunchCategoryId))) {
+      const target = liveSessionRecordForKey(await postgres.readEntityDocumentCollectionFast("liveSessions"), scope, parts[2]);
+      if (!target) return notFound(res);
+      verifiedCategoryAccount = String(body.channelAccountId ?? target.channelAccountId ?? "");
+      if (!verifiedCategoryAccount) return sendJson(res, 400, { error: "Select a TikTok shop before choosing a category." });
+      const taxonomy = await resolveWithin(getTikTokMarketplace().categoryTaxonomyContext(verifiedCategoryAccount), 8_000, null);
+      if (!taxonomy) return sendJson(res, 503, { error: "TikTok categories are temporarily unavailable. Try again before saving." });
+      verifiedCategories = tiktokCategoryIndex(taxonomy.categories).byId;
+    }
     const mutation = await postgres.mutateLiveSessionsAtomically((sessions) => {
       const canonicalKey = canonicalLiveSessionReference(key).toLowerCase();
       const target = liveSessionRowsForScope(sessions, scope).find((session) => String(session.id || "").toLowerCase() === key.toLowerCase()
@@ -66746,21 +66800,36 @@ async function handleApi(req, res) {
           removedItems.push(item);
           return [];
         }
-        if (locked && (edit.launchTitle !== undefined || edit.launchImage !== undefined)) {
+        if (locked && (edit.launchTitle !== undefined || edit.launchImage !== undefined || edit.salePrice !== undefined || edit.tiktokLaunchCategoryId !== undefined)) {
           throw Object.assign(new Error(`${item.sku || item.id} cannot be changed after it has entered the marketplace launch workflow.`), { statusCode: 409 });
         }
-        const launchTitle = edit.launchTitle === undefined ? String(item.launchTitle || "") : String(edit.launchTitle || "").trim().slice(0, 255);
+        const launchTitle = edit.launchTitle === undefined ? String(item.launchTitle || item.title || "").trim().slice(0, 255) : String(edit.launchTitle || "").trim().slice(0, 255);
         if (!launchTitle) throw Object.assign(new Error(`Enter a launch title for ${item.sku || item.id}.`), { statusCode: 400 });
         const launchImage = edit.launchImage === undefined ? String(item.launchImage || "") : normalizeLiveSessionLaunchImage(edit.launchImage);
+        const salePrice = edit.salePrice === undefined ? item.salePrice : Number(edit.salePrice);
+        if (edit.salePrice !== undefined && (!Number.isFinite(salePrice) || salePrice < 0.01 || Math.round(salePrice * 100) / 100 !== salePrice)) {
+          throw Object.assign(new Error(`Enter a positive ${channel === "tiktok_live" ? "starting bid" : "listing price"} with up to two decimal places.`), { statusCode: 400 });
+        }
+        const tiktokLaunchCategoryId = edit.tiktokLaunchCategoryId === undefined
+          ? sourceTextValue(item.tiktokLaunchCategoryId) : sourceTextValue(edit.tiktokLaunchCategoryId);
+        if (edit.tiktokLaunchCategoryId !== undefined && (channel !== "tiktok_live" || (tiktokLaunchCategoryId &&
+          (accountId !== verifiedCategoryAccount || !verifiedCategories.has(tiktokLaunchCategoryId))))) {
+          throw Object.assign(new Error("Choose an available TikTok category for the selected shop."), { statusCode: 400 });
+        }
         return [{
           ...item,
           launchTitle,
           launchImage,
+          salePrice,
+          tiktokLaunchCategoryId,
           launch: {
             ...(item.launch || {}),
             status: "not_reviewed",
             title: launchTitle,
             imageDataUrl: launchImage,
+            categoryId: "",
+            categoryName: "",
+            imageSource: "",
             blockers: [],
             sessionBlockers: [],
             productBlockers: [],
@@ -81013,6 +81082,76 @@ async function handleApi(req, res) {
     } catch (error) {
       return sendJson(res, error.statusCode || 502, { error: error.message || "TikTok taxonomy is temporarily unavailable." });
     }
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/categories/tiktok-mapping-coverage" && postgres.isPostgresEnabled()) {
+    if (!userCan(authUser, "catalog.categories", "map")) return sendJson(res, 403, { error: "Catalog category mapping access is required." });
+    const body = await parseBody(req);
+    const marketplace = getTikTokMarketplace();
+    const [taxonomy, stored, summary] = await Promise.all([
+      resolveWithin(marketplace.categoryTaxonomyContext(sourceTextValue(body.accountId), { refresh: body.refresh === true }), 12_000, null),
+      tiktokCategorySettings(),
+      postgres.readCategorySummaryIndex("main")
+    ]);
+    if (!taxonomy) return sendJson(res, 503, { error: "The connected TikTok shop did not return a category tree." });
+    const index = tiktokCategoryIndex(taxonomy.categories);
+    const ids = new Set(taxonomy.categories.map(row => row.categoryId));
+    const missingParents = taxonomy.categories.filter(row => row.parentCategoryId && row.parentCategoryId !== "0" && !ids.has(row.parentCategoryId)).length;
+    const byName = new Map();
+    for (const row of [...(summary?.rows || []), ...stored]) {
+      const name = formatCategoryName(row.name);
+      if (/[a-z0-9]/i.test(name)) byName.set(name.toLowerCase(), { ...row, name });
+    }
+    const counts = { mapped: 0, invalid: 0, protected: 0, matched: 0, needsReview: 0 };
+    const proposals = [];
+    for (const row of byName.values()) {
+      const mapping = normalizeChannelCategoryMapping(row.mappings?.tiktok || {});
+      if (mapping.categoryId) {
+        counts[index.byId.has(mapping.categoryId) ? "mapped" : "invalid"]++;
+        continue;
+      }
+      if (categoryMappingIsLocked(mapping) || ["blocked", "denied"].includes(mapping.status)) {
+        counts.protected++;
+        continue;
+      }
+      const match = index.match(row.name);
+      if (!match) { counts.needsReview++; continue; }
+      counts.matched++;
+      proposals.push({ name: row.name, categoryId: match.categoryId, categoryPath: match.fullName });
+    }
+    const selections = new Map((Array.isArray(body.proposals) ? body.proposals : []).slice(0, 100)
+      .map(row => [formatCategoryName(row?.name).toLowerCase(), sourceTextValue(row?.categoryId)]));
+    let applied = 0;
+    if (selections.size) {
+      if (taxonomy.refreshWarning || missingParents || body.syncedAt !== taxonomy.syncedAt || body.accountId !== taxonomy.accountId) {
+        return sendJson(res, 409, { error: "The shop taxonomy changed or could not be refreshed. Review the current matches before saving." });
+      }
+      const db = { categorySettings: stored };
+      const actor = String(authUser?.username || authUser?.id || "DataPlus user");
+      for (const proposal of proposals) {
+        if (selections.get(proposal.name.toLowerCase()) !== proposal.categoryId) continue;
+        const category = findOrCreateCategorySetting(db, proposal.name);
+        const current = normalizeChannelCategoryMapping(category.mappings?.tiktok || {});
+        category.mappings.tiktok = withCategoryMappingHistory(current, {
+          ...current, categoryId: proposal.categoryId, categoryPath: proposal.categoryPath,
+          taxonomyVersion: taxonomy.categoryTreeVersion, categoryTreeVersion: taxonomy.categoryTreeVersion,
+          status: "mapped", confidence: 1, confidenceLevel: "high", matchSource: "tiktok-exact-taxonomy",
+          reviewedBy: actor, reviewedAt: new Date().toISOString()
+        }, "manual-update", actor);
+        category.updatedBy = actor;
+        category.updatedAt = category.mappings.tiktok.reviewedAt;
+        await persistCategoryWorkflowDb(db, { category });
+        applied++;
+      }
+      if (applied) clearCategoryResponseCache({ rebuild: false });
+    }
+    return sendJson(res, 200, {
+      accountId: taxonomy.accountId, accountName: taxonomy.accountName, syncedAt: taxonomy.syncedAt,
+      refreshWarning: taxonomy.refreshWarning, version: taxonomy.categoryTreeVersion,
+      taxonomyCount: taxonomy.categories.length, availableLeaves: index.byId.size,
+      missingParents,
+      ...counts, applied, proposals: proposals.slice(0, 100)
+    });
   }
 
   if (req.method === "POST" && url.pathname === "/api/catalog/datawarehouse-inventory/reclassify") {
