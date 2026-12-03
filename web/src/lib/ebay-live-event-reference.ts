@@ -9,3 +9,12 @@ export function ebayLiveEventId(reference: string) {
     return ""
   }
 }
+
+export function ebayLiveEventSessionMatches<T extends {
+  channel?: string; status?: string; channelEventId?: string; ebayLiveEventId?: string; eventId?: string
+}>(eventId: string, sessions: readonly T[]) {
+  if (!eventId) return []
+  return sessions.filter((session) => session.channel === "ebay_live"
+    && !["canceled", "cancelled"].includes(String(session.status || "").toLowerCase())
+    && (session.channelEventId || session.ebayLiveEventId || session.eventId || "").trim() === eventId)
+}

@@ -14612,6 +14612,42 @@ function liveSessionItemFromProduct(product = {}, warehouse = {}, requestedQty =
   };
 }
 
+let recentEbayLiveEventsCache = null;
+let recentEbayLiveEventsRequest = null;
+
+function readRecentEbayLiveEvents() {
+  if (recentEbayLiveEventsRequest) return recentEbayLiveEventsRequest;
+  if (recentEbayLiveEventsCache?.expiresAt > Date.now()) return Promise.resolve(recentEbayLiveEventsCache.rows);
+  recentEbayLiveEventsRequest = postgres.getPool().query({
+    text: `
+      with recent as materialized (
+        select order_date, raw #> '{ebayLive,eventIds}' as event_ids,
+          raw #> '{external,ebayLive,eventIds}' as external_event_ids
+        from order_records
+        where order_date >= now() - interval '7 days'
+          and lower(coalesce(nullif(source, ''), nullif(channel_source, ''), '')) = 'ebay'
+        order by order_date desc, order_number desc
+        limit 1000
+      )
+      select event_id as "eventId", max(order_date) as "lastOrderAt"
+      from recent
+      cross join lateral jsonb_array_elements_text(
+        (case when jsonb_typeof(event_ids) = 'array' then event_ids else '[]'::jsonb end)
+        || (case when jsonb_typeof(external_event_ids) = 'array' then external_event_ids else '[]'::jsonb end)
+      ) event(event_id)
+      where event_id ~ '^[A-Za-z0-9_-]{1,200}$'
+      group by event_id
+      order by max(order_date) desc, event_id
+      limit 20
+    `,
+    query_timeout: 3_000
+  }).then(({ rows }) => {
+    recentEbayLiveEventsCache = { rows, expiresAt: Date.now() + 20_000 };
+    return rows;
+  }).finally(() => { recentEbayLiveEventsRequest = null; });
+  return recentEbayLiveEventsRequest;
+}
+
 function liveSessionChannelAccounts(db = {}) {
   const accounts = [];
   const tiktokStatus = getTikTokCredentials().status("production");
@@ -64724,29 +64760,7 @@ async function handleApi(req, res) {
 
   if (req.method === "GET" && url.pathname === "/api/live-sessions/ebay-events" && postgres.isPostgresEnabled()) {
     if (!liveSessionScope(req).legacy) return sendJson(res, 409, { error: "Live inventory operations remain available only for LINQ while company isolation is completed." });
-    const { rows } = await postgres.getPool().query({
-      text: `
-        with recent as materialized (
-          select order_id, order_date, coalesce(raw #> '{ebayLive,eventIds}', raw #> '{external,ebayLive,eventIds}') as event_ids
-          from order_records
-          where order_date >= now() - interval '7 days'
-            and lower(coalesce(nullif(source, ''), nullif(channel_source, ''), '')) = 'ebay'
-          order by order_date desc, order_number desc
-          limit 1000
-        )
-        select event_id as "eventId", max(order_date) as "lastOrderAt"
-        from recent
-        cross join lateral jsonb_array_elements_text(
-          case when jsonb_typeof(event_ids) = 'array' then event_ids else '[]'::jsonb end
-        ) event(event_id)
-        where event_id ~ '^[A-Za-z0-9_-]{1,200}$'
-        group by event_id
-        order by max(order_date) desc, event_id
-        limit 20
-      `,
-      query_timeout: 3_000
-    });
-    return sendJson(res, 200, { events: rows });
+    return sendJson(res, 200, { events: await readRecentEbayLiveEvents() });
   }
 
   if (req.method === "GET" && url.pathname === "/api/live-sessions/references" && postgres.isPostgresEnabled()) {

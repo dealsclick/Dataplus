@@ -20,7 +20,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Progress } from "@/components/ui/progress"
 import { Textarea } from "@/components/ui/textarea"
 import { api, dateLabel, moneyLabel, numberLabel } from "../lib/client-api"
-import { ebayLiveEventId } from "../lib/ebay-live-event-reference"
+import { ebayLiveEventId, ebayLiveEventSessionMatches } from "../lib/ebay-live-event-reference"
 import { warehouseAuditUrl } from "../lib/warehouse-audit-url"
 import { useIsMobile } from "@/hooks/use-mobile"
 
@@ -100,6 +100,7 @@ type ActiveBroadcast = {
   endTime?: string; checkedAt?: string; openUrl?: string; matched?: boolean; matchMode?: string; sessionId?: string; sessionNumber?: string; candidateSessionNumbers?: string[]
 }
 type LiveDetection = { activeBroadcasts: ActiveBroadcast[]; checkedAt?: string; warnings: string[]; message?: string }
+type EbayLiveDiscovery = { eventId: string; lastOrderAt: string }
 type TikTokLiveEvent = {
   accountId?: string; accountName?: string; creatorId?: string; creatorName?: string; creatorUsername?: string; liveId?: string; title?: string
   status?: string; remoteStatus?: string; startTime?: string; endTime?: string; firstSeenAt?: string; lastSeenAt?: string; updatedAt?: string; openUrl?: string
@@ -300,11 +301,11 @@ type TikTokLaunchCategory = { categoryId: string; categoryPath: string }
 type TikTokMappingCoverage = { accountId: string; accountName: string; syncedAt: string; refreshWarning?: string; version: string; taxonomyCount: number; availableLeaves: number; missingParents: number; mapped: number; invalid: number; protected: number; matched: number; needsReview: number; applied: number; proposals: Array<TikTokLaunchCategory & { name: string }> }
 
 function EbayLiveEventField({ value, onChange }: { value: string; onChange: (id: string) => void }) {
-  const [events, setEvents] = useState<Array<{ eventId: string; lastOrderAt: string }> | null>(null)
+  const [events, setEvents] = useState<EbayLiveDiscovery[] | null>(null)
   const [error, setError] = useState(false)
   useEffect(() => {
     const controller = new AbortController()
-    api<{ events: Array<{ eventId: string; lastOrderAt: string }> }>("/api/live-sessions/ebay-events", { signal: controller.signal })
+    api<{ events: EbayLiveDiscovery[] }>("/api/live-sessions/ebay-events", { signal: controller.signal })
       .then((result) => { if (!controller.signal.aborted) setEvents(result.events || []) })
       .catch(() => { if (!controller.signal.aborted) setError(true) })
     return () => controller.abort()
@@ -324,6 +325,37 @@ function EbayLiveEventField({ value, onChange }: { value: string; onChange: (id:
       <SelectContent>{events.map((event) => <SelectItem key={event.eventId} value={event.eventId}>{event.eventId} · {dateLabel(event.lastOrderAt)}</SelectItem>)}</SelectContent>
     </Select> : <p role="status" className="text-xs text-muted-foreground">{error ? "Recent eBay events unavailable" : events ? "No recent eBay Live orders with an event ID" : "Loading recent eBay events..."}</p>}
   </Field>
+}
+
+function EbayLiveDiscoveries({ events, sessions, unavailable, onCreate }: {
+  events: EbayLiveDiscovery[] | null; sessions: LiveSession[]; unavailable: boolean; onCreate: (eventId: string) => void
+}) {
+  return <section className="grid gap-3 border-b pb-4" aria-label="eBay Live events">
+    <div className="flex flex-wrap items-center gap-2">
+      <h2 className="flex items-center gap-2 text-base font-semibold"><RadioTower className="size-4" /> eBay Live events</h2>
+      {events && <Badge variant="outline">{events.length} detected</Badge>}
+      {unavailable && <Badge variant="warning">Refresh unavailable</Badge>}
+    </div>
+    {events?.length ? <div className="divide-y rounded-md border">
+      {events.map((event) => {
+        const matches = ebayLiveEventSessionMatches(event.eventId, sessions)
+        return <div key={event.eventId} className="flex flex-wrap items-center justify-between gap-3 p-3">
+          <div className="min-w-0">
+            <a href={`https://www.ebay.com/ebaylive/events/${encodeURIComponent(event.eventId)}/stream`} target="_blank" rel="noreferrer" className="inline-flex max-w-full items-center gap-1 text-sm font-medium text-primary hover:underline">
+              <span className="break-all">{event.eventId}</span><ExternalLink className="size-3.5 shrink-0" />
+            </a>
+            <p className="text-xs text-muted-foreground">Last order {dateLabel(event.lastOrderAt)} · Broadcast status unverified</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="outline">Orders detected</Badge>
+            {!matches.length && <><Badge variant="warning">Unlinked</Badge><Button size="sm" variant="outline" onClick={() => onCreate(event.eventId)}><PackagePlus className="size-4" /> Create session</Button></>}
+            {matches.length === 1 && <Button asChild size="sm" variant="outline"><a href={`/live-sessions/${encodeURIComponent(matches[0].sessionNumber || matches[0].id)}`}>Open {matches[0].sessionNumber || "session"}</a></Button>}
+            {matches.length > 1 && <Badge variant="warning">Multiple sessions match</Badge>}
+          </div>
+        </div>
+      })}
+    </div> : <p className="text-sm text-muted-foreground">{unavailable ? "Recent eBay Live orders could not be checked." : events ? "No eBay Live orders detected in the last 7 days." : "Checking recent eBay Live orders..."}</p>}
+  </section>
 }
 
 function TikTokLaunchItemDialog({ item, session, busy, onClose, onSave }: {
@@ -1243,6 +1275,8 @@ export function LiveSessionsRoute({ warehouses = [], operatorName = "Warehouse u
   const urlDefaults = useMemo(defaultsFromUrl, [])
   const [sessions, setSessions] = useState<LiveSession[]>([])
   const [events, setEvents] = useState<TikTokLiveEvent[]>([])
+  const [ebayEvents, setEbayEvents] = useState<EbayLiveDiscovery[] | null>(null)
+  const [ebayEventsUnavailable, setEbayEventsUnavailable] = useState(false)
   const [templates, setTemplates] = useState<LiveSessionTemplate[]>([])
   const [templateDownloading, setTemplateDownloading] = useState("")
   const [selectedSession, setSelectedSession] = useState<LiveSession | null>(null)
@@ -1425,12 +1459,21 @@ export function LiveSessionsRoute({ warehouses = [], operatorName = "Warehouse u
   useEffect(() => { void load() }, [detailKey, eventDetail?.accountId, eventDetail?.liveId])
   useEffect(() => {
     if (detailKey || eventDetail || loading) return
+    const controller = new AbortController()
     let stopped = false
     let inFlight = false
+    const checkEbayEvents = async () => {
+      try {
+        const { events: detected } = await api<{ events: EbayLiveDiscovery[] }>("/api/live-sessions/ebay-events", { signal: controller.signal })
+        if (!stopped) { setEbayEvents(detected); setEbayEventsUnavailable(false) }
+      } catch {
+        if (!stopped) setEbayEventsUnavailable(true)
+      }
+    }
     const poll = async () => {
       if (stopped || inFlight || document.visibilityState !== "visible") return
       inFlight = true
-      try { await checkActiveBroadcasts(false, true) } finally { inFlight = false }
+      try { await Promise.allSettled([checkActiveBroadcasts(false, true), checkEbayEvents()]) } finally { inFlight = false }
     }
     void poll()
     const timer = window.setInterval(() => void poll(), 30_000)
@@ -1438,6 +1481,7 @@ export function LiveSessionsRoute({ warehouses = [], operatorName = "Warehouse u
     document.addEventListener("visibilitychange", visibility)
     return () => {
       stopped = true
+      controller.abort()
       window.clearInterval(timer)
       document.removeEventListener("visibilitychange", visibility)
     }
@@ -1567,6 +1611,14 @@ export function LiveSessionsRoute({ warehouses = [], operatorName = "Warehouse u
     setDraft((current) => ({ ...current, sourceId: "", channelEventId: "", scheduledEndAt: "" }))
     setCreateOpen(true)
   }
+  const createFromEbayEvent = (eventId: string) => {
+    openPlannedSession()
+    setDraft((current) => ({
+      ...current, title: `eBay Live ${eventId}`, sourceType: "purchase_order",
+      channel: "ebay_live", channelAccountId: "", channelEventId: eventId,
+      tiktokCreatorId: "", scheduledStartAt: "", notes: ""
+    }))
+  }
 
   if (eventDetail) return <><TikTokLiveEventDetail event={selectedEvent} dataPlusSession={selectedEventSession} orders={selectedOrders} orderTotal={selectedOrderTotal} loading={loading} error={error} onCreate={createFromEvent} />{createDialog}</>
   if (detailKey) return <SessionDetail session={selectedSession} loading={loading} error={error} references={references} initialOrders={selectedOrders} initialOrderTotal={selectedOrderTotal} onReload={load} />
@@ -1588,6 +1640,7 @@ export function LiveSessionsRoute({ warehouses = [], operatorName = "Warehouse u
   return <div className="grid gap-5">
     <PageHeader eyebrow="Warehouse / Live sessions" title="Live Sessions" description="Reserve inventory once, split a PO across multiple launches, and reconcile sold and shipped quantities without deducting physical stock twice." action={<div className="flex flex-wrap gap-2"><Button variant="outline" disabled={checkingLive} onClick={() => void checkActiveBroadcasts(true)}>{checkingLive ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />} Check TikTok LIVE</Button><Button onClick={openPlannedSession}><PackagePlus className="size-4" /> Create session</Button></div>} />
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-6"><MetricCard label="Open sessions" value={openSessions} icon={RadioTower} /><MetricCard label="TikTok LIVE now" value={activeBroadcasts.length} icon={RadioTower} /><MetricCard label="LIVE history" value={events.length} icon={History} /><MetricCard label="Reserved units" value={reserved} icon={Boxes} /><MetricCard label="Sold units" value={sold} icon={ShoppingBag} /><MetricCard label="Shortage units" value={shortages} icon={AlertTriangle} /></div>
+    {!loading && !error && <EbayLiveDiscoveries events={ebayEvents} sessions={sessions} unavailable={ebayEventsUnavailable} onCreate={createFromEbayEvent} />}
     <Card>
       <CardHeader className="border-b"><div className="flex flex-wrap items-start justify-between gap-3"><div><CardTitle className="text-base">Templates</CardTitle><CardDescription>Manual TikTok upload files for one-time warehouse items and API fallback workflows.</CardDescription></div><Badge variant="outline">{numberLabel(templates.length)} saved</Badge></div></CardHeader>
       <CardContent className="p-0">{templates.length ? templates.map((template) => <div key={template.id} className="grid gap-4 border-b p-4 last:border-b-0 sm:grid-cols-[5rem_minmax(0,1fr)_auto] sm:items-center">
