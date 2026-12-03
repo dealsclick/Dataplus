@@ -32,6 +32,7 @@ assert.match(purchasingWorkspaces, /> Set inventory purpose<\/DropdownMenuItem>/
 assert.match(purchasingWorkspaces, /function purchaseOrderLinkedOrderItems/, "linked PO orders must resolve their associated line items");
 assert.match(purchasingWorkspaces, /Items on this PO/, "linked PO orders must expose an item quick preview");
 assert.match(purchasingWorkspaces, /Preview items for order/, "each linked order must expose an accessible quick-preview action");
+assert.match(purchasingWorkspaces, /> Change assignment<\/Button>/, "linked orders must expose PO reassignment without hiding it in an overflow menu");
 assert.match(purchasingWorkspaces, /Cancel line item/, "PO rows must expose explicit line-item cancellation instead of quantity-zero workarounds");
 assert.match(purchasingWorkspaces, /Reusable across live sessions/, "the PO purpose dialog must explain that one PO can supply multiple live sessions");
 assert.match(purchasingWorkspaces, /value: "whatnot_live", label: "Whatnot"/, "PO live destinations must include Whatnot");

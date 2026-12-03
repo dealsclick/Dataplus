@@ -13701,23 +13701,16 @@ async function readOpenPurchaseRequirementOrders(orderIds = []) {
     "done", "fulfilled", "refunded", "returned", "shipped", "void", "voided"
   ];
   const result = await client.query(`
+    with nonterminal_orders as materialized (
+      select order_id, raw
+      from order_records
+      where order_id = any($1::text[])
+        and not (lower(coalesce(status, '')) = any($2::text[]))
+    )
     select order_id
-    from order_records
-    where order_id = any($1::text[])
-      and lower(coalesce(raw->>'historicalBackfill', 'false')) <> 'true'
+    from nonterminal_orders
+    where lower(coalesce(raw->>'historicalBackfill', 'false')) <> 'true'
       and lower(coalesce(raw->>'excludedFromOperationalQueues', 'false')) <> 'true'
-      and (
-        lower(coalesce(raw->'shipmentCorrection'->>'active', 'false')) = 'true'
-        or not (
-          lower(coalesce(status, '')) = any($2::text[])
-          or lower(coalesce(raw->>'status', '')) = any($2::text[])
-          or lower(coalesce(raw->>'operationalStatus', raw->>'workflowStatus', '')) = any($2::text[])
-          or lower(coalesce(raw->>'fulfillmentStatus', '')) = any($2::text[])
-          or lower(coalesce(raw->'external'->>'orderFulfillmentStatus', '')) = any($2::text[])
-          or lower(coalesce(raw->'external'->>'fulfillmentStatus', '')) = any($2::text[])
-          or lower(coalesce(raw->'external'->>'shippingStatus', '')) = any($2::text[])
-        )
-      )
   `, [ids, terminalStatuses]);
   return readOrdersByIds(result.rows.map((row) => row.order_id));
 }

@@ -17,6 +17,8 @@ test("open sourcing demand remains actionable", () => {
 
 test("shipped orders and fulfilled lines leave sourcing", () => {
   assert.equal(purchaseRequirementIsActionable(requirement(), order({ status: "shipped" })), false);
+  assert.equal(purchaseRequirementIsActionable(requirement(), order({ status: "ready", operationalStatus: "returned" })), false);
+  assert.equal(purchaseRequirementIsActionable(requirement(), order({ status: "ready", external: { shippingStatus: "delivered" } })), false);
   assert.equal(purchaseRequirementIsActionable(requirement(), order({ items: [{ qty: 2, fulfilledQty: 2, remainingQty: 0, fulfillmentStatus: "fulfilled" }] })), false);
   assert.equal(purchaseRequirementIsActionable(requirement(), order({ fulfillmentRoutes: [{ id: "route-1", lineIndex: 0, status: "closed" }] })), false);
 });
