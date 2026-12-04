@@ -225,6 +225,18 @@ assert.match(outboundStoreSource, /jsonb_array_elements\(coalesce\(scan\.order_m
 assert.match(outboundStoreSource, /scan\.tracking_number ilike/);
 assert.match(outboundStoreSource, /matched_order_number/);
 assert.match(serverSource, /query: url\.searchParams\.get\("q"\)/);
+assert.match(serverSource, /outboundAuditStore\.readOrderScans/);
+assert.match(serverSource, /outboundAuditScans/);
+assert.match(outboundStoreSource, /async function readOrderScans/);
+assert.match(outboundStoreSource, /scan\.tracking_normalized = any\(\$3::text\[\]\)/);
+assert.match(outboundStoreSource, /scan\.order_matches @> \$\$\{index \+ 4\}::jsonb/);
+assert.match(outboundStoreSource, /photoMissing: !Array\.isArray\(row\.evidence\)/);
+
+const orderDetailSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'src', 'components', 'order-detail-route.tsx'), 'utf8');
+assert.match(orderDetailSource, /Outbound scans/);
+assert.match(orderDetailSource, /Outbound scanned/);
+assert.match(orderDetailSource, /Photo missing/);
+assert.match(orderDetailSource, /View package photo/);
 
 const warehouseMobileSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'src', 'components', 'warehouse-mobile.tsx'), 'utf8');
 assert.match(warehouseMobileSource, /id: "outbound"/);

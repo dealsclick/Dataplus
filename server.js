@@ -58463,11 +58463,11 @@ async function enrichOrderDetail(order = {}) {
   const lines = Array.isArray(order.items) ? order.items : [];
   const routePurchaseOrderIds = (order.fulfillmentRoutes || []).map((route) => String(route?.purchaseOrderId || "")).filter(Boolean);
   const purchaseOrderIds = [...new Set([...(order.purchaseOrderIds || []).map((id) => String(id || "")).filter(Boolean), ...routePurchaseOrderIds])];
-  const [products, linkedPurchaseOrders, financialSummary, outboundEvidence] = await Promise.all([
+  const [products, linkedPurchaseOrders, financialSummary, outboundScans] = await Promise.all([
     readOrderProductsForDetail(lines),
     postgres.isPostgresEnabled() ? Promise.all(purchaseOrderIds.map((id) => postgres.readPurchaseOrderByKey(id))) : [],
     postgres.isPostgresEnabled() ? postgres.readOrderFinancialSummary(order.id) : { channelFees: [], settlements: [], shipping: { shipments: [], estimatedCost: 0, actualCost: null, effectiveCost: 0, reconciliationStatus: "not_recorded" } },
-    postgres.isPostgresEnabled() ? outboundAuditStore.readOrderEvidence({ tenantId: LEGACY_TENANT, companyId: LEGACY_COMPANY }, order) : []
+    postgres.isPostgresEnabled() ? outboundAuditStore.readOrderScans({ tenantId: LEGACY_TENANT, companyId: LEGACY_COMPANY }, order) : []
   ]);
   const localByKey = orderProductLookup(products);
   let itemRevenue = 0;
@@ -58562,7 +58562,18 @@ async function enrichOrderDetail(order = {}) {
   const shippingLabelCost = hasNormalizedShipping ? Number(shippingFinancials.effectiveCost || 0) : estimatedShippingCost;
   const dropshipFees = Number(order.dropshipFees || 0);
   const grossProfit = total - estimatedCogs - shippingLabelCost - marketplaceFees - refunds - dropshipFees;
-  const outboundDocuments = (outboundEvidence || []).map((evidence) => ({
+  const outboundEvidence = (outboundScans || []).flatMap((scan) => Array.isArray(scan.evidence)
+    ? scan.evidence.map((evidence) => ({
+      ...evidence,
+      auditNumber: scan.auditNumber,
+      auditStatus: scan.auditStatus,
+      trackingNumber: scan.trackingNumber,
+      carrier: scan.carrier,
+      scannedByName: scan.scannedByName,
+      scannedAt: scan.scannedAt,
+    }))
+    : []);
+  const outboundDocuments = outboundEvidence.map((evidence) => ({
     id: `outbound-${evidence.id}`,
     name: `${evidence.auditNumber || "Outbound audit"} shipment photo`,
     type: "shipment-photo",
@@ -58582,6 +58593,7 @@ async function enrichOrderDetail(order = {}) {
   return {
     ...order,
     documents: [...orderDocuments, ...outboundDocuments.filter((document) => !documentIds.has(document.id))],
+    outboundAuditScans,
     outboundAuditEvidence: outboundDocuments,
     timeline: normalizeOrderTimeline(order),
     items: enrichedLines,
