@@ -11,6 +11,15 @@ type ClientPerformanceSample = {
 const clientPerformanceQueue: ClientPerformanceSample[] = []
 let clientPerformanceTimer: ReturnType<typeof setTimeout> | null = null
 let clientPerformanceFlushPending = false
+let companyWorkspaceRedirectPending = false
+
+function redirectToCompanyWorkspace() {
+  const onCompanyWorkspace = window.location.pathname === "/organization"
+    || (window.location.pathname.replace(/\/+$/, "") === "/settings" && new URLSearchParams(window.location.search).get("tab") === "companies")
+  if (onCompanyWorkspace || companyWorkspaceRedirectPending) return
+  companyWorkspaceRedirectPending = true
+  window.location.replace("/settings?tab=companies")
+}
 
 function performanceWorkspace(path = "") {
   const resource = String(path).split("?")[0].split("/").filter(Boolean)[1] || "other"
@@ -72,7 +81,7 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
     ok = response.ok
     const payload = await response.json().catch(() => ({}))
     if (!response.ok) {
-      if (payload.companyWorkspace === "/organization") window.location.assign("/organization")
+      if (payload.companyWorkspace === "/organization") redirectToCompanyWorkspace()
       const missing = payload.missingPermission && typeof payload.missingPermission === "object" ? payload.missingPermission : null
       const missingLabel = missing?.area && missing?.action ? ` Missing permission: ${missing.area}/${missing.action}.` : ""
       const error = new Error(`${payload.error || payload.message || `Request failed: ${response.status}`}${missingLabel}`) as Error & { status?: number; payload?: Record<string, unknown> }

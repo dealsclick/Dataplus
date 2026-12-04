@@ -13,7 +13,8 @@ export async function companyRequest<T>(path: string, method = 'GET', body?: unk
   return data
 }
 export function currentCompany(directory: CompanyDirectory) {
-  const selection = directory.selection || { tenantId: 'organization-default', companyId: 'linq-usa' }
+  const selection = directory.selection || (directory.initialized === false ? { tenantId: 'organization-default', companyId: 'linq-usa' } : null)
+  if (!selection) return undefined
   return directory.companies.find(c => c.tenant_id === selection.tenantId && c.id === selection.companyId)
 }
 export async function activateCompany(company: { tenant_id: string; id: string }) {
