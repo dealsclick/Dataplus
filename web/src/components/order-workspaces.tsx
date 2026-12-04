@@ -1231,7 +1231,7 @@ export function OrderCustomerInformationCard({ order, collapsible = false }: { o
   const channelOrderUrl = channelOrderUrlFor(order, channelOrderNumber)
   const isTikTokAddressMasked = sourceKey.startsWith("tiktok") && addressContainsMaskedValues(order.address)
   const content = <CardContent className="grid gap-4 text-sm">
-    <div className="grid gap-4 md:grid-cols-2">
+    <div className={`grid gap-4 ${collapsible ? "" : "md:grid-cols-2"}`}>
       <div className="min-w-0 rounded-md border bg-muted/20 p-3">
         <p className="text-xs font-semibold uppercase text-muted-foreground">Contact information</p>
         <div className="mt-2 grid gap-1">
@@ -1245,7 +1245,7 @@ export function OrderCustomerInformationCard({ order, collapsible = false }: { o
         <div className="min-w-0"><p className="text-xs font-semibold uppercase text-muted-foreground">Sales channel</p><p className="mt-2 break-words font-medium">{source}</p></div>
       </div>
     </div>
-    <div className="grid gap-4 md:grid-cols-2">
+    <div className={`grid gap-4 ${collapsible ? "" : "md:grid-cols-2"}`}>
       <div className="rounded-md border p-3"><p className="text-xs font-semibold uppercase text-muted-foreground">Shipping address</p><p className="mt-2 whitespace-pre-line break-words text-muted-foreground">{orderAddressText(order.address)}</p>{isTikTokAddressMasked && <div className="mt-3 flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-800 dark:text-amber-300"><ShieldAlert className="mt-0.5 size-4 shrink-0" /><p>TikTok masked these recipient details in the API. {channelOrderUrl ? <a href={channelOrderUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium underline underline-offset-2">Open TikTok order <ExternalLink className="size-3" /></a> : "Open Seller Center to view the authorized address."}</p></div>}</div>
       <div className="rounded-md border p-3"><p className="text-xs font-semibold uppercase text-muted-foreground">Billing address</p><p className="mt-2 whitespace-pre-line break-words text-muted-foreground">{orderAddressText(order.billingAddress)}</p></div>
     </div>
