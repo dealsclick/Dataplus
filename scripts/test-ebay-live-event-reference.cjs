@@ -3,6 +3,22 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
 const { ebayLiveEventId, ebayLiveEventSessionMatches } = require('../web/src/lib/ebay-live-event-reference.ts');
+const { liveEventIdentity } = require('../web/src/lib/live-session-reference.ts');
+
+test('unlinked live events have stable channel-specific references and retain them when an LS is linked', () => {
+  const id = 'pdSZ6359L8nMZn5l';
+  assert.deepEqual(liveEventIdentity('ebay_live', id), {
+    channelLabel: 'eBay Live', eventReference: `EB-${id}`, sessionReference: `EB-${id}`
+  });
+  assert.deepEqual(liveEventIdentity('ebay_live', id, 'LS-110'), {
+    channelLabel: 'eBay Live', eventReference: `EB-${id}`, sessionReference: 'LS-110'
+  });
+  assert.deepEqual(liveEventIdentity('tiktok_live', '7714070725287545613'), {
+    channelLabel: 'TikTok LIVE', eventReference: 'TT-7714070725287545613', sessionReference: 'TT-7714070725287545613'
+  });
+  assert.equal(liveEventIdentity('tiktok_live', id).eventReference, `TT-${id}`);
+  assert.equal(liveEventIdentity('tiktok_live', ' ').sessionReference, '');
+});
 
 test('eBay Live event references retain the exact platform ID', () => {
   const id = 'pdSZ6359L8nMZn5l';
@@ -48,5 +64,7 @@ test('discovery uses the existing page and poll, and never promotes an order to 
   assert.match(display, /Orders detected/);
   assert.match(display, /Broadcast status unverified/);
   assert.match(display, /Multiple sessions match/);
+  assert.match(display, /liveEventIdentity\("ebay_live", event\.eventId, linked\?\.sessionNumber\)/);
+  assert.match(display, /identity\.sessionReference/);
   assert.doesNotMatch(display, /LIVE now|setInterval|setSessions/);
 });
