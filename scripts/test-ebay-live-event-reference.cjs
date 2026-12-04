@@ -60,11 +60,12 @@ test('discovery uses the existing page and poll, and never promotes an order to 
   assert.match(ui, /Promise\.allSettled\(\[checkActiveBroadcasts\(false, true\), checkEbayEvents\(\)\]\)[\s\S]{0,130}30_000/);
   assert.match(ui, /const checkEbayEvents = async \(\) =>[\s\S]{0,260}"\/api\/live-sessions\/ebay-events"/);
   assert.doesNotMatch(server, /ebayEvents: await/);
-  const display = ui.slice(ui.indexOf('function EbayLiveDiscoveries'), ui.indexOf('function TikTokLaunchItemDialog'));
+  const display = ui.slice(ui.indexOf('function LiveEventsTable'), ui.indexOf('function TikTokLiveEventDetail'));
   assert.match(display, /Orders detected/);
   assert.match(display, /Broadcast status unverified/);
   assert.match(display, /Multiple sessions match/);
-  assert.match(display, /liveEventIdentity\("ebay_live", event\.eventId, linked\?\.sessionNumber\)/);
-  assert.match(display, /identity\.sessionReference/);
-  assert.doesNotMatch(display, /LIVE now|setInterval|setSessions/);
+  assert.match(display, /const live = row\.kind === "tiktok" && row\.live/);
+  assert.match(display, /liveEventIdentity\("ebay_live", ebayEventId\)/);
+  assert.match(display, /ebayEvent\?\.eventId \|\| \(session\?\.channel === "ebay_live"/);
+  assert.doesNotMatch(display, /setInterval|setSessions/);
 });

@@ -294,7 +294,7 @@ async function main() {
   assert.equal(liveSessionsSource.includes('Check TikTok LIVE'), true, 'The Live Sessions workspace must make the TikTok-only broadcast refresh explicit.');
   assert.equal(liveSessionsSource.includes('Live now'), true, 'Active TikTok broadcasts must be visible in the Live Sessions workspace.');
   assert.equal(liveSessionsSource.includes('Inventory unlinked'), true, 'Externally created TikTok broadcasts must remain visibly unlinked.');
-  assert.match(liveSessionsSource, /liveEventIdentity\("tiktok_live", event\.liveId, event\.assigned \? event\.dataPlusSessionNumber : undefined\)/);
+  assert.match(liveSessionsSource, /buildLiveEventRows\(sessions, events, ebayEvents \|\| \[\], activeBroadcasts\)/);
   assert.equal(liveSessionsSource.includes('Assign session'), true, 'An unassigned TikTok broadcast must allow explicit session assignment.');
   assert.equal(liveSessionsSource.includes('Create session'), true, 'An unassigned TikTok broadcast must allow a new linked session.');
   assert.equal(serverSource.includes('/api/live-sessions/assign-broadcast'), true, 'The server must expose explicit TikTok broadcast assignment.');
@@ -302,7 +302,7 @@ async function main() {
   assert.equal(serverSource.includes('tiktokLiveEventOrderFeed'), true, 'TikTok LIVE event details must load orders by the exact room ID even when inventory is unassigned.');
   assert.equal(tiktokMarketplaceSource.includes('mergeLiveEvent'), true, 'Active detection and analytics sync must merge into one durable TikTok LIVE event record.');
   assert.equal(tiktokMarketplaceSource.includes('endMissingCreatorLiveEvents'), true, 'A detected LIVE room must remain in history and transition to ended when TikTok no longer reports it active.');
-  assert.equal(liveSessionsSource.includes('TikTok LIVE events'), true, 'The Live Sessions workspace must show durable TikTok LIVE event history.');
+  assert.equal(liveSessionsSource.includes('<CardTitle className="text-base">Live Events</CardTitle>'), true, 'The Live Sessions workspace must show combined broadcast history.');
   assert.equal(liveSessionsSource.includes('Event orders'), true, 'A TikTok LIVE event detail page must show its attributed orders.');
   assert.equal(liveSessionsSource.includes('Download product counts'), true, 'TikTok LIVE event history must provide a product-count CSV export.');
   assert.equal(serverSource.includes('parts[5] === "products.csv"'), true, 'The product-count export must be scoped to one exact TikTok LIVE room.');

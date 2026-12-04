@@ -123,7 +123,8 @@ assert.match(serverSource, /const \{ items, audit, \.\.\.summary \} = liveSessio
 assert.doesNotMatch(uiSource, /const refsPromise =/);
 assert.match(uiSource, /if \(detailKey \|\| eventDetail \|\| createOpen\) void loadReferences\(\)/);
 assert.match(uiSource, /window\.location\.replace\(`\/live-sessions\/\$\{encodeURIComponent\(linkedSessionReference\)\}#tiktok-performance`\)/);
-assert.match(uiSource, /function liveEventWorkspaceUrl\(event: TikTokLiveEvent\)/);
+assert.match(uiSource, /function LiveEventsTable\(/);
+assert.match(uiSource, /<TableHead>DataPlus inventory session<\/TableHead>/);
 assert.match(uiSource, /document\.getElementById\("tiktok-performance"\)\?\.scrollIntoView/);
 assert.match(uiSource, /TikTok LIVE performance/);
 assert.match(uiSource, /These figures come from the linked TikTok broadcast, not the purchase-order inventory pool/);
