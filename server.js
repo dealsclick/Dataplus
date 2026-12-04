@@ -181,6 +181,7 @@ const accountingHandler = createAccountingHandler({
   enrichOrder: order => enrichOrderDetail(order), parseBody, sendJson, sendCsv, can: userCan
 });
 const { ebayReturnEnvelope, reconcileOrderReturns, validateReturnReceipt, returnChangeSnapshot, appendReturnChangeHistory, evaluateVendorReturnEligibility } = require("./lib/return-workflow");
+const { orderWithReturnQuantities, prepareOrderReturnRequest } = require("./lib/order-return-quantities");
 const { normalizeSequentialReturnNumbers, returnSlugBase, returnsWithPublicSlugs } = require("./lib/return-identifiers");
 const { veeqoShipmentServiceSelections } = require("./lib/veeqo-shipping-options");
 const { addVeeqoCustomsFields, normalizeVeeqoAddressCountry, productCountryOfOrigin } = require("./lib/veeqo-customs");
@@ -58890,7 +58891,7 @@ function clearOrderApiCache(orderId = "") {
   redisCache.deleteByPrefix("dataplus:orders:").catch(() => {});
   // Detail pages are cached by canonical order ID. Invalidate only the order that
   // changed so activity elsewhere does not make every order-detail load cold.
-  if (orderId) redisCache.deleteByPrefix(`dataplus:order-detail:v10:${orderId}:`).catch(() => {});
+  if (orderId) redisCache.deleteByPrefix(`dataplus:order-detail:v11:${orderId}:`).catch(() => {});
 }
 
 async function invalidateOrderFinancialCaches(orderIds = []) {
@@ -58898,10 +58899,10 @@ async function invalidateOrderFinancialCaches(orderIds = []) {
   orderApiCacheGeneration += 1;
   await redisCache.deleteByPrefix("dataplus:orders:").catch(() => {});
   if (ids.length > 100) {
-    await redisCache.deleteByPrefix("dataplus:order-detail:v10:").catch(() => {});
+    await redisCache.deleteByPrefix("dataplus:order-detail:v11:").catch(() => {});
     return;
   }
-  await Promise.all(ids.map((orderId) => redisCache.deleteByPrefix(`dataplus:order-detail:v10:${orderId}:`).catch(() => {})));
+  await Promise.all(ids.map((orderId) => redisCache.deleteByPrefix(`dataplus:order-detail:v11:${orderId}:`).catch(() => {})));
 }
 
 function orderAddressLabel(address = {}) {
@@ -71377,7 +71378,7 @@ async function handleApi(req, res) {
   }
 
   if (req.method === "GET" && parts[0] === "api" && parts[1] === "orders" && parts[2] && parts[2] !== "tracking-lookup" && !parts[3] && postgres.isPostgresEnabled()) {
-    const requestedCacheKey = `dataplus:order-detail:v10:${parts[2]}:`;
+    const requestedCacheKey = `dataplus:order-detail:v11:${parts[2]}:`;
     const cached = await redisCache.getJson(requestedCacheKey);
     if (cached) return sendJson(res, 200, { ...cached, cached: true });
     const [order, warehouses, fulfillmentOperationsSettings] = await Promise.all([
@@ -71394,8 +71395,8 @@ async function handleApi(req, res) {
     ]);
     const normalizedFulfillmentSettings = normalizeFulfillmentSettings(fulfillmentOperationsSettings || {});
     const defaultShipFromWarehouseId = fulfillmentDefaultShipFromWarehouseId({ warehouses: warehouses || [], fulfillmentOperationsSettings: normalizedFulfillmentSettings }, {});
-    const payload = { order: enrichedOrder, warehouses: warehouses || [], settings, fulfillmentSettings: { ...normalizedFulfillmentSettings, defaultShipFromWarehouseId }, customerSummary, relatedReturns };
-    const cacheKey = `dataplus:order-detail:v10:${order.id}:`;
+    const payload = { order: orderWithReturnQuantities(enrichedOrder, relatedReturns), warehouses: warehouses || [], settings, fulfillmentSettings: { ...normalizedFulfillmentSettings, defaultShipFromWarehouseId }, customerSummary, relatedReturns };
+    const cacheKey = `dataplus:order-detail:v11:${order.id}:`;
     await Promise.all([
       redisCache.setJson(cacheKey, payload, 300),
       requestedCacheKey === cacheKey ? Promise.resolve() : redisCache.setJson(requestedCacheKey, payload, 60)
@@ -75811,24 +75812,15 @@ async function handleApi(req, res) {
     );
     if (!warehouse) return sendJson(res, 400, { error: "Warehouse is required." });
     const orderItems = orderLineItems(order);
-    const items = (Array.isArray(body.items) ? body.items : orderItems)
-      .map((item, index) => {
-        const fallback = orderItems[index] || orderItems.find((line) => String(line.sku || "").toLowerCase() === String(item.sku || "").toLowerCase()) || {};
-        return {
-          sku: String(item.sku || fallback.sku || "").trim(),
-          title: String(item.title || fallback.title || fallback.sku || "").trim(),
-          qty: Number(item.qty || item.qtySelected || 0),
-          price: Number(item.price ?? fallback.price ?? 0),
-          cost: Number(item.cost ?? fallback.cost ?? 0),
-          lineIndex: Number(item.lineIndex || index)
-        };
-      })
-      .filter((item) => item.sku && item.qty > 0);
+    const existingReturns = await postgres.readOrderReturns(order);
+    const returnRequest = prepareOrderReturnRequest(order, Array.isArray(body.items) ? body.items : orderItems, existingReturns);
+    if (returnRequest.error) return sendJson(res, 400, { error: returnRequest.error });
+    const items = returnRequest.items;
     if (!items.length) return sendJson(res, 400, { error: "Select at least one returned line item." });
     const attachmentError = validateReturnAttachments(body.attachments || []);
     if (attachmentError) return sendJson(res, 400, { error: attachmentError });
     const attachments = (Array.isArray(body.attachments) ? body.attachments : []).map((file) => normalizeReturnAttachment(file, actingUser));
-    const returnAmount = Number(body.amount || order.total || 0);
+    const returnAmount = Number(returnRequest.amount || 0);
     const policyFields = returnPolicyFields(body, returnAmount, readSystemSettingsStore(db.systemSettings || {}));
     const record = {
       id: crypto.randomUUID(),
@@ -88861,24 +88853,15 @@ async function handleApi(req, res) {
     );
     if (!warehouse) return sendJson(res, 400, { error: "Warehouse is required." });
     const orderItems = Array.isArray(order.items) && order.items.length ? order.items : [{ sku: order.sku, title: order.title, qty: order.qty || 1, price: order.total || 0 }];
-    const items = (Array.isArray(body.items) ? body.items : orderItems)
-      .map((item, index) => {
-        const fallback = orderItems[index] || orderItems.find((line) => String(line.sku || "").toLowerCase() === String(item.sku || "").toLowerCase()) || {};
-        return {
-          sku: String(item.sku || fallback.sku || "").trim(),
-          title: String(item.title || fallback.title || fallback.sku || "").trim(),
-          qty: Number(item.qty || item.qtySelected || 0),
-          price: Number(item.price ?? fallback.price ?? 0),
-          cost: Number(item.cost ?? fallback.cost ?? 0),
-          lineIndex: Number(item.lineIndex || index)
-        };
-      })
-      .filter((item) => item.sku && item.qty > 0);
+    const existingReturns = (db.returns || []).filter((record) => String(record.orderId || "") === String(order.id || "") || (record.orderNumber && String(record.orderNumber) === String(order.orderNumber || "")));
+    const returnRequest = prepareOrderReturnRequest(order, Array.isArray(body.items) ? body.items : orderItems, existingReturns);
+    if (returnRequest.error) return sendJson(res, 400, { error: returnRequest.error });
+    const items = returnRequest.items;
     if (!items.length) return sendJson(res, 400, { error: "Select at least one returned line item." });
     const attachmentError = validateReturnAttachments(body.attachments || []);
     if (attachmentError) return sendJson(res, 400, { error: attachmentError });
     const attachments = (Array.isArray(body.attachments) ? body.attachments : []).map((file) => normalizeReturnAttachment(file, actingUser));
-    const returnAmount = Number(body.amount || order.total || 0);
+    const returnAmount = Number(returnRequest.amount || 0);
     const policyFields = returnPolicyFields(body, returnAmount, readSystemSettingsStore(db.systemSettings || {}));
     const record = {
       id: crypto.randomUUID(),

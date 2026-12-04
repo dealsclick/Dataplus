@@ -16,7 +16,7 @@ assert.ok(routeStart >= 0 && routeEnd > routeStart, "order-detail route must exi
 assert.match(route, /postgres\.readOrderReturns\(order\)/, "order detail must query only returns related to the selected order");
 assert.doesNotMatch(route, /readStateField\("returns"\)/, "order detail must not load the global returns document");
 assert.match(route, /Promise\.all\(\[\s*postgres\.readOrderCustomerSummary\(order\),[\s\S]*enrichOrderDetail\(order\)/, "optional order enrichment should run concurrently");
-assert.match(cache, /dataplus:order-detail:v10:\$\{orderId\}:/, "writes must invalidate only the changed order detail");
+assert.match(cache, /dataplus:order-detail:v11:\$\{orderId\}:/, "writes must invalidate only the changed order detail");
 assert.doesNotMatch(cache, /deleteByPrefix\("dataplus:order-detail:"\)/, "writes must not flush every cached order detail");
 assert.ok(appSource.includes('if (/^\\/orders\\/[^/]+\\/?$/.test(window.location.pathname)) { setLoading(false); return }'), "order details must not load the global application state");
 assert.match(source, /const omitOrders = lite && !includeOrders;/, "lite shell state must omit orders unless a caller explicitly requests them");
@@ -39,6 +39,7 @@ assert.match(productLookup, /if \(fallbackKeys\.length\)/, "the fast lookup must
 assert.match(productLookup, /identifier_type = any\(array\[/, "fallback identifier lookup must preserve the identifier-type index");
 assert.match(route, /redisCache\.setJson\(requestedCacheKey, payload, 60\)/, "human order-number lookups should receive a short alias cache");
 assert.match(route, /enrichOrderDetail\(order\)/, "order detail enrichment must remain enabled");
+assert.match(route, /orderWithReturnQuantities\(enrichedOrder, relatedReturns\)/, "order details must expose shipped, returned, and returnable line quantities");
 assert.match(source, /readProductsForOrderSkus\(keys, \{ fast: true \}\)/, "order detail enrichment must use the indexed product lookup");
 assert.match(source, /orderLineSkuLookupKeys\(lines, \{ preferredOnly: true \}\)/, "order details must not re-scan a line's channel identifiers after its catalog SKU resolves");
 assert.match(source, /if \(products\.length\) return products;/, "broader line identifiers must remain a fallback only when the preferred SKU is unresolved");
