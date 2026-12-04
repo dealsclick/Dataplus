@@ -61,6 +61,7 @@ type LiveSession = {
   sourcePurchaseOrders?: LiveSessionPurchaseOrderLink[]
   channelAccountId?: string; channelAccountName?: string; channelShopId?: string; companyName?: string; warehouseId?: string; warehouseName?: string; itemCount?: number
   scheduledStartAt?: string; scheduledEndAt?: string; scheduleTimeZone?: string; channelEventId?: string
+  ebayEventLastOrderAt?: string; ebayEventOrderCount?: number
   receivedUnits?: number; incomingUnits?: number; availableUnits?: number; reservedUnits?: number; soldUnits?: number; shippedUnits?: number; releasedUnits?: number
   remainingUnits?: number; shortageUnits?: number; scannedSkus?: number; scannedUnits?: number; unknownBarcodes?: number; items?: LiveSessionItem[]; notes?: string
   launch?: { status?: string; readyItems?: number; blockedItems?: number; queuedItems?: number; submittedItems?: number; liveItems?: number; failedItems?: number; blockers?: string[]; jobId?: string; jobNumber?: number; jobStatus?: string; jobPhase?: string; processedItems?: number; totalItems?: number; changedItems?: number; missingItems?: number; progressPercent?: number; merchantSkuDate?: string; message?: string; reviewedAt?: string; queuedAt?: string; updatedAt?: string }
@@ -102,7 +103,7 @@ type ActiveBroadcast = {
   endTime?: string; checkedAt?: string; openUrl?: string; matched?: boolean; matchMode?: string; sessionId?: string; sessionNumber?: string; candidateSessionNumbers?: string[]
 }
 type LiveDetection = { activeBroadcasts: ActiveBroadcast[]; checkedAt?: string; warnings: string[]; message?: string }
-type EbayLiveDiscovery = { eventId: string; lastOrderAt: string }
+type EbayLiveDiscovery = { eventId: string; lastOrderAt: string; orderCount?: number }
 type TikTokLiveEvent = {
   accountId?: string; accountName?: string; creatorId?: string; creatorName?: string; creatorUsername?: string; liveId?: string; title?: string
   status?: string; remoteStatus?: string; startTime?: string; endTime?: string; firstSeenAt?: string; lastSeenAt?: string; updatedAt?: string; openUrl?: string
@@ -430,23 +431,63 @@ function TikTokMappingDialog({ accountId, onClose }: { accountId: string; onClos
   </DialogContent></Dialog>
 }
 
-function LiveEventsTable({ rows, loading, ebayStatus, onAssign, onCreateBroadcast, onCreateTikTok, onCreateEbay }: {
+function LiveEventsTable({ rows, loading, ebayStatus, trackingEventId, onAssign, onCreateBroadcast, onCreateTikTok, onCreateEbay, onTrackEbay }: {
   rows: ReturnType<typeof buildLiveEventRows<LiveSession, TikTokLiveEvent, ActiveBroadcast>>
-  loading: boolean; ebayStatus: string; onAssign: (broadcast: ActiveBroadcast) => void
+  loading: boolean; ebayStatus: string; trackingEventId: string; onAssign: (broadcast: ActiveBroadcast) => void
   onCreateBroadcast: (broadcast: ActiveBroadcast) => void; onCreateTikTok: (event: TikTokLiveEvent) => void; onCreateEbay: (eventId: string) => void
+  onTrackEbay: (eventId: string) => void
 }) {
+  const [filters, setFilters] = useState(() => {
+    const params = new URLSearchParams(window.location.search)
+    return { q: params.get("q") || "", channel: params.get("channel") || "all", status: params.get("status") || "all", session: params.get("session") || "all" }
+  })
+  const applyFilters = (next: typeof filters) => {
+    setFilters(next)
+    const url = new URL(window.location.href)
+    for (const [key, value] of Object.entries(next)) {
+      if (value && value !== "all") url.searchParams.set(key, value)
+      else url.searchParams.delete(key)
+    }
+    window.history.replaceState(window.history.state, "", url)
+  }
+  const query = filters.q.trim().toLowerCase()
+  const visibleRows = rows.filter(row => {
+    const { session } = row
+    const event = row.kind === "tiktok" ? row.event : undefined
+    const broadcast = row.kind === "tiktok" ? row.broadcast : undefined
+    const channel = row.kind === "tiktok" ? "tiktok_live" : row.kind === "ebay" ? "ebay_live" : session?.channel || "unassigned"
+    const status = row.kind === "tiktok" ? (row.live ? "live" : event?.status === "ended" ? "ended" : "unverified")
+      : row.kind === "ebay" || (channel === "ebay_live" && session?.channelEventId) ? "unverified" : "no_broadcast"
+    const linked = Boolean(session || (row.kind === "tiktok" && row.sessionReference))
+    if (filters.channel !== "all" && channel !== filters.channel) return false
+    if (filters.status !== "all" && status !== filters.status) return false
+    if (filters.session !== "all" && linked !== (filters.session === "linked")) return false
+    const eventId = row.kind === "ebay" ? row.event.eventId : event?.liveId || broadcast?.liveId || session?.channelEventId
+    const eventReference = channel === "tiktok_live" || channel === "ebay_live" ? liveEventIdentity(channel, eventId).eventReference : ""
+    return !query || [session?.sessionNumber, session?.title, session?.sourceLabel, session?.channelAccountName, event?.title, event?.accountName,
+      event?.creatorName, event?.creatorUsername, broadcast?.title, broadcast?.accountName, broadcast?.creatorName,
+      row.kind === "tiktok" && row.sessionReference, eventId, eventReference,
+    ].some(value => String(value || "").toLowerCase().includes(query))
+  })
   return <Card aria-label="Live Events">
     <CardHeader className="border-b">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <CardTitle className="text-base">Live Events</CardTitle>
-        <div className="flex flex-wrap items-center gap-2">{ebayStatus && <span role="status" className="text-xs text-muted-foreground">{ebayStatus}</span>}<Badge variant="outline">{numberLabel(rows.length)} records</Badge></div>
+        <div className="flex flex-wrap items-center gap-2">{ebayStatus && <span role="status" className="text-xs text-muted-foreground">{ebayStatus}</span>}<Badge variant="outline">{numberLabel(visibleRows.length)} of {numberLabel(rows.length)} records</Badge></div>
+      </div>
+      <div className="grid grid-cols-1 gap-2 pt-2 sm:grid-cols-2 lg:grid-cols-[minmax(12rem,1fr)_auto_auto_auto_auto]">
+        <div className="relative min-w-0"><Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-muted-foreground" /><Input className="pl-9" aria-label="Search live events" placeholder="Event, session ID, or PO" value={filters.q} onChange={event => applyFilters({ ...filters, q: event.target.value })} /></div>
+        <Select value={filters.channel} onValueChange={channel => applyFilters({ ...filters, channel })}><SelectTrigger aria-label="Filter by channel" className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">All channels</SelectItem>{destinations.map(channel => <SelectItem key={channel.value} value={channel.value}>{channel.label}</SelectItem>)}</SelectContent></Select>
+        <Select value={filters.status} onValueChange={status => applyFilters({ ...filters, status })}><SelectTrigger aria-label="Filter by broadcast status" className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">All broadcast statuses</SelectItem><SelectItem value="live">Live now</SelectItem><SelectItem value="ended">Ended</SelectItem><SelectItem value="unverified">Unverified</SelectItem><SelectItem value="no_broadcast">No broadcast linked</SelectItem></SelectContent></Select>
+        <Select value={filters.session} onValueChange={session => applyFilters({ ...filters, session })}><SelectTrigger aria-label="Filter by DataPlus session" className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">Any DataPlus session</SelectItem><SelectItem value="linked">Has session</SelectItem><SelectItem value="unlinked">No session</SelectItem></SelectContent></Select>
+        <Button variant="ghost" disabled={!query && filters.channel === "all" && filters.status === "all" && filters.session === "all"} onClick={() => applyFilters({ q: "", channel: "all", status: "all", session: "all" })}>Clear filters</Button>
       </div>
     </CardHeader>
     <CardContent className="p-0">
       {loading ? <div role="status" className="flex min-h-36 items-center justify-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Loading live events...</div>
-      : rows.length ? <MobileTables><Table>
+      : visibleRows.length ? <MobileTables><Table>
         <TableHeader><TableRow><TableHead>Live event</TableHead><TableHead>Channel / shop</TableHead><TableHead className="text-right">GMV</TableHead><TableHead className="text-right">Orders</TableHead><TableHead>DataPlus inventory session</TableHead><TableHead>Broadcast status</TableHead><TableHead>Activity</TableHead><TableHead>Actions</TableHead></TableRow></TableHeader>
-        <TableBody>{rows.map(row => {
+        <TableBody>{visibleRows.map(row => {
           const { session } = row
           const event = row.kind === "tiktok" ? row.event : undefined
           const broadcast = row.kind === "tiktok" ? row.broadcast : undefined
@@ -464,8 +505,11 @@ function LiveEventsTable({ rows, loading, ebayStatus, onAssign, onCreateBroadcas
           const shop = [broadcast?.accountName || event?.accountName || session?.channelAccountName, creator && `@${creator}`].filter(Boolean).join(" · ")
           const ambiguous = row.kind === "ebay" && row.ambiguous
           const canCreate = row.kind !== "session" && !sessionRef && !ambiguous
+          const trackOnly = session?.sourceType === "ebay_event"
+          const orderCount = event?.mainOrders ?? ebayEvent?.orderCount ?? session?.ebayEventOrderCount
+          const tracking = Boolean(ebayEventId && trackingEventId === ebayEventId)
           const openTikTokUrl = broadcast?.openUrl || event?.openUrl
-          const activityLabel = ebayEvent ? "Last order"
+          const activityLabel = ebayEvent || session?.ebayEventLastOrderAt ? "Last order"
             : row.kind === "session" ? (session?.scheduledStartAt ? "Scheduled" : "Updated") : (broadcast?.startTime || event?.startTime ? "Started" : "Seen")
           const titleClass = "break-words font-medium text-primary hover:underline [overflow-wrap:anywhere]"
           return <TableRow key={row.key} id={ebayEvent ? identity?.eventReference : undefined} className={live ? "bg-emerald-500/5" : ""}>
@@ -475,34 +519,35 @@ function LiveEventsTable({ rows, loading, ebayStatus, onAssign, onCreateBroadcas
             </TableCell>
             <TableCell><Badge variant="outline" className="whitespace-normal">{identity?.channelLabel || session?.channelLabel || "Not assigned"}</Badge>{shop && <p className="mt-1 break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">{shop}</p>}</TableCell>
             <TableCell className="text-right tabular-nums">{event?.gmv == null ? "—" : moneyLabel(event.gmv)}</TableCell>
-            <TableCell className="text-right tabular-nums">{event?.mainOrders == null ? "—" : numberLabel(event.mainOrders)}</TableCell>
+            <TableCell className="text-right tabular-nums">{orderCount == null ? "—" : numberLabel(orderCount)}</TableCell>
             <TableCell>
               {sessionRef ? <div className="grid justify-items-start gap-1 whitespace-normal">
-                <div className="flex flex-wrap items-center gap-2"><a className="break-all font-mono font-medium text-primary hover:underline" href={sessionHref}>{sessionRef}</a>{session?.status && <Badge variant="outline" className={statusClass(session.status)}>{statusLabel(session.status)}</Badge>}</div>
-                {session && <><p className="break-words text-xs [overflow-wrap:anywhere]">{[session.sourceLabel || "Live inventory", session.warehouseName].filter(Boolean).join(" · ")}</p>
+                <div className="flex flex-wrap items-center gap-2"><a className="break-all font-mono font-medium text-primary hover:underline" href={sessionHref}>{sessionRef}</a>{trackOnly ? <Badge variant="outline">Orders only</Badge> : session?.status && <Badge variant="outline" className={statusClass(session.status)}>{statusLabel(session.status)}</Badge>}</div>
+                {session && !trackOnly && <><p className="break-words text-xs [overflow-wrap:anywhere]">{[session.sourceLabel || "Live inventory", session.warehouseName].filter(Boolean).join(" · ")}</p>
                   <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-xs tabular-nums text-muted-foreground"><span>{numberLabel(session.reservedUnits ?? session.scannedUnits)} reserved</span><span>{numberLabel(session.soldUnits)} sold</span><span>{numberLabel(session.shippedUnits)} shipped</span><span>{numberLabel(session.remainingUnits)} remaining</span>{Number(session.shortageUnits || 0) > 0 && <span className="text-amber-700 dark:text-amber-300">{numberLabel(session.shortageUnits)} short</span>}</div></>}
               </div> : <Badge variant="warning" className="whitespace-normal">{ambiguous ? "Multiple sessions match" : "Inventory unlinked"}</Badge>}
             </TableCell>
             <TableCell>
               {live ? <Badge variant="success"><RadioTower className="mr-1 size-3 animate-pulse" /> Live now</Badge>
-              : ebayEventId ? <>{ebayEvent && <Badge variant="outline">Orders detected</Badge>}<p className="mt-1 whitespace-normal text-xs text-muted-foreground">Broadcast status unverified</p></>
+              : ebayEventId ? <>{(ebayEvent || trackOnly) && <Badge variant="outline">Orders detected</Badge>}<p className="mt-1 whitespace-normal text-xs text-muted-foreground">Broadcast status unverified</p></>
               : event?.status === "ended" ? <Badge variant="outline"><History className="mr-1 size-3" /> Ended</Badge>
               : <span className="whitespace-normal text-sm text-muted-foreground">{row.kind === "session" ? "No broadcast linked" : "Status pending"}</span>}
             </TableCell>
             <TableCell className="whitespace-normal"><p className="text-xs text-muted-foreground">{row.activityAt ? activityLabel : "—"}</p>{row.activityAt && <p className="text-sm">{dateLabel(row.activityAt)}</p>}</TableCell>
             <TableCell className="text-right">
               {(canCreate || openTikTokUrl) ? <DropdownMenu>
-                <DropdownMenuTrigger asChild><Button size="icon" variant="ghost" className="size-8" title="Event actions" aria-label={`Actions for ${identity?.eventReference || sessionRef || title}`}><MoreHorizontal className="size-4" /></Button></DropdownMenuTrigger>
+                <DropdownMenuTrigger asChild><Button size="icon" variant="ghost" className="size-8" disabled={tracking} title="Event actions" aria-label={`Actions for ${identity?.eventReference || sessionRef || title}`}>{tracking ? <Loader2 className="size-4 animate-spin" /> : <MoreHorizontal className="size-4" />}</Button></DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
                   {canCreate && broadcast && <DropdownMenuItem onSelect={() => onAssign(broadcast)}><Link2 className="size-4" /> Assign session</DropdownMenuItem>}
-                  {canCreate && <DropdownMenuItem onSelect={() => { if (ebayEvent) onCreateEbay(ebayEvent.eventId); else if (broadcast) onCreateBroadcast(broadcast); else if (event) onCreateTikTok(event) }}><PackagePlus className="size-4" /> {!broadcast && event?.status === "ended" ? "Link PO from orders" : "Create session"}</DropdownMenuItem>}
+                  {canCreate && ebayEvent && <DropdownMenuItem disabled={Boolean(trackingEventId)} onSelect={() => onTrackEbay(ebayEvent.eventId)}><ShoppingBag className="size-4" /> Create order tracking session</DropdownMenuItem>}
+                  {canCreate && <DropdownMenuItem onSelect={() => { if (ebayEvent) onCreateEbay(ebayEvent.eventId); else if (broadcast) onCreateBroadcast(broadcast); else if (event) onCreateTikTok(event) }}><PackagePlus className="size-4" /> {ebayEvent ? "Create inventory session" : !broadcast && event?.status === "ended" ? "Link PO from orders" : "Create session"}</DropdownMenuItem>}
                   {openTikTokUrl && <DropdownMenuItem asChild><a href={openTikTokUrl} target="_blank" rel="noreferrer"><ExternalLink className="size-4" /> Open TikTok</a></DropdownMenuItem>}
                 </DropdownMenuContent>
               </DropdownMenu> : <span className="text-muted-foreground">—</span>}
             </TableCell>
           </TableRow>
         })}</TableBody>
-      </Table></MobileTables> : <div className="px-5 py-12 text-center text-sm text-muted-foreground">No live events or inventory sessions yet.</div>}
+      </Table></MobileTables> : <div className="px-5 py-12 text-center text-sm text-muted-foreground">{rows.length ? "No live events match these filters." : "No live events or inventory sessions yet."}</div>}
     </CardContent>
   </Card>
 }
@@ -520,6 +565,21 @@ function TikTokLiveEventDetail({ event, dataPlusSession, orders, orderTotal, loa
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-6"><MetricCard label="GMV" value={moneyLabel(Number(event.gmv || 0))} icon={ShoppingBag} /><MetricCard label="Orders" value={numberLabel(event.mainOrders || orderTotal)} icon={ClipboardCheck} /><MetricCard label="Items sold" value={numberLabel(event.itemsSold)} icon={Boxes} /><MetricCard label="Viewers" value={numberLabel(event.viewers)} icon={RadioTower} /><MetricCard label="Views" value={numberLabel(event.views)} icon={Play} /><MetricCard label="Product clicks" value={numberLabel(event.productClicks)} icon={Rocket} /></div>
     <Card><CardHeader className="border-b"><div className="flex flex-wrap items-start justify-between gap-3"><div><CardTitle className="text-base">Event orders</CardTitle><CardDescription>Orders are grouped by TikTok's exact LIVE room attribution, whether or not a DataPlus inventory session is assigned.</CardDescription></div><div className="flex flex-wrap items-center gap-2"><Badge variant="outline">{numberLabel(orderTotal)} order{orderTotal === 1 ? "" : "s"}</Badge><Button asChild size="sm" variant="outline"><a href={`/api/live-sessions/events/${encodeURIComponent(String(event.accountId || ""))}/${encodeURIComponent(String(event.liveId || ""))}/products.csv`}><Download className="size-4" /> Download product counts</a></Button></div></div></CardHeader><CardContent className="p-0">{orders.length ? <MobileTables><Table><TableHeader><TableRow><TableHead>DataPlus</TableHead><TableHead>TikTok order</TableHead><TableHead>Status</TableHead><TableHead>Items</TableHead><TableHead>Created</TableHead></TableRow></TableHeader><TableBody>{orders.map((order) => <TableRow key={String(order.id || order.orderNumber || order.marketplaceOrderId)}><TableCell><a className="font-medium text-primary hover:underline" href={`/orders/${encodeURIComponent(String(order.id || order.orderNumber || ""))}`}>{order.orderNumber || order.id || "Order"}</a></TableCell><TableCell className="font-mono text-xs">{order.marketplaceOrderId || "-"}</TableCell><TableCell><Badge variant="outline" className="capitalize">{String(order.status || "unknown").replace(/_/g, " ")}</Badge></TableCell><TableCell><div className="grid gap-1">{(order.items || []).map((item, index) => <p key={`${item.sku || item.importedSku}-${index}`} className="text-sm"><span className="font-mono text-xs text-primary">{item.catalogSku || item.sku || item.importedSku || "Unknown SKU"}</span> ×{numberLabel(item.quantity)}{item.title ? <span className="ml-2 text-muted-foreground">{item.title}</span> : null}</p>)}</div></TableCell><TableCell>{dateLabel(order.createdAt)}</TableCell></TableRow>)}</TableBody></Table></MobileTables> : <div className="flex min-h-40 flex-col items-center justify-center gap-2 px-5 py-8 text-center"><ShoppingBag className="size-7 text-muted-foreground" /><p className="font-medium">No attributed orders yet</p><p className="max-w-lg text-sm text-muted-foreground">Orders will appear after TikTok returns LIVE attribution for this room and the order import saves it in DataPlus.</p></div>}</CardContent></Card>
     <Card><CardHeader className="border-b"><div className="flex flex-wrap items-start justify-between gap-3"><div><CardTitle className="text-base">Product performance</CardTitle><CardDescription>TikTok analytics retained for this LIVE event.</CardDescription></div><Badge variant="outline">{numberLabel(products.length)} product{products.length === 1 ? "" : "s"}</Badge></div></CardHeader><CardContent className="p-0">{products.length ? <MobileTables><Table><TableHeader><TableRow><TableHead>Product</TableHead><TableHead className="text-right">GMV</TableHead><TableHead className="text-right">Orders</TableHead><TableHead className="text-right">Sold</TableHead><TableHead className="text-right">Clicks</TableHead></TableRow></TableHeader><TableBody>{products.map((product, index) => <TableRow key={String(product.productId || index)}><TableCell><p className="font-medium">{product.name || "TikTok product"}</p><p className="font-mono text-xs text-muted-foreground">{product.productId || "No product ID"}</p></TableCell><TableCell className="text-right">{moneyLabel(Number(product.gmv || 0))}</TableCell><TableCell className="text-right">{numberLabel(product.mainOrders || product.skuOrders)}</TableCell><TableCell className="text-right">{numberLabel(product.itemsSold)}</TableCell><TableCell className="text-right">{numberLabel(product.productClicks)}</TableCell></TableRow>)}</TableBody></Table></MobileTables> : <div className="flex min-h-32 flex-col items-center justify-center gap-2 px-5 py-8 text-center"><Boxes className="size-7 text-muted-foreground" /><p className="font-medium">Product analytics not available yet</p><p className="text-sm text-muted-foreground">The event remains in history even when TikTok has not returned per-product analytics.</p></div>}</CardContent></Card>
+  </div>
+}
+
+function EbayLiveOrderSession({ session, orders, total }: { session: LiveSession; orders: StudioOrder[]; total: number }) {
+  const ebayUrl = `https://www.ebay.com/ebaylive/events/${encodeURIComponent(session.channelEventId || "")}/stream`
+  return <div className="grid gap-4">
+    <PageHeader eyebrow="Live sessions" title={`${session.sessionNumber} · eBay Live`} description={`Event ${session.channelEventId} · Orders only`} action={<div className="flex flex-wrap gap-2">
+      <Button asChild variant="outline"><a href="/live-sessions"><ArrowLeft className="size-4" /> Back to sessions</a></Button>
+      <Button asChild variant="outline"><a href={ebayUrl} target="_blank" rel="noreferrer">Open eBay event <ExternalLink className="size-4" /></a></Button>
+    </div>} />
+    <Card><CardHeader className="flex flex-wrap items-center justify-between gap-2 border-b"><CardTitle>Imported orders</CardTitle><Badge variant="outline">{numberLabel(total)} orders</Badge></CardHeader><CardContent className="p-0">
+      {orders.length ? <MobileTables><Table><TableHeader><TableRow><TableHead>DataPlus order</TableHead><TableHead>eBay order</TableHead><TableHead>Status</TableHead><TableHead>Created</TableHead></TableRow></TableHeader><TableBody>{orders.map(order => <TableRow key={order.id || order.marketplaceOrderId}><TableCell><a className="font-medium text-primary hover:underline" href={`/orders/${encodeURIComponent(String(order.id || order.orderNumber || ""))}`}>{order.orderNumber || order.id}</a></TableCell><TableCell className="font-mono text-xs">{order.marketplaceOrderId || "-"}</TableCell><TableCell className="capitalize">{String(order.status || "Imported").replace(/_/g, " ")}</TableCell><TableCell>{dateLabel(order.createdAt)}</TableCell></TableRow>)}</TableBody></Table></MobileTables>
+        : <p className="px-5 py-8 text-center text-sm text-muted-foreground">No imported orders found.</p>}
+      {total > orders.length && <p className="px-5 py-3 text-sm text-muted-foreground">Showing the newest {numberLabel(orders.length)} orders.</p>}
+    </CardContent></Card>
   </div>
 }
 
@@ -1296,6 +1356,7 @@ export function LiveSessionsRoute({ warehouses = [], operatorName = "Warehouse u
   const [events, setEvents] = useState<TikTokLiveEvent[]>([])
   const [ebayEvents, setEbayEvents] = useState<EbayLiveDiscovery[] | null>(null)
   const [ebayEventsUnavailable, setEbayEventsUnavailable] = useState(false)
+  const [trackingEbayEventId, setTrackingEbayEventId] = useState("")
   const [templates, setTemplates] = useState<LiveSessionTemplate[]>([])
   const [templateDownloading, setTemplateDownloading] = useState("")
   const [selectedSession, setSelectedSession] = useState<LiveSession | null>(null)
@@ -1638,8 +1699,20 @@ export function LiveSessionsRoute({ warehouses = [], operatorName = "Warehouse u
       tiktokCreatorId: "", scheduledStartAt: "", notes: ""
     }))
   }
+  const trackEbayEvent = async (eventId: string) => {
+    if (trackingEbayEventId) return
+    setTrackingEbayEventId(eventId)
+    try {
+      const { session, created } = await api<{ session: LiveSession; created: boolean }>("/api/live-sessions/ebay-events", { method: "POST", body: JSON.stringify({ eventId }) })
+      setSessions(current => [...current.filter(row => row.id !== session.id), session])
+      toast.success(created ? `${session.sessionNumber} created from imported eBay orders.` : `${session.sessionNumber} already tracks this event.`)
+    } catch (trackError) {
+      toast.error(trackError instanceof Error ? trackError.message : "The eBay order tracking session could not be created.")
+    } finally { setTrackingEbayEventId("") }
+  }
 
   if (eventDetail) return <><TikTokLiveEventDetail event={selectedEvent} dataPlusSession={selectedEventSession} orders={selectedOrders} orderTotal={selectedOrderTotal} loading={loading} error={error} onCreate={createFromEvent} />{createDialog}</>
+  if (detailKey && !loading && !error && selectedSession?.sourceType === "ebay_event") return <EbayLiveOrderSession session={selectedSession} orders={selectedOrders} total={selectedOrderTotal} />
   if (detailKey) return <SessionDetail session={selectedSession} loading={loading} error={error} references={references} initialOrders={selectedOrders} initialOrderTotal={selectedOrderTotal} onReload={load} />
   const openSessions = sessions.filter((session) => !["completed", "canceled"].includes(String(session.status))).length
   const activeBroadcasts = liveDetection.activeBroadcasts || []
@@ -1661,7 +1734,7 @@ export function LiveSessionsRoute({ warehouses = [], operatorName = "Warehouse u
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-6"><MetricCard label="Open sessions" value={openSessions} icon={RadioTower} /><MetricCard label="TikTok LIVE now" value={liveRows.filter(row => row.kind === "tiktok" && row.live).length} icon={RadioTower} /><MetricCard label="Broadcasts tracked" value={liveRows.filter(row => row.kind !== "session").length} icon={History} /><MetricCard label="Reserved units" value={reserved} icon={Boxes} /><MetricCard label="Sold units" value={sold} icon={ShoppingBag} /><MetricCard label="Shortage units" value={shortages} icon={AlertTriangle} /></div>
     {liveDetection.warnings.length > 0 && <Alert className="border-amber-500/40 bg-amber-500/5"><AlertTriangle className="size-4" /><AlertTitle>TikTok LIVE detection needs attention</AlertTitle><AlertDescription>{liveDetection.warnings.join(" ")}</AlertDescription></Alert>}
     {error && <Alert variant="destructive"><AlertCircle className="size-4" /><AlertTitle>Live sessions could not load</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>}
-    <LiveEventsTable rows={liveRows} loading={loading} ebayStatus={ebayEventsUnavailable ? "eBay refresh unavailable" : !loading && !ebayEvents ? "Checking eBay orders..." : ""} onAssign={openBroadcastAssignment} onCreateBroadcast={createFromBroadcast} onCreateTikTok={createFromEvent} onCreateEbay={createFromEbayEvent} />
+    <LiveEventsTable rows={liveRows} loading={loading} ebayStatus={ebayEventsUnavailable ? "eBay refresh unavailable" : !loading && !ebayEvents ? "Checking eBay orders..." : ""} trackingEventId={trackingEbayEventId} onAssign={openBroadcastAssignment} onCreateBroadcast={createFromBroadcast} onCreateTikTok={createFromEvent} onCreateEbay={createFromEbayEvent} onTrackEbay={trackEbayEvent} />
     <Card>
       <CardHeader className="border-b"><div className="flex flex-wrap items-start justify-between gap-3"><div><CardTitle className="text-base">Templates</CardTitle><CardDescription>Manual TikTok upload files for one-time warehouse items and API fallback workflows.</CardDescription></div><Badge variant="outline">{numberLabel(templates.length)} saved</Badge></div></CardHeader>
       <CardContent className="p-0">{templates.length ? templates.map((template) => <div key={template.id} className="grid gap-4 border-b p-4 last:border-b-0 sm:grid-cols-[5rem_minmax(0,1fr)_auto] sm:items-center">

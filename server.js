@@ -203,6 +203,7 @@ const { normalizeSettings: normalizeFulfillmentSettings, selectRate: selectFulfi
 const shipmentConsolidation = require("./lib/shipment-consolidation");
 const { normalizeCarrierShippingAddress } = require("./lib/shipping-address");
 const { ebayLiveLineContext, ebayLiveOrderContext, ebayLiveOrderUsesCommittedStock, preserveEbayLiveOrderIdentity } = require("./lib/ebay-live-order");
+const { isEbayLiveEventId, readEbayLiveEvents, readEbayLiveEventOrderPage, planEbayLiveSession } = require("./lib/ebay-live-events");
 const { packageDimensionsChanged, applyManualPackageDimensions, applyShippingPreferences } = require("./lib/product-dimensions");
 const {
   AS_SEEN_ON_SCREEN_TEMPLATE,
@@ -14192,8 +14193,13 @@ async function relatedLiveSessionOrders(session = {}, options = {}) {
 }
 
 async function liveSessionOrderFeed(session = {}, options = {}) {
-  const related = await relatedLiveSessionOrders(session, options);
   const limit = Math.max(1, Math.min(500, Number(options.limit || 100)));
+  if (session.channel === "ebay_live" && session.sourceType === "ebay_event") {
+    const page = await readEbayLiveEventOrderPage(postgres.getPool(), session.channelEventId, session.ebayEventFirstOrderAt, limit);
+    const orders = await postgres.readOrdersByIds(page.ids);
+    return { total: page.total, orders: orders.map(order => liveSessionOrderSummary(order, session)) };
+  }
+  const related = await relatedLiveSessionOrders(session, options);
   return { total: related.length, orders: related.slice(0, limit).map((order) => liveSessionOrderSummary(order, session)) };
 }
 
@@ -14618,31 +14624,8 @@ let recentEbayLiveEventsRequest = null;
 function readRecentEbayLiveEvents() {
   if (recentEbayLiveEventsRequest) return recentEbayLiveEventsRequest;
   if (recentEbayLiveEventsCache?.expiresAt > Date.now()) return Promise.resolve(recentEbayLiveEventsCache.rows);
-  recentEbayLiveEventsRequest = postgres.getPool().query({
-    text: `
-      with recent as materialized (
-        select order_date, raw #> '{ebayLive,eventIds}' as event_ids,
-          raw #> '{external,ebayLive,eventIds}' as external_event_ids
-        from order_records
-        where order_date >= now() - interval '7 days'
-          and lower(coalesce(nullif(source, ''), nullif(channel_source, ''), '')) = 'ebay'
-        order by order_date desc, order_number desc
-        limit 1000
-      )
-      select event_id as "eventId", max(order_date) as "lastOrderAt"
-      from recent
-      cross join lateral jsonb_array_elements_text(
-        (case when jsonb_typeof(event_ids) = 'array' then event_ids else '[]'::jsonb end)
-        || (case when jsonb_typeof(external_event_ids) = 'array' then external_event_ids else '[]'::jsonb end)
-      ) event(event_id)
-      where event_id ~ '^[A-Za-z0-9_-]{1,200}$'
-      group by event_id
-      order by max(order_date) desc, event_id
-      limit 20
-    `,
-    query_timeout: 3_000
-  }).then(({ rows }) => {
-    recentEbayLiveEventsCache = { rows, expiresAt: Date.now() + 20_000 };
+  recentEbayLiveEventsRequest = readEbayLiveEvents(postgres.getPool()).then((rows) => {
+    recentEbayLiveEventsCache = { rows, expiresAt: Date.now() + 120_000 };
     return rows;
   }).finally(() => { recentEbayLiveEventsRequest = null; });
   return recentEbayLiveEventsRequest;
@@ -64761,6 +64744,19 @@ async function handleApi(req, res) {
   if (req.method === "GET" && url.pathname === "/api/live-sessions/ebay-events" && postgres.isPostgresEnabled()) {
     if (!liveSessionScope(req).legacy) return sendJson(res, 409, { error: "Live inventory operations remain available only for LINQ while company isolation is completed." });
     return sendJson(res, 200, { events: await readRecentEbayLiveEvents() });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/live-sessions/ebay-events" && postgres.isPostgresEnabled()) {
+    const scope = liveSessionScope(req);
+    if (!scope.legacy) return sendJson(res, 409, { error: "Live inventory operations remain available only for LINQ while company isolation is completed." });
+    const { eventId } = await parseBody(req);
+    if (!isEbayLiveEventId(eventId)) return sendJson(res, 400, { error: "Choose a valid eBay Live event ID." });
+    const [event] = await readEbayLiveEvents(postgres.getPool(), eventId);
+    const actor = authUser?.name || authUser?.username || "DataPlus user";
+    const mutation = await postgres.mutateLiveSessionsAtomically(rows => planEbayLiveSession(rows, event, scope, actor));
+    const { session, created } = mutation.result;
+    if (created) void recordUserActivity(req, authUser, { eventType: "warehouse", action: "Created eBay Live order tracking session", entityType: "live_session", entityId: session.id, path: `/live-sessions/${session.sessionNumber}` });
+    return sendJson(res, created ? 201 : 200, { session: liveSessionLedger.sessionTotals(session), created });
   }
 
   if (req.method === "GET" && url.pathname === "/api/live-sessions/references" && postgres.isPostgresEnabled()) {

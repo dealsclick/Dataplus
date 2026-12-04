@@ -3,7 +3,7 @@ import { ebayLiveEventSessionMatches } from "./ebay-live-event-reference.ts"
 type Session = {
   id: string; sessionNumber?: string; channel?: string; status?: string
   channelEventId?: string; ebayLiveEventId?: string; eventId?: string
-  scheduledStartAt?: string; updatedAt?: string; createdAt?: string
+  scheduledStartAt?: string; updatedAt?: string; createdAt?: string; ebayEventLastOrderAt?: string
 }
 type TikTokEvent = {
   accountId?: string; liveId?: string; status?: string; assigned?: boolean
@@ -14,7 +14,7 @@ type ActiveBroadcast = {
   accountId?: string; liveId?: string; matched?: boolean; sessionId?: string; sessionNumber?: string
   startTime?: string; checkedAt?: string
 }
-type EbayEvent = { eventId: string; lastOrderAt: string }
+type EbayEvent = { eventId: string; lastOrderAt: string; orderCount?: number }
 type BaseRow<S> = { key: string; session?: S; activityAt?: string }
 type LiveEventRow<S, T, A> =
   | (BaseRow<S> & { kind: "tiktok"; event?: T; broadcast?: A; sessionReference?: string; live: boolean })
@@ -62,7 +62,7 @@ export function buildLiveEventRows<S extends Session, T extends TikTokEvent, A e
   }
   for (const session of sessions) {
     if (linkedSessionIds.has(session.id)) continue
-    rows.push({ kind: "session", key: `session-${session.id}`, session, activityAt: session.scheduledStartAt || session.updatedAt || session.createdAt })
+    rows.push({ kind: "session", key: `session-${session.id}`, session, activityAt: session.ebayEventLastOrderAt || session.scheduledStartAt || session.updatedAt || session.createdAt })
   }
   const timestamp = (date?: string) => Date.parse(date || "") || 0
   const liveRank = (row: LiveEventRow<S, T, A>) => row.kind === "tiktok" && row.live ? 1 : 0
