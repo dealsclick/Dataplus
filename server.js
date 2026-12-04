@@ -58463,7 +58463,7 @@ async function enrichOrderDetail(order = {}) {
   const lines = Array.isArray(order.items) ? order.items : [];
   const routePurchaseOrderIds = (order.fulfillmentRoutes || []).map((route) => String(route?.purchaseOrderId || "")).filter(Boolean);
   const purchaseOrderIds = [...new Set([...(order.purchaseOrderIds || []).map((id) => String(id || "")).filter(Boolean), ...routePurchaseOrderIds])];
-  const [products, linkedPurchaseOrders, financialSummary, outboundScans] = await Promise.all([
+  const [products, linkedPurchaseOrders, financialSummary, outboundAuditScans] = await Promise.all([
     readOrderProductsForDetail(lines),
     postgres.isPostgresEnabled() ? Promise.all(purchaseOrderIds.map((id) => postgres.readPurchaseOrderByKey(id))) : [],
     postgres.isPostgresEnabled() ? postgres.readOrderFinancialSummary(order.id) : { channelFees: [], settlements: [], shipping: { shipments: [], estimatedCost: 0, actualCost: null, effectiveCost: 0, reconciliationStatus: "not_recorded" } },
@@ -58562,7 +58562,7 @@ async function enrichOrderDetail(order = {}) {
   const shippingLabelCost = hasNormalizedShipping ? Number(shippingFinancials.effectiveCost || 0) : estimatedShippingCost;
   const dropshipFees = Number(order.dropshipFees || 0);
   const grossProfit = total - estimatedCogs - shippingLabelCost - marketplaceFees - refunds - dropshipFees;
-  const outboundEvidence = (outboundScans || []).flatMap((scan) => Array.isArray(scan.evidence)
+  const outboundEvidence = (outboundAuditScans || []).flatMap((scan) => Array.isArray(scan.evidence)
     ? scan.evidence.map((evidence) => ({
       ...evidence,
       auditNumber: scan.auditNumber,
