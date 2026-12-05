@@ -60508,11 +60508,12 @@ async function handleApi(req, res) {
     const settings = await readRuntimeSystemSettings(dbCache.data?.systemSettings || {});
     dbCache.data = { ...(dbCache.data || {}), systemSettings: settings };
     const user = currentAuthUser(req, settings);
+    const currentSession = user ? readAuthSessions()[authSessionStorageKey(requestSessionToken(req))] : null;
     if (user) touchAuthSession(req);
     const featureAccess = user ? await authFeatureAccess(user) : [];
     const selectedCompany = user ? companySelection(req) || { tenantId: LEGACY_TENANT, companyId: LEGACY_COMPANY } : null;
     return sendJson(res, user ? 200 : 401, user
-      ? { authenticated: true, user: publicAuthUser(user, featureAccess), permissionAreas: AUTH_PERMISSION_AREAS, selection: selectedCompany }
+      ? { authenticated: true, sessionType: currentSession?.sessionType || "password", user: publicAuthUser(user, featureAccess), permissionAreas: AUTH_PERMISSION_AREAS, selection: selectedCompany }
       : { authenticated: false, permissionAreas: AUTH_PERMISSION_AREAS });
   }
 
@@ -60629,7 +60630,7 @@ async function handleApi(req, res) {
     setAuthCookie(res, token, credentialType === "pin" ? 12 * 60 * 60 : 14 * 24 * 60 * 60);
     const nextUser = systemSettings.systemUsers.find((candidate) => candidate.id === user.id) || user;
     void recordUserActivity(req, nextUser, { eventType: "sign_in", action: credentialType === "pin" ? "Signed in with PIN" : "Signed in", sessionId: authSessionPublicId(token), scope: companyScope });
-    return sendJson(res, 200, { authenticated: true, user: publicAuthUser(nextUser, await authFeatureAccess(nextUser)), permissionAreas: AUTH_PERMISSION_AREAS, selection: companyScope });
+    return sendJson(res, 200, { authenticated: true, sessionType: credentialType === "pin" ? "warehouse_pin" : "password", user: publicAuthUser(nextUser, await authFeatureAccess(nextUser)), permissionAreas: AUTH_PERMISSION_AREAS, selection: companyScope });
   }
 
   if (req.method === "POST" && url.pathname === "/api/auth/logout") {
@@ -61296,13 +61297,17 @@ async function handleApi(req, res) {
     if (!userCan(authUser, "users.accounts", "passwords") && authUser.id !== userId) return sendJson(res, 403, { error: "Reset password access is required." });
     const body = await parseBody(req);
     const requestedPassword = sourceTextValue(body.password || "");
+    const credentialType = body.credentialType === "pin" ? "pin" : "password";
     if (changingOwnPassword && !requestedPassword) return sendJson(res, 400, { error: "Enter the new password you want to use." });
     const password = requestedPassword || crypto.randomBytes(12).toString("base64url");
     if (password.length < 8) return sendJson(res, 400, { error: "Password must be at least 8 characters." });
     const current = readSystemSettingsStore(dbCache.data?.systemSettings || {});
     const existing = (current.systemUsers || []).find((candidate) => String(candidate.id || "") === userId);
     if (!existing) return notFound(res);
-    if (changingOwnPassword && !verifyUserPassword(existing, String(body.currentPassword || ""))) {
+    if (changingOwnPassword && credentialType === "pin" && !verifyWarehousePin(existing, String(body.pin || ""))) {
+      return sendJson(res, 401, { error: "Enter your current PIN before setting a new password." });
+    }
+    if (changingOwnPassword && credentialType === "password" && !verifyUserPassword(existing, String(body.currentPassword || ""))) {
       return sendJson(res, 401, { error: "Enter your current password before setting a new one." });
     }
     if (changingOwnPassword && verifyUserPassword(existing, password)) return sendJson(res, 400, { error: "New password must be different from your current password." });

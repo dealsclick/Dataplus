@@ -899,6 +899,7 @@ export type AuthUser = {
 
 type AuthSession = {
   authenticated?: boolean
+  sessionType?: "password" | "warehouse_pin" | "browser_extension"
   user?: AuthUser
   permissionAreas?: AuthPermissionArea[]
 }
@@ -2392,13 +2393,19 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
   const quickFindScanRequestRef = useRef(0)
   const quickFindResolvedScanRef = useRef("")
   const [passwordOpen, setPasswordOpen] = useState(false)
-  const [passwordDraft, setPasswordDraft] = useState({ currentPassword: "", password: "", confirm: "" })
+  const [passwordCredentialType, setPasswordCredentialType] = useState<"password" | "pin">("password")
+  const [passwordDraft, setPasswordDraft] = useState({ currentCredential: "", password: "", confirm: "" })
   const [passwordSaving, setPasswordSaving] = useState(false)
   const [pinSetupOpen, setPinSetupOpen] = useState(false)
   const [pinDraft, setPinDraft] = useState({ pin: "", confirm: "" })
   const [pinSaving, setPinSaving] = useState(false)
   const authUser = auth.user
-  const pinSetupRequired = Boolean(authUser && !authUser.warehousePinConfigured && !authUser.passwordChangeRequired)
+  const passwordChangeRequired = Boolean(authUser?.passwordChangeRequired && auth.sessionType !== "warehouse_pin")
+  const pinSetupRequired = Boolean(authUser && !authUser.warehousePinConfigured && !passwordChangeRequired)
+
+  useEffect(() => {
+    if (auth.sessionType === "warehouse_pin") setPasswordCredentialType("pin")
+  }, [auth.sessionType])
 
   const updateColorblindMode = (enabled: boolean) => {
     setColorblindMode(enabled)
@@ -2878,10 +2885,10 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
     try {
       const result = await api<{ user?: AuthUser }>(`/api/users/${encodeURIComponent(authUser.id)}/password`, {
         method: "POST",
-        body: JSON.stringify({ currentPassword: passwordDraft.currentPassword, password: passwordDraft.password, mustChangePassword: false }),
+        body: JSON.stringify({ credentialType: passwordCredentialType, ...(passwordCredentialType === "pin" ? { pin: passwordDraft.currentCredential } : { currentPassword: passwordDraft.currentCredential }), password: passwordDraft.password, mustChangePassword: false }),
       })
       setAuth((current) => ({ ...current, user: result.user || { ...authUser, mustChangePassword: false, passwordChangeRequired: false, passwordChangeDueAt: "" } }))
-      setPasswordDraft({ currentPassword: "", password: "", confirm: "" })
+      setPasswordDraft({ currentCredential: "", password: "", confirm: "" })
       setPasswordOpen(false)
       toast.success("Password changed.")
     } catch (error) {
@@ -2934,7 +2941,7 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
     return <LoginPage onLogin={(session) => { setAuth(session); void refreshData() }} />
   }
 
-  if (warehouseMobile && !authUser.passwordChangeRequired && !passwordOpen) return <TooltipProvider>
+  if (warehouseMobile && !passwordChangeRequired && !passwordOpen) return <TooltipProvider>
     {!authUser.warehousePinConfigured && <Alert className="m-3 border-amber-500/50 bg-amber-500/10"><LockKeyhole className="size-4" /><AlertTitle>PIN setup required</AlertTitle><AlertDescription className="flex flex-wrap items-center justify-between gap-2">Create your sign-in PIN before continuing to DataPlus.<Button size="sm" onClick={() => setPinSetupOpen(true)}>Create PIN</Button></AlertDescription></Alert>}
     <Suspense fallback={<div className="p-4"><LoadingState /></div>}>
     {userCan(authUser, "warehouse", "view") ? <WarehouseMobileRoute canPurchase={userCan(authUser, "purchasing.po", "view") && userCan(authUser, "purchasing.queue", "view")}
@@ -3223,17 +3230,18 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
             </DialogContent>
           </Dialog>
 
-          <Dialog open={passwordOpen || Boolean(authUser.passwordChangeRequired)} onOpenChange={(open) => { if (!authUser.passwordChangeRequired) setPasswordOpen(open) }}>
+          <Dialog open={passwordOpen || passwordChangeRequired} onOpenChange={(open) => { if (!passwordChangeRequired) setPasswordOpen(open) }}>
             <DialogContent>
-              <DialogHeader><DialogTitle>Change password</DialogTitle><DialogDescription>{authUser.passwordChangeRequired ? "Your 14-day grace period has ended. Set your permanent password to continue." : "Update the password for your signed-in account."}</DialogDescription></DialogHeader>
+              <DialogHeader><DialogTitle>Change password</DialogTitle><DialogDescription>{passwordChangeRequired ? "Your 14-day grace period has ended. Set your permanent password to continue." : "Update the password for your signed-in account."}</DialogDescription></DialogHeader>
               <div className="grid gap-4">
-                <Field label="Current password"><Input type="password" autoComplete="current-password" value={passwordDraft.currentPassword} onChange={(event) => setPasswordDraft((current) => ({ ...current, currentPassword: event.target.value }))} /></Field>
+                {authUser.warehousePinConfigured && <div className="flex w-fit rounded-md border bg-muted/40 p-1"><Button type="button" size="sm" variant={passwordCredentialType === "password" ? "default" : "ghost"} onClick={() => { setPasswordCredentialType("password"); setPasswordDraft((current) => ({ ...current, currentCredential: "" })) }}>Password</Button><Button type="button" size="sm" variant={passwordCredentialType === "pin" ? "default" : "ghost"} onClick={() => { setPasswordCredentialType("pin"); setPasswordDraft((current) => ({ ...current, currentCredential: "" })) }}>PIN</Button></div>}
+                <Field label={passwordCredentialType === "pin" ? "Current PIN" : "Current password"}><Input type="password" inputMode={passwordCredentialType === "pin" ? "numeric" : undefined} maxLength={passwordCredentialType === "pin" ? 8 : undefined} autoComplete={passwordCredentialType === "pin" ? "off" : "current-password"} value={passwordDraft.currentCredential} onChange={(event) => setPasswordDraft((current) => ({ ...current, currentCredential: passwordCredentialType === "pin" ? event.target.value.replace(/\D/g, "").slice(0, 8) : event.target.value }))} /></Field>
                 <Field label="New password"><Input type="password" autoComplete="new-password" value={passwordDraft.password} onChange={(event) => setPasswordDraft((current) => ({ ...current, password: event.target.value }))} /></Field>
                 <Field label="Confirm new password"><Input type="password" autoComplete="new-password" value={passwordDraft.confirm} onChange={(event) => setPasswordDraft((current) => ({ ...current, confirm: event.target.value }))} /></Field>
               </div>
               <DialogFooter>
-                {!authUser.passwordChangeRequired && <Button variant="outline" onClick={() => setPasswordOpen(false)}>Cancel</Button>}
-                <Button disabled={passwordSaving || !passwordDraft.currentPassword || !passwordDraft.password || !passwordDraft.confirm} onClick={() => void changeOwnPassword()}>{passwordSaving && <Loader2 className="size-4 animate-spin" />} Save password</Button>
+                {!passwordChangeRequired && <Button variant="outline" onClick={() => setPasswordOpen(false)}>Cancel</Button>}
+                <Button disabled={passwordSaving || !passwordDraft.currentCredential || !passwordDraft.password || !passwordDraft.confirm} onClick={() => void changeOwnPassword()}>{passwordSaving && <Loader2 className="size-4 animate-spin" />} Save password</Button>
               </DialogFooter>
             </DialogContent>
           </Dialog>
@@ -3246,7 +3254,7 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
             ) : (
               <Suspense fallback={<LoadingState label={view === "purchasing" || view === "po-detail" ? "Purchasing" : view === "fulfillment" ? "Fulfillment" : "workspace"} />}>
                 {!authUser.warehousePinConfigured && <Alert className="mb-4 border-amber-500/50 bg-amber-500/10"><LockKeyhole className="size-4" /><AlertTitle>PIN setup required</AlertTitle><AlertDescription className="flex flex-wrap items-center justify-between gap-2">Create your sign-in PIN before continuing to DataPlus.<Button size="sm" onClick={() => setPinSetupOpen(true)}>Create PIN</Button></AlertDescription></Alert>}
-                {authUser.mustChangePassword && <Alert className="mb-4 border-amber-500/40 bg-amber-500/5"><LockKeyhole className="size-4" /><AlertTitle>{authUser.passwordChangeRequired ? "Password change required" : "Change your password within 14 days"}</AlertTitle><AlertDescription className="flex flex-wrap items-center justify-between gap-2">{authUser.passwordChangeDueAt ? `Set your own password by ${dateLabel(authUser.passwordChangeDueAt)}.` : "Your 14-day grace period starts at your next sign-in."}<Button size="sm" variant="outline" onClick={() => setPasswordOpen(true)}>Change password</Button></AlertDescription></Alert>}
+                {authUser.mustChangePassword && auth.sessionType !== "warehouse_pin" && <Alert className="mb-4 border-amber-500/40 bg-amber-500/5"><LockKeyhole className="size-4" /><AlertTitle>{passwordChangeRequired ? "Password change required" : "Change your password within 14 days"}</AlertTitle><AlertDescription className="flex flex-wrap items-center justify-between gap-2">{authUser.passwordChangeDueAt ? `Set your own password by ${dateLabel(authUser.passwordChangeDueAt)}.` : "Your 14-day grace period starts at your next sign-in."}<Button size="sm" variant="outline" onClick={() => setPasswordOpen(true)}>Change password</Button></AlertDescription></Alert>}
                 {view === "overview" && (
                   <OverviewPage
                     jobs={jobs}
