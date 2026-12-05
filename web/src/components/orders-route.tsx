@@ -1,5 +1,5 @@
 import { lazy, useEffect, useMemo, useRef, useState } from "react"
-import { AlertCircle, AlertTriangle, Archive, ArrowUpDown, Ban, Boxes, CalendarDays, CheckCircle2, ChevronDown, CircleDollarSign, Columns3, ExternalLink, FileDown, FileText, History, List, ListChecks, Loader2, MoreHorizontal, Play, RefreshCw, RotateCcw, Search, ShieldCheck, ShoppingBag, SlidersHorizontal, Store, TrendingUp, Truck, UserRound, X } from "lucide-react"
+import { AlertCircle, AlertTriangle, Archive, ArrowUpDown, Ban, Boxes, CalendarDays, CheckCircle2, ChevronDown, CircleDollarSign, Columns3, ExternalLink, FileDown, FileText, History, List, ListChecks, Loader2, MoreHorizontal, PackageCheck, Play, RefreshCw, RotateCcw, Search, ShieldCheck, ShoppingBag, SlidersHorizontal, Store, TrendingUp, Truck, UserRound, X } from "lucide-react"
 import { toast } from "sonner"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -29,6 +29,7 @@ import { Detail, Field, MetricCard, PageHeader } from "./app-ui"
 import { EBAY_LIVE_FILTER_VALUE, TIKTOK_LIVE_FILTER_VALUE, EbayLiveMark, TikTokLiveMark, isEbayLiveOrder, isTikTokLiveOrder, orderChannelFilterLabel, orderChannelFilterValue } from "./ebay-live-mark"
 import { api, dateLabel, moneyLabel, numberLabel } from "../lib/client-api"
 import { matchesSearch, normalizePastedSearch, parseSearchTerms } from "../lib/multi-search"
+import { sharedShipmentCostDetails } from "../lib/shared-shipment-cost"
 import { readWorkspaceCache, writeWorkspaceCache } from "../lib/workspace-cache"
 import {
   localDateKey, orderDateRangeBounds, orderDateRangeOptions, orderHref,
@@ -1120,7 +1121,14 @@ export function OperationsPage({ mobileReturns = false }: { mobileReturns?: bool
             : 0
           const hasMultipleShipments = tab === "orders" && shipmentCount > 1
           const customerShipping = Number(row.customerShipping || row.shipping || row.shippingTotal || 0)
-          const labelCost = Number(row.labelCost || row.shippingCost || shipment.labelCost || shipment.cost || shipment.shippingCost || 0)
+          const rawLabelCost = Number(row.labelCost || row.shippingCost || shipment.labelCost || shipment.cost || shipment.shippingCost || 0)
+          const sharedCost = sharedShipmentCostDetails({
+            orderId: row.id || row.orderId,
+            memberIds: Array.isArray(shipment.groupOrderIds) && shipment.groupOrderIds.length > 1 ? shipment.groupOrderIds : row.shipmentGroupOrderIds,
+            totalCost: shipment.shipmentGroupTotalShippingCost,
+            allocatedCost: rawLabelCost,
+          })
+          const labelCost = Number(sharedCost.allocatedCost ?? rawLabelCost)
           const itemCost = items.reduce((total, item) => total + Number(item.cost || item.unitCost || 0) * Number(item.qty || 0), 0)
           const estimatedProfit = Number(row.profit ?? row.estimatedProfit ?? (Number(row.total || 0) - itemCost - labelCost))
           const tracking = String(shipment.trackingNumber || shipment.tracking || row.trackingNumber || "")
@@ -1137,7 +1145,7 @@ export function OperationsPage({ mobileReturns = false }: { mobileReturns?: bool
             {showAllColumn("channel") && <TableCell>{tab === "orders" ? orderWorkspace === "all" ? <span className="inline-flex items-center gap-1.5"><span>{String(row.channelSource || row.salesChannel || row.source || "-")}</span>{isEbayLiveOrder(row) && <EbayLiveMark />}{isTikTokLiveOrder(row) && <TikTokLiveMark />}</span> : numberLabel(itemCount) : String(row.reason || "-")}</TableCell>}
             {showAllColumn("total") && <TableCell className="font-medium">{moneyLabel(Number(row.total || row.amount || row.refundAmount || 0))}</TableCell>}
             {showAllColumn("shipping") && <TableCell>{moneyLabel(customerShipping)}</TableCell>}
-            {showAllColumn("labelCost") && <TableCell>{labelCost ? moneyLabel(labelCost) : "-"}</TableCell>}
+            {showAllColumn("labelCost") && <TableCell><div className="flex items-center gap-1.5"><span>{labelCost ? moneyLabel(labelCost) : "-"}</span>{sharedCost.isShared ? <Tooltip><TooltipTrigger asChild><span className="inline-flex text-blue-700 dark:text-blue-300" aria-label={`Shared package with ${sharedCost.orderCount} orders`}><PackageCheck className="size-3.5" /></span></TooltipTrigger><TooltipContent>{sharedCost.totalCost !== null ? `${moneyLabel(sharedCost.totalCost)} package cost divided across ${sharedCost.orderCount} orders; this order is allocated ${moneyLabel(labelCost)}.` : `This label belongs to one combined package shared by ${sharedCost.orderCount} orders.`}</TooltipContent></Tooltip> : null}</div></TableCell>}
             {showAllColumn("profit") && <TableCell className={estimatedProfit < 0 ? "text-destructive" : ""}>{moneyLabel(estimatedProfit)}</TableCell>}
             {showAllColumn("payment") && <TableCell>{tab === "orders" ? <Badge variant={paymentPaid ? "secondary" : "outline"}>{paymentStatus}</Badge> : <Badge variant="outline">{String(row.status || row.returnStatus || "Pending")}</Badge>}</TableCell>}
             {showAllColumn("fulfillment") && <TableCell>{tab === "orders" ? orderWorkspace === "all" ? <Badge variant={fulfillmentStatus.toLowerCase().includes("fulfill") || fulfillmentStatus.toLowerCase().includes("ship") ? "secondary" : "outline"}>{fulfillmentStatus}</Badge> : <Badge variant={orderQueue === "review" || orderQueue === "not-routed" ? "destructive" : orderQueue === "ready-ship" ? "secondary" : "outline"}>{orderQueue.replace(/-/g, " ")}</Badge> : String(row.disposition || "Pending")}</TableCell>}

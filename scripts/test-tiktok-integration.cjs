@@ -17,7 +17,7 @@ const {
 const { componentRows, mapTikTokOrder, mapTikTokReturn } = require('../lib/tiktok-mappers');
 const { repairTikTokAwaitingShipment, shouldRepairTikTokAwaitingShipment } = require('../lib/tiktok-order-state');
 const { mergeImportedShipments } = require('../lib/imported-shipment-merge');
-const { productCategoryContext, recommendedCategory } = require('../lib/tiktok-marketplace');
+const { productCategoryContext, recommendedCategory, tiktokListingMeasurements } = require('../lib/tiktok-marketplace');
 const { EVENT_TOPICS, reconcileOperation, verifyTikTokShopWebhook, webhookEntity, webhookIdentity, webhookTopic } = require('../lib/tiktok-webhooks');
 const {
   applyTikTokLiveAttribution,
@@ -53,12 +53,37 @@ async function main() {
     key: 'tool organizers',
     source: 'main_category'
   });
+  assert.deepEqual(productCategoryContext({ mainCategory: '>>' }, 'Tools & Hardware'), {
+    productType: 'Tools & Hardware',
+    key: 'tools hardware',
+    source: 'configured_family_fallback'
+  });
+  assert.deepEqual(tiktokListingMeasurements({ itemLength: 10.94, itemWidth: 4.45, itemHeight: 18.11, itemWeight: 8.88 }), {
+    dimensions: { length: 10.94, width: 4.45, height: 18.11 },
+    weight: 8.88,
+    dimensionsSource: 'item',
+    weightSource: 'item'
+  });
+  assert.deepEqual(tiktokListingMeasurements({}), {
+    dimensions: { length: 5, width: 5, height: 7 },
+    weight: 3,
+    dimensionsSource: 'default',
+    weightSource: 'default'
+  });
   const marketplaceSource = fs.readFileSync(path.join(__dirname, '..', 'lib', 'tiktok-marketplace.js'), 'utf8');
   const clientSource = fs.readFileSync(path.join(__dirname, '..', 'lib', 'tiktok-client.js'), 'utf8');
   assert.match(marketplaceSource, /orderTimeField = payload\.orderTimeField === 'create_time' \? 'create_time' : 'update_time'/, 'Routine TikTok order intake should default to update time while supporting broadcast creation windows');
   assert.match(marketplaceSource, /update_time_ge:[\s\S]*update_time_lt:/, 'Routine TikTok order intake should retain update-time reconciliation');
   assert.match(marketplaceSource, /orderTimeField === 'create_time'[\s\S]*create_time_ge:[\s\S]*create_time_lt:/, 'Room-specific TikTok reconciliation should filter orders by creation time');
-  assert.match(marketplaceSource, /prepareOrderBatch\(preparedRows\.map/, 'TikTok order pages should prepare catalog identity once before saving individual orders');
+  assert.match(marketplaceSource, /prepareOrderBatch\(preparedRows\.map/, 'TikTok order pages should prepare catalog identity once before saving orders');
+  assert.match(marketplaceSource, /saveOrderBatch\(preparedRows\.map/, 'TikTok order pages should persist each hydrated API page in one database batch.');
+  assert.match(marketplaceSource, /if \(summaryIndex % 25 === 0\) await check\(\)/, 'TikTok order hydration should use bounded cancellation checks instead of querying job state for every order.');
+  assert.match(marketplaceSource, /deferPostSave: true[\s\S]*finalizeOrderBatch\(savedBatchOrders/, 'TikTok order pages should reconcile terminal state, routing, and caches once after the page is saved.');
+  const pageImportSource = marketplaceSource.slice(
+    marketplaceSource.indexOf('const importOrderDetails = async'),
+    marketplaceSource.indexOf('const targetedOrderIds =')
+  );
+  assert.doesNotMatch(pageImportSource, /readChannelOrderForReturn\('TikTok Shop'/, 'TikTok order pages must not duplicate the existing-order lookup already performed by saveOrder.');
   assert.match(marketplaceSource, /failureReasons = new Map\(\)/, 'TikTok order jobs should retain aggregate failure reasons for operator diagnostics');
   assert.match(marketplaceSource, /replace\(\/\\b\\d\{10,\}\\b\/g, '\[identifier\]'\)/, 'TikTok job diagnostics must redact long identifiers from failure summaries');
   assert.match(marketplaceSource, /const importedOrders = \[\]/, 'TikTok order intake should retain the orders saved in the current run for targeted reconciliation');
@@ -239,7 +264,7 @@ async function main() {
   assert.match(activeJobDatabaseSource, /channelAccountId/, 'TikTok repair queries must support seller-account isolation.');
   assert.match(activeJobDatabaseSource, /historicalBackfill = null/, 'Historical TikTok backfills must not block live operational imports');
   assert.match(activeJobWorkerSource, /compactQueuedTikTokOrderJobs/, 'The TikTok worker must compact recovered jobs before claiming work');
-  assert.match(serverSource, /!historicalBackfill && !options\.batchContext\?\.catalogPrepared && \(!existing \|\| titleIdentityNeedsRepair\)\) await ensureProductsForImportedOrders/, 'Existing TikTok refreshes must preserve catalog mapping except for the explicit title-identity repair path');
+  assert.match(serverSource, /!historicalBackfill && !options\.batchContext\?\.catalogPrepared && \(!existing \|\| titleIdentityNeedsRepair\)\)[\s\S]{0,20}await ensureProductsForImportedOrders/, 'Existing TikTok refreshes must preserve catalog mapping except for the explicit title-identity repair path');
   assert.match(serverSource, /createMissingOrderSkus: false/, 'Historical TikTok identity repair must not create draft catalog SKUs.');
   assert.match(serverSource, /orderIsReportingOnly\(order\)/, 'Historical reporting orders must not be queued for operational routing by identity repair.');
   assert.equal(serverSource.includes('parts[3] === "tiktok-live" && parts[4] === "sync"'), true, 'The server must expose a TikTok Live Session sync route.');
@@ -266,9 +291,10 @@ async function main() {
   assert.equal(serverSource.includes('parts[3] === "tiktok-auction" && parts[4] === "export"'), true, 'Live Sessions must expose a TikTok auction upload export route.');
   assert.equal(liveSessionsSource.includes('Auction upload CSV'), true, 'TikTok Live Sessions must expose the manual auction upload fallback.');
   assert.equal(serverSource.includes('url.pathname === "/api/live-sessions/detect-active"'), true, 'The Live Sessions workspace must detect active TikTok broadcasts without opening each session.');
-  assert.equal(liveSessionsSource.includes('Check live'), true, 'The Live Sessions workspace must expose an explicit TikTok broadcast refresh.');
+  assert.equal(liveSessionsSource.includes('Check TikTok LIVE'), true, 'The Live Sessions workspace must make the TikTok-only broadcast refresh explicit.');
   assert.equal(liveSessionsSource.includes('Live now'), true, 'Active TikTok broadcasts must be visible in the Live Sessions workspace.');
-  assert.equal(liveSessionsSource.includes('No DataPlus session is assigned'), true, 'Externally created TikTok broadcasts must remain visibly unassigned.');
+  assert.equal(liveSessionsSource.includes('Inventory unlinked'), true, 'Externally created TikTok broadcasts must remain visibly unlinked.');
+  assert.match(liveSessionsSource, /buildLiveEventRows\(sessions, events, ebayEvents \|\| \[\], activeBroadcasts\)/);
   assert.equal(liveSessionsSource.includes('Assign session'), true, 'An unassigned TikTok broadcast must allow explicit session assignment.');
   assert.equal(liveSessionsSource.includes('Create session'), true, 'An unassigned TikTok broadcast must allow a new linked session.');
   assert.equal(serverSource.includes('/api/live-sessions/assign-broadcast'), true, 'The server must expose explicit TikTok broadcast assignment.');
@@ -276,8 +302,10 @@ async function main() {
   assert.equal(serverSource.includes('tiktokLiveEventOrderFeed'), true, 'TikTok LIVE event details must load orders by the exact room ID even when inventory is unassigned.');
   assert.equal(tiktokMarketplaceSource.includes('mergeLiveEvent'), true, 'Active detection and analytics sync must merge into one durable TikTok LIVE event record.');
   assert.equal(tiktokMarketplaceSource.includes('endMissingCreatorLiveEvents'), true, 'A detected LIVE room must remain in history and transition to ended when TikTok no longer reports it active.');
-  assert.equal(liveSessionsSource.includes('TikTok LIVE events'), true, 'The Live Sessions workspace must show durable TikTok LIVE event history.');
+  assert.equal(liveSessionsSource.includes('<CardTitle className="text-base">Live Events</CardTitle>'), true, 'The Live Sessions workspace must show combined broadcast history.');
   assert.equal(liveSessionsSource.includes('Event orders'), true, 'A TikTok LIVE event detail page must show its attributed orders.');
+  assert.equal(liveSessionsSource.includes('Download product counts'), true, 'TikTok LIVE event history must provide a product-count CSV export.');
+  assert.equal(serverSource.includes('parts[5] === "products.csv"'), true, 'The product-count export must be scoped to one exact TikTok LIVE room.');
   assert.equal(liveSessionsSource.includes('No DataPlus session assigned'), true, 'TikTok LIVE event details must clearly show when no DataPlus inventory session is assigned.');
   assert.equal(liveSessionsSource.includes('!event.assigned && <Button onClick={() => onCreate(event)}'), true, 'An unassigned TikTok LIVE event must expose Create session for active or post-LIVE reconciliation.');
   assert.equal(liveSessionsSource.includes('scheduledEndAt: localDateTimeValue(String(broadcast.endTime || ""))'), true, 'Creating from a historical TikTok LIVE event must retain its end time.');
@@ -289,6 +317,8 @@ async function main() {
   assert.equal(serverSource.includes('TikTok LIVE status check timed out after 20 seconds.'), true, 'LIVE detection must return a warning before the reverse proxy times out.');
   assert.equal(serverSource.includes('detectedFrom: "session_creation"'), true, 'Creating a session from an active broadcast must persist explicit TikTok room provenance.');
   assert.equal(tiktokMarketplaceSource.includes("'/product/202309/images/upload'"), true, 'TikTok live-session photo overrides must upload to the TikTok product image API.');
+  assert.equal(tiktokMarketplaceSource.includes('GENERIC_TIKTOK_PRODUCT_IMAGE.filename'), true, 'TikTok launches must upload the generic product image when no real image exists.');
+  assert.equal(fs.existsSync(path.join(__dirname, '..', 'web', 'public', 'tiktok', 'generic-tools-product.png')), true, 'The generic TikTok product image must ship with the web application.');
   assert.equal(tiktokMarketplaceSource.includes('title: launchTitle'), true, 'TikTok live-session launches must use the reviewed session title.');
   assert.equal(tiktokMarketplaceSource.includes('seller_sku: merchantSku'), true, 'TikTok live-session launches must use the reviewed manufacturer SKU as seller SKU.');
   assert.equal(tiktokMarketplaceSource.includes('sourceLiveSessionId'), true, 'TikTok launch evidence must remain linked to the source live session.');
@@ -311,10 +341,18 @@ async function main() {
   assert.equal(tiktokMarketplaceSource.includes('/fulfillment/202309/packages/'), true, 'TikTok combined orders must hydrate package membership from Get Package Detail.');
   assert.match(tiktokMarketplaceSource, /retryable: false,\s+timeoutMs: 10_000/, 'Optional combined-package evidence must not stall order intake behind upstream retries');
   assert.match(tiktokMarketplaceSource, /mapOrderWithLiveEvidence\(raw, \{ packageGroups: awaitingShipmentPackages\.groups \}\)[\s\S]*deps\.saveOrder\(mapped[\s\S]*loadTikTokPackageGroups\(savedDetails/, 'Orders must be assigned to TikTok package IDs before save, then enriched with purchased-package evidence');
+  assert.equal(tiktokMarketplaceSource.includes('knownGroups: awaitingShipmentPackages.groups'), true, 'Known awaiting package groups must not trigger duplicate TikTok package-detail calls.');
+  assert.match(tiktokMarketplaceSource, /if \(packageEvidence\.groups\.size\)[\s\S]*packageEvidence\.groups\.values\(\)/, 'Only newly discovered package evidence may trigger a second order save.');
   assert.match(tiktokMarketplaceSource, /tiktokOrderReconciliationMinutes, 10, 60, 10/, 'Operational TikTok order reconciliation must default to ten minutes');
-  assert.equal(tiktokMarketplaceSource.includes('async function loadTikTokAwaitingShipmentGroups'), true, 'TikTok order intake must load the platform package queue before mapping orders.');
+  assert.equal(tiktokMarketplaceSource.includes('async function loadTikTokAwaitingShipmentGroups'), true, 'TikTok order intake must retain the platform package queue for post-save reconciliation.');
+  assert.match(tiktokMarketplaceSource, /payload\.queuedEndDate = text\(payload\.queuedEndDate \|\| queuedEndDate\)[\s\S]*payload\.endDate = runtimeEndDate/, 'A delayed scheduled TikTok order job must extend its range through the time the worker actually starts.');
+  const orderRunSource = tiktokMarketplaceSource.slice(tiktokMarketplaceSource.indexOf("} else if (operation === 'orders') {"), tiktokMarketplaceSource.indexOf("} else if (operation === 'returns') {"));
+  assert.ok(orderRunSource.indexOf('await importOrderWindowRange(payload.startDate, primaryRangeEnd)') < orderRunSource.indexOf('await refreshAwaitingShipmentPackages()'), 'Current TikTok orders must save before the full awaiting-shipment package crawl.');
+  assert.match(orderRunSource, /await importOrderWindowRange\(primaryRangeEnd, tailEnd, 'Tail range'\)/, 'A long-running scheduled TikTok import must catch orders that arrived while package reconciliation was running.');
   assert.equal(tiktokMarketplaceSource.includes("saveSnapshot('tiktok.fulfillment.awaiting-shipment'"), true, 'TikTok order intake must retain authoritative order and package counts for health comparison.');
   assert.equal(tiktokMarketplaceSource.includes("body: { order_status: 'AWAITING_SHIPMENT' }"), true, 'TikTok order intake must count the exact awaiting-shipment order queue.');
+  assert.equal(tiktokMarketplaceSource.includes("operation: 'Read TikTok orders awaiting shipment'"), true, 'TikTok intake must page through every awaiting-shipment order instead of reading only the total.');
+  assert.equal(tiktokMarketplaceSource.includes('reconcileOrderIds: [...new Set([...uniqueAwaitingOrderIds, ...groupedOrderIds, ...previousOrderIds])]'), true, 'Every awaiting TikTok order must be hydrated, including orders that are not part of a combined package.');
   assert.equal(tiktokMarketplaceSource.includes('packageCount: packages.length + ungroupedOrderCount'), true, 'TikTok package totals must include combined groups plus every ungrouped awaiting order.');
   assert.equal(tiktokMarketplaceSource.includes('DataPlus retained those groups and stopped pagination.'), true, 'A cyclic TikTok package page token must retain the unique package groups already collected.');
   assert.equal(tiktokMarketplaceSource.includes("throw fail('TikTok repeated an awaiting-shipment package page token"), false, 'A cyclic TikTok package page token must not discard the fulfillment snapshot.');

@@ -1,5 +1,5 @@
 import { isValidElement, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import { AlertCircle, Bell, Check, CheckCheck, CircleAlert, Info, Loader2, Search } from "lucide-react"
+import { AlertCircle, Bell, Check, CheckCheck, CircleAlert, Info, Loader2, Printer, Search } from "lucide-react"
 import { useSonner } from "sonner"
 
 import { Badge } from "@/components/ui/badge"
@@ -22,6 +22,11 @@ type SystemNotification = {
   entityId?: string
   actionUrl?: string
   actorName?: string
+  priority?: string
+  requiresAction?: boolean
+  batchNumber?: string
+  printNumber?: string
+  labelCount?: number
   readAt?: string
   createdAt?: string
 }
@@ -159,6 +164,7 @@ export function NotificationCenter() {
   const [loading, setLoading] = useState(false)
   const [unreadOnly, setUnreadOnly] = useState(false)
   const [query, setQuery] = useState("")
+  const [labelsReady, setLabelsReady] = useState<SystemNotification | null>(null)
 
   async function load(options: { append?: boolean; quiet?: boolean } = {}) {
     if (!options.quiet) setLoading(true)
@@ -167,7 +173,10 @@ export function NotificationCenter() {
       const params = new URLSearchParams({ limit: "50", offset: String(offset) })
       if (unreadOnly) params.set("unread", "1")
       if (query.trim()) params.set("q", query.trim())
-      const response = await fetch(`/api/notifications?${params}`)
+      const [response, labelsReadyResponse] = await Promise.all([
+        fetch(`/api/notifications?${params}`),
+        fetch("/api/notifications?category=fulfillment-label-ready&unread=1&limit=1"),
+      ])
       if (!response.ok) return
       const result = await response.json() as NotificationResponse
       const notifications = result.notifications.map(presentSystemNotification)
@@ -175,6 +184,10 @@ export function NotificationCenter() {
       setUnreadCount(result.unreadCount || 0)
       setTotal(result.total || 0)
       setHasMore(Boolean(result.hasMore))
+      if (labelsReadyResponse.ok) {
+        const readyResult = await labelsReadyResponse.json() as NotificationResponse
+        setLabelsReady(readyResult.notifications[0] ? presentSystemNotification(readyResult.notifications[0]) : null)
+      }
     } finally {
       if (!options.quiet) setLoading(false)
     }
@@ -201,6 +214,7 @@ export function NotificationCenter() {
       if (response.ok) {
         setItems((current) => current.map((row) => row.id === item.id ? { ...row, readAt: new Date().toISOString() } : row))
         setUnreadCount((count) => Math.max(0, count - 1))
+        if (labelsReady?.id === item.id) setLabelsReady(null)
       }
     }
     if (item.actionUrl) window.location.assign(item.actionUrl)
@@ -212,17 +226,21 @@ export function NotificationCenter() {
     const now = new Date().toISOString()
     setItems((current) => current.map((item) => ({ ...item, readAt: item.readAt || now })))
     setUnreadCount(0)
+    setLabelsReady(null)
   }
 
   const label = useMemo(() => unreadCount > 99 ? "99+" : String(unreadCount), [unreadCount])
-
-  return <Sheet open={open} onOpenChange={setOpen}>
-    <SheetTrigger asChild>
-      <Button variant="ghost" size="icon" className="relative rounded-full sm:border sm:bg-background" title="Notifications" aria-label={`${unreadCount} unread notifications`}>
+  return <div className="flex items-center gap-1.5">
+    {labelsReady ? <Button variant="outline" size="sm" className="animate-pulse border-emerald-500/70 bg-emerald-500/15 px-2 text-emerald-700 shadow-lg shadow-emerald-500/40 hover:bg-emerald-500/25 motion-reduce:animate-none dark:text-emerald-300" title={`${labelsReady.entityId || "Shipping batch"} is ready to print`} onClick={() => void markRead(labelsReady)}>
+      <Printer className="size-4" /><span className="hidden sm:inline">Labels ready</span>
+    </Button> : null}
+    <Sheet open={open} onOpenChange={setOpen}>
+      <SheetTrigger asChild>
+      <Button variant="ghost" size="icon" className={cn("relative rounded-full transition-[color,background-color,border-color,box-shadow] sm:border sm:bg-background", labelsReady && "animate-pulse border-emerald-500 bg-emerald-500/15 text-emerald-600 shadow-lg shadow-emerald-500/40 motion-reduce:animate-none")} title={labelsReady ? "Labels ready to print" : "Notifications"} aria-label={`${unreadCount} unread notifications${labelsReady ? ", labels ready to print" : ""}`}>
         <Bell className="size-4" />
         {unreadCount > 0 ? <span className="absolute -right-1 -top-1 grid min-h-4 min-w-4 place-items-center rounded-full bg-destructive px-1 text-[9px] font-semibold text-destructive-foreground">{label}</span> : null}
       </Button>
-    </SheetTrigger>
+      </SheetTrigger>
     <SheetContent side="right" className="flex h-[100dvh] w-full flex-col gap-0 overflow-hidden p-0 sm:max-w-lg">
       <SheetHeader className="border-b px-5 py-4 text-left">
         <div className="flex items-start justify-between gap-3 pr-8">
@@ -236,18 +254,21 @@ export function NotificationCenter() {
       </SheetHeader>
       <ScrollArea className="min-h-0 flex-1">
         <div className="divide-y">
-          {items.map((item) => <button key={item.id} type="button" onClick={() => void markRead(item)} className={cn("flex w-full items-start gap-3 px-5 py-4 text-left transition-colors hover:bg-muted/60", !item.readAt && "bg-primary/[0.045]")}>
-            <span className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-full border bg-background"><SeverityIcon severity={item.severity} /></span>
+          {items.map((item) => {
+            const isLabelsReady = item.category === "fulfillment-label-ready"
+            return <button key={item.id} type="button" onClick={() => void markRead(item)} className={cn("flex w-full items-start gap-3 px-5 py-4 text-left transition-colors hover:bg-muted/60", !item.readAt && "bg-primary/[0.045]", isLabelsReady && !item.readAt && "border-l-4 border-emerald-500 bg-emerald-500/10 shadow-[inset_0_0_28px_hsl(142_71%_45%/0.08)]")}>
+            <span className={cn("mt-0.5 grid size-8 shrink-0 place-items-center rounded-full border bg-background", isLabelsReady && "border-emerald-500/50 bg-emerald-500/10 text-emerald-600")}>{isLabelsReady ? <Printer className="size-4" /> : <SeverityIcon severity={item.severity} />}</span>
             <span className="min-w-0 flex-1">
               <span className="flex items-start justify-between gap-3"><span className={cn("text-sm", !item.readAt ? "font-semibold" : "font-medium")}>{item.title}</span>{!item.readAt ? <span className="mt-1.5 size-2 shrink-0 rounded-full bg-primary" /> : null}</span>
               {item.message && item.message !== item.title ? <span className="mt-1 block whitespace-pre-wrap text-sm text-muted-foreground">{item.message}</span> : null}
+              {isLabelsReady && !item.readAt ? <span className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 dark:text-emerald-300"><Printer className="size-3.5" /> Open batch and print</span> : null}
               <span className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                 <span>{item.actorName || "DataPlus system"}</span><span aria-hidden>·</span><span>{notificationDate(item.createdAt)}</span>
                 {item.source ? <Badge variant="outline" className="px-1.5 py-0 text-[10px] font-normal">{item.source}</Badge> : null}
                 {item.entityId ? <span className="font-mono">{item.entityId}</span> : null}
               </span>
             </span>
-          </button>)}
+          </button>})}
           {!loading && items.length === 0 ? <div className="grid min-h-64 place-items-center px-6 text-center"><div><Bell className="mx-auto mb-3 size-8 text-muted-foreground" /><p className="font-medium">No messages found</p><p className="mt-1 text-sm text-muted-foreground">Operational alerts and user messages will appear here.</p></div></div> : null}
           {loading ? <div className="flex items-center justify-center gap-2 p-6 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Loading notification history...</div> : null}
         </div>
@@ -257,5 +278,6 @@ export function NotificationCenter() {
         {hasMore ? <Button variant="outline" size="sm" disabled={loading} onClick={() => void load({ append: true })}>Load older</Button> : null}
       </div>
     </SheetContent>
-  </Sheet>
+    </Sheet>
+  </div>
 }

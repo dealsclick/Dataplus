@@ -27,6 +27,14 @@ Imported Live orders display a compact pink `LIVE` mark beside the order number.
 
 Compact PostgreSQL order summaries preserve `salesOrigin`, `isEbayLive`, and `ebayLive`. Orders and Fulfillment therefore receive the same Live identity as the full order page instead of dropping it from queue responses.
 
+## Event discovery
+
+Live Sessions discovers eBay event IDs from imported orders in the last seven days, using the existing visible-page refresh. It does not poll eBay or verify whether the stream has started or ended. A single noncanceled eBay session with the exact ID is linked in the display. An unmatched event can prefill a new session, but the user still chooses inventory and saves. Duplicate links are flagged for review.
+
+Discovered events show an `EB-` reference immediately. If an inventory session is linked later, the row displays its `LS-` number alongside the original event reference. A reference on its own does not reserve inventory or create a session record.
+
+Before the first attributed order imports, use the eBay event URL to fill the ID. Broadcast start and end detection would require an eBay-supported event API or notification with access for the seller.
+
 ## Combining Live orders
 
 Operators can select two or more eBay Live orders in Fulfillment and choose **Combine Live orders**. The normal shipment-group workflow is reused so orders, payments, inventory lines, and channel references remain separate.

@@ -27,6 +27,30 @@ test("carrier requests are checkpointed before purchase processing", () => {
   assert.ok(persisted > checkpoint && persisted < processCall);
 });
 
+test("label purchase queue responds before marketplace or carrier work", () => {
+  const routeStart = serverSource.indexOf('parts[4] === "process-jobs"');
+  const routeEnd = serverSource.indexOf('parts[4] === "process"', routeStart);
+  assert.ok(routeStart >= 0 && routeEnd > routeStart);
+  const routeSource = serverSource.slice(routeStart, routeEnd);
+  assert.match(routeSource, /queueFulfillmentLabelPurchaseJob/);
+  assert.match(routeSource, /sendJson\(res, 202/);
+  assert.doesNotMatch(routeSource, /marketplaceCancellationForLabelPurchase/);
+  assert.doesNotMatch(routeSource, /readFulfillmentShippingContext/);
+  assert.doesNotMatch(routeSource, /readOrdersByIds/);
+  assert.doesNotMatch(routeSource, /temuRequest/);
+});
+
+test("background batch purchases protect Temu orders before a Veeqo carrier call", () => {
+  const processStart = serverSource.indexOf("async function processFulfillmentBatchRow");
+  const processEnd = serverSource.indexOf("function publicFulfillmentRate", processStart);
+  assert.ok(processStart >= 0 && processEnd > processStart);
+  const processSource = serverSource.slice(processStart, processEnd);
+  const preflight = processSource.indexOf("await preflightTemuBeforeVeeqoLabel(order, db)");
+  const carrierCall = processSource.indexOf("await attachSelectedLabel", preflight);
+  assert.ok(preflight >= 0 && carrierCall > preflight);
+  assert.match(processSource, /The Veeqo label was not purchased/);
+});
+
 test("production deploy drains label purchases before restarting services", () => {
   const drain = deploySource.indexOf("wait-for-label-purchases.cjs --pause");
   const restart = deploySource.indexOf("docker compose up -d");
@@ -63,6 +87,22 @@ test("production deploy drains label purchases before restarting services", () =
   assert.doesNotMatch(drainSource, /readOperationJobs\(/);
   assert.doesNotMatch(drainSource, /writeStateDocuments\(/);
   assert.match(serverSource, /reason: "deployment_drain"/);
+});
+
+test("Temu label recovery uses targeted persistence and coordinated polling", () => {
+  const recoveryStart = serverSource.indexOf("async function recoverTemuFulfillmentBatchUncoordinated");
+  const recoveryEnd = serverSource.indexOf("function fulfillmentBatchesNeedingPrintPacketRecovery", recoveryStart);
+
+  assert.ok(recoveryStart >= 0, "Temu recovery implementation should exist");
+  assert.ok(recoveryEnd > recoveryStart, "Temu recovery scheduler should be inspectable");
+
+  const recoverySource = serverSource.slice(recoveryStart, recoveryEnd);
+  assert.match(recoverySource, /persistFulfillmentLabelPurchaseState\(state\)/);
+  assert.match(recoverySource, /persistFulfillmentLabelPurchaseState\(state, \{ includePrintQueue: true \}\)/);
+  assert.doesNotMatch(recoverySource, /writeStateDocuments/);
+  assert.match(recoverySource, /temuLabelRecoveryInFlight/);
+  assert.match(recoverySource, /temuLabelRecoveryDelayMs\(attempt\)/);
+  assert.match(dbSource, /preferRecent/);
 });
 
 test("runtime schema ensures run once per durable schema version", () => {

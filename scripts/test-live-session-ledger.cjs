@@ -720,6 +720,7 @@ test("live launch uses manufacturer SKU and remaining reserved quantity", () => 
       sku: "BUS210787TRV",
       supplierSku: "210787",
       manufacturerSku: "48-89-2801",
+      launchImage: "data:image/png;base64,AAAA",
       salePrice: 24.99,
       reservedQty: 8,
       soldQty: 3,
@@ -733,6 +734,32 @@ test("live launch uses manufacturer SKU and remaining reserved quantity", () => 
   assert.equal(review.groups[0].merchantSku, "48-89-2801");
   assert.equal(review.groups[0].quantity, 4);
   assert.equal(review.groups[0].salePrice, 24.99);
+});
+
+test("live launch inherits the manufacturer SKU from a catalog product matched by session SKU", () => {
+  const review = launchReadiness({
+    id: "session-sku-only",
+    status: "ready",
+    channel: "tiktok_live",
+    channelAccountId: "shop-1",
+    items: [{
+      id: "item-1",
+      sku: "BUS495-3494-23RESB",
+      supplierSku: "3494-23R",
+      launchImage: "data:image/png;base64,AAAA",
+      reservedQty: 1,
+      salePrice: 1,
+    }],
+  }, [{
+    id: "5a6db201-d5a7-4103-80d5-e3e9157cb1c5",
+    sku: "BUS495-3494-23RESB",
+    mfrPartNumber: "495-3494-23R",
+    status: "active",
+  }]);
+
+  assert.equal(review.session.items[0].launch.status, "ready");
+  assert.equal(review.session.items[0].launch.merchantSku, "495-3494-23R");
+  assert.deepEqual(review.session.items[0].launch.productBlockers, []);
 });
 
 test("eBay Live appends a stable launch date to the manufacturer SKU", () => {
@@ -786,7 +813,7 @@ test("TikTok Live uses a generated DataPlus SKU for audit-discovered inventory w
     status: "ready",
     channel: "tiktok_live",
     channelAccountId: "tiktok-primary",
-    items: [{ id: "item-1", productId: "product-1", sku: "DPS10221", reservedQty: 2 }],
+    items: [{ id: "item-1", productId: "product-1", sku: "DPS10221", launchImage: "data:image/png;base64,AAAA", reservedQty: 2, salePrice: 1 }],
   }, [{ id: "product-1", sku: "DPS10221", status: "active" }]);
 
   assert.equal(review.session.items[0].launch.status, "ready");
@@ -804,8 +831,8 @@ test("TikTok Live gives unidentified audit products stable editable launch title
     channel: "tiktok_live",
     channelAccountId: "tiktok-primary",
     items: [
-      { id: "item-1", productId: "product-1", sku: "DPS10299", title: "Unidentified product 8055443167126", launchImage: "data:image/png;base64,AAAA", reservedQty: 1 },
-      { id: "item-2", productId: "product-2", sku: "DPS10301", title: "Unidentified product 10078555825918", launchTitle: "Warehouse live special", reservedQty: 1 }
+      { id: "item-1", productId: "product-1", sku: "DPS10299", title: "Unidentified product 8055443167126", launchImage: "data:image/png;base64,AAAA", reservedQty: 1, salePrice: 1 },
+      { id: "item-2", productId: "product-2", sku: "DPS10301", title: "Unidentified product 10078555825918", launchTitle: "Warehouse live special", reservedQty: 1, salePrice: 1 }
     ]
   }, [
     { id: "product-1", sku: "DPS10299", title: "Unidentified product 8055443167126", status: "active" },
@@ -825,8 +852,8 @@ test("session readiness blockers stay separate from product corrections", () => 
     channel: "tiktok_live",
     channelAccountId: "tiktok-primary",
     items: [
-      { id: "valid-item", productId: "valid-product", sku: "BUS119976TRV", manufacturerSku: "820RL-L", reservedQty: 6 },
-      { id: "missing-mpn", productId: "draft-product", sku: "TEMP10299", reservedQty: 1 },
+      { id: "valid-item", productId: "valid-product", sku: "BUS119976TRV", manufacturerSku: "820RL-L", launchImage: "data:image/png;base64,AAAA", reservedQty: 6, salePrice: 1 },
+      { id: "missing-mpn", productId: "draft-product", sku: "TEMP10299", launchImage: "data:image/png;base64,AAAA", reservedQty: 1, salePrice: 1 },
     ],
   }, [
     { id: "valid-product", sku: "BUS119976TRV", status: "active" },
@@ -837,6 +864,59 @@ test("session readiness blockers stay separate from product corrections", () => 
   assert.deepEqual(review.session.items[0].launch.productBlockers, []);
   assert.deepEqual(review.session.items[1].launch.productBlockers, ["A manufacturer SKU or generated DataPlus DPS SKU is required as the channel merchant SKU."]);
   assert.ok(review.session.items.every((item) => item.launch.sessionBlockers.includes("Mark the session ready before publishing.")));
+});
+
+test("TikTok readiness uses the generic launch image and retires stale failure text", () => {
+  const ready = launchReadiness({
+    id: "session-photo",
+    status: "ready",
+    channel: "tiktok_live",
+    channelAccountId: "shop-1",
+    items: [{
+      id: "item-1",
+      productId: "product-1",
+      manufacturerSku: "495-3494-23R",
+      reservedQty: 1,
+      salePrice: 1,
+      launch: {
+        status: "failed",
+        error: "TikTok-hosted product image URI is missing.",
+        jobId: "job-old",
+        jobNumber: 77,
+        updatedAt: "2026-11-30T23:28:00.000Z"
+      }
+    }]
+  }, [{ id: "product-1", sku: "BUS495-3494-23RESB", status: "active" }], {
+    reviewedAt: "2026-12-02T22:30:00.000Z"
+  });
+
+  assert.equal(ready.session.items[0].launch.status, "ready");
+  assert.equal(ready.session.items[0].launch.error, "");
+  assert.deepEqual(ready.session.items[0].launch.productBlockers, []);
+  assert.equal(ready.session.items[0].launch.lastFailure.error, "TikTok-hosted product image URI is missing.");
+  assert.equal(ready.session.items[0].launch.lastFailure.jobId, "job-old");
+  assert.equal(ready.session.items[0].launch.updatedAt, "2026-12-02T22:30:00.000Z");
+});
+
+test("TikTok listing review blocks category and price gaps, then carries session corrections into the launch plan", () => {
+  const product = { id: "product-1", sku: "DPS10221", status: "active" };
+  const item = { id: "unit-1", productId: product.id, sku: product.sku, reservedQty: 1, title: "Tool kit" };
+  const session = { id: "session-1", status: "ready", channel: "tiktok_live", channelAccountId: "shop-1", items: [item] };
+  const options = { tiktokProductCheck: row => row.tiktokLaunchCategoryId
+    ? { categoryId: row.tiktokLaunchCategoryId, categoryName: "Tools > Combo Kits", imageSource: "Generic fallback" }
+    : { issues: ["Choose a TikTok category."] } };
+  const blocked = launchReadiness(session, [product], options);
+  assert.deepEqual(blocked.session.items[0].launch.productBlockers, ["Choose a TikTok category.", "Enter a positive TikTok starting bid with up to two decimal places."]);
+  assert.equal(blocked.groups.length, 0);
+  const corrected = { ...item, salePrice: 1, tiktokLaunchCategoryId: "kit-leaf" };
+  const ready = launchReadiness({ ...session, items: [corrected] }, [product], options);
+  assert.equal(ready.session.items[0].launch.status, "ready");
+  assert.equal(ready.session.items[0].launch.imageSource, "Generic fallback");
+  assert.equal(ready.groups[0].salePrice, 1);
+  assert.equal(ready.groups[0].categoryId, "kit-leaf");
+  const conflict = launchReadiness({ ...session, items: [corrected, { ...corrected, id: "unit-2", salePrice: 2 }] }, [product], options);
+  assert.equal(conflict.groups.length, 0);
+  assert.equal(conflict.summary.blockedItems, 2);
 });
 
 test("channel job results persist listing identity and failed rows remain retryable", () => {

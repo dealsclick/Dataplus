@@ -51,6 +51,14 @@ assert.match(list, /search_line\.raw->>'orderNumber'/, "global PO search must in
 assert.match(list, /regexp_replace\(lower\(coalesce\(po_number/, "PO number search must ignore punctuation differences");
 assert.match(list, /offset \$\$\{offsetParameter\}/, "PO lists must retain bounded paging support");
 
+const openRequirementOrdersStart = database.indexOf("async function readOpenPurchaseRequirementOrders(");
+const openRequirementOrdersEnd = database.indexOf("async function readOrdersByFulfillmentRouteIds(", openRequirementOrdersStart);
+assert.ok(openRequirementOrdersStart >= 0 && openRequirementOrdersEnd > openRequirementOrdersStart, "open purchase-requirement order query must exist");
+const openRequirementOrders = database.slice(openRequirementOrdersStart, openRequirementOrdersEnd);
+assert.match(openRequirementOrders, /with nonterminal_orders as materialized/, "purchase requirements must filter durable order status before reading large order JSON");
+assert.match(openRequirementOrders, /not \(lower\(coalesce\(status, ''\)\) = any\(\$2::text\[\]\)\)/, "terminal order statuses must be removed before requirement hydration");
+assert.doesNotMatch(openRequirementOrders, /raw->>'operationalStatus'/, "the initial requirement query must not decompress every candidate order to inspect workflow status");
+
 assert.match(purchasing, /loadHistoryScope/, "the React purchasing workspace must lazy-load history tabs");
 assert.match(purchasing, /PURCHASING_PAGE_SIZE = 25/, "every purchasing tab must default to 25 visible records");
 assert.match(purchasing, /new URLSearchParams\(\{ scope, page: String\(page\), pageSize: String\(PURCHASING_PAGE_SIZE\) \}\)/, "history tabs must fetch only the requested 25-row page");

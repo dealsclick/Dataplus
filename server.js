@@ -24,6 +24,7 @@ const { createCompanyStore, LEGACY_TENANT, LEGACY_COMPANY } = require("./lib/com
 const { buildOrderIdentity } = require("./lib/order-identity");
 const liveSessionLedger = require("./lib/live-sessions");
 const liveSessionCsv = require("./lib/live-session-csv");
+const liveEventProductExport = require("./lib/live-event-product-export");
 const { SUPERUSER_FEATURES, isSuperuser: isSuperuserAccount, normalizedFeatureSettings, featureAccessForUser } = require("./lib/superuser-access");
 const { channelIsEnabled } = require("./lib/channel-enabled");
 const { applyWalmartSettings, walmartIsSettlementOnly } = require("./lib/walmart-settings");
@@ -181,6 +182,7 @@ const accountingHandler = createAccountingHandler({
   enrichOrder: order => enrichOrderDetail(order), parseBody, sendJson, sendCsv, can: userCan
 });
 const { ebayReturnEnvelope, reconcileOrderReturns, validateReturnReceipt, returnChangeSnapshot, appendReturnChangeHistory, evaluateVendorReturnEligibility } = require("./lib/return-workflow");
+const { orderWithReturnQuantities, prepareOrderReturnRequest } = require("./lib/order-return-quantities");
 const { normalizeSequentialReturnNumbers, returnSlugBase, returnsWithPublicSlugs } = require("./lib/return-identifiers");
 const { veeqoShipmentServiceSelections } = require("./lib/veeqo-shipping-options");
 const { addVeeqoCustomsFields, normalizeVeeqoAddressCountry, productCountryOfOrigin } = require("./lib/veeqo-customs");
@@ -203,6 +205,7 @@ const { normalizeSettings: normalizeFulfillmentSettings, selectRate: selectFulfi
 const shipmentConsolidation = require("./lib/shipment-consolidation");
 const { normalizeCarrierShippingAddress } = require("./lib/shipping-address");
 const { ebayLiveLineContext, ebayLiveOrderContext, ebayLiveOrderUsesCommittedStock, preserveEbayLiveOrderIdentity } = require("./lib/ebay-live-order");
+const { isEbayLiveEventId, readEbayLiveEvents, readEbayLiveEventOrderPage, planEbayLiveSession } = require("./lib/ebay-live-events");
 const { packageDimensionsChanged, applyManualPackageDimensions, applyShippingPreferences } = require("./lib/product-dimensions");
 const {
   AS_SEEN_ON_SCREEN_TEMPLATE,
@@ -12605,6 +12608,44 @@ function rowsToCsv(rows = []) {
     .join("\n");
 }
 
+async function hydrateProductCountExportProducts(matchedProducts = []) {
+  const productIds = [...new Set(matchedProducts.map((product) => String(product.id || "").trim()).filter(Boolean))];
+  const hydratedProducts = productIds.length
+    ? await postgres.readProductsByKeys(productIds, { directProductIds: true, includeInventoryLevels: true })
+    : [];
+  const matchedById = new Map(matchedProducts.map((product) => [String(product.id || ""), product]));
+  return hydratedProducts.map((product) => {
+    const matched = matchedById.get(String(product.id || "")) || {};
+    return {
+      ...matched,
+      ...product,
+      aliases: matched.aliases || product.aliases || [],
+      orderIdentifiers: matched.orderIdentifiers || [],
+      supplierSourceSkus: matched.supplierSourceSkus || [],
+      stockLocationRows: Array.isArray(matched.warehouseStock) ? matched.warehouseStock : []
+    };
+  });
+}
+
+async function productCountExportProducts(lookupKeys = []) {
+  const keys = [...new Set((Array.isArray(lookupKeys) ? lookupKeys : []).map((value) => String(value || "").trim()).filter(Boolean))];
+  if (!keys.length) return [];
+  return hydrateProductCountExportProducts(await postgres.readProductsForOrderSkus(keys, { fast: true }));
+}
+
+async function fulfillmentBatchProductCountExportProducts(lines = []) {
+  const primaryKeys = liveEventProductExport.fulfillmentBatchPrimaryProductLookupKeys(lines);
+  const primaryProducts = primaryKeys.length
+    ? await postgres.readProductsByKeys(primaryKeys, { includeMarketplaceIds: false })
+    : [];
+  const unresolvedKeys = liveEventProductExport.fulfillmentBatchUnresolvedProductLookupKeys(lines, primaryProducts);
+  const secondaryProducts = unresolvedKeys.length
+    ? await postgres.readProductsForOrderSkus(unresolvedKeys, { fast: true })
+    : [];
+  const byId = new Map([...primaryProducts, ...secondaryProducts].map((product) => [String(product.id || product.sku || ""), product]));
+  return hydrateProductCountExportProducts([...byId.values()]);
+}
+
 const DATA_QUALITY_EXPORT_COLUMNS = [
   "SKU",
   "Title",
@@ -13818,9 +13859,13 @@ function liveSessionScheduleInput(body = {}, current = {}) {
     throw Object.assign(new Error("Scheduled end must be after the scheduled start."), { statusCode: 400 });
   }
   const scheduleTimeZone = String(body.scheduleTimeZone === undefined ? current.scheduleTimeZone || "" : body.scheduleTimeZone || "").trim().slice(0, 100);
-  const channelEventId = String(body.channelEventId === undefined
-    ? current.channelEventId || current.ebayLiveEventId || current.eventId || ""
-    : body.channelEventId || "").trim().slice(0, 200);
+  const existingEventId = String(current.channelEventId || current.ebayLiveEventId || current.eventId || "").trim();
+  const submittedEventId = String(body.channelEventId === undefined ? existingEventId : body.channelEventId || "").trim();
+  if (normalizeLiveInventoryChannel(body.channel ?? body.liveChannel ?? current.channel) === "ebay_live"
+    && submittedEventId && submittedEventId !== existingEventId && !/^[A-Za-z0-9_-]{1,200}$/.test(submittedEventId)) {
+    throw Object.assign(new Error("Enter an eBay Live event ID or paste an eBay Live stream link in the event field."), { statusCode: 400 });
+  }
+  const channelEventId = submittedEventId.slice(0, 200);
   return { scheduledStartAt, scheduledEndAt, scheduleTimeZone, channelEventId };
 }
 
@@ -14150,8 +14195,13 @@ async function relatedLiveSessionOrders(session = {}, options = {}) {
 }
 
 async function liveSessionOrderFeed(session = {}, options = {}) {
-  const related = await relatedLiveSessionOrders(session, options);
   const limit = Math.max(1, Math.min(500, Number(options.limit || 100)));
+  if (session.channel === "ebay_live" && session.sourceType === "ebay_event") {
+    const page = await readEbayLiveEventOrderPage(postgres.getPool(), session.channelEventId, session.ebayEventFirstOrderAt, limit);
+    const orders = await postgres.readOrdersByIds(page.ids);
+    return { total: page.total, orders: orders.map(order => liveSessionOrderSummary(order, session)) };
+  }
+  const related = await relatedLiveSessionOrders(session, options);
   return { total: related.length, orders: related.slice(0, limit).map((order) => liveSessionOrderSummary(order, session)) };
 }
 
@@ -14325,6 +14375,46 @@ async function reconcileTikTokLiveSessionsFromOrders(options = {}) {
     orders: reconciledOrders.length,
     linkedOrders: reconciledOrders.filter((order) => (order.liveSessionIds || []).length > 0).length
   };
+}
+
+function queueTikTokLiveSessionReconciliation(options = {}) {
+  const sessionId = String(options.sessionId || "").trim();
+  const queuedAt = String(options.queuedAt || "").trim();
+  if (!sessionId) return;
+  setTimeout(() => {
+    reconcileTikTokLiveSessionsFromOrders({
+      accountId: options.accountId,
+      sessionId,
+      operation: options.operation || "background-session-reconcile"
+    }).catch(async (error) => {
+      console.error(`Background TikTok LIVE reconciliation failed for ${sessionId}:`, error.message || error);
+      try {
+        await postgres.mutateLiveSessionsAtomically((sessions) => {
+          const target = sessions.find((session) => String(session.id || "") === sessionId);
+          if (!target || (queuedAt && String(target.sourceReconciliation?.reconciliationQueuedAt || "") !== queuedAt)) {
+            return { sessions, result: { updated: false } };
+          }
+          const failedAt = new Date().toISOString();
+          const next = liveSessionLedger.sessionTotals({
+            ...target,
+            sourceReconciliation: {
+              ...(target.sourceReconciliation || {}),
+              status: "reconciliation_failed",
+              reconciliationError: String(error.message || "TikTok order reconciliation failed.").slice(0, 500),
+              updatedAt: failedAt
+            },
+            updatedAt: failedAt
+          });
+          return {
+            sessions: sessions.map((session) => String(session.id || "") === sessionId ? next : session),
+            result: { updated: true }
+          };
+        });
+      } catch (statusError) {
+        console.error(`Unable to record TikTok LIVE reconciliation failure for ${sessionId}:`, statusError.message || statusError);
+      }
+    });
+  }, 25);
 }
 
 async function reconcileImportedEbayLiveOrdersAtomically(incomingOrders = []) {
@@ -14530,6 +14620,19 @@ function liveSessionItemFromProduct(product = {}, warehouse = {}, requestedQty =
   };
 }
 
+let recentEbayLiveEventsCache = null;
+let recentEbayLiveEventsRequest = null;
+
+function readRecentEbayLiveEvents() {
+  if (recentEbayLiveEventsRequest) return recentEbayLiveEventsRequest;
+  if (recentEbayLiveEventsCache?.expiresAt > Date.now()) return Promise.resolve(recentEbayLiveEventsCache.rows);
+  recentEbayLiveEventsRequest = readEbayLiveEvents(postgres.getPool()).then((rows) => {
+    recentEbayLiveEventsCache = { rows, expiresAt: Date.now() + 120_000 };
+    return rows;
+  }).finally(() => { recentEbayLiveEventsRequest = null; });
+  return recentEbayLiveEventsRequest;
+}
+
 function liveSessionChannelAccounts(db = {}) {
   const accounts = [];
   const tiktokStatus = getTikTokCredentials().status("production");
@@ -14566,15 +14669,50 @@ async function liveSessionLaunchContext(session = {}, db = {}) {
   const linkedAudit = session.linkedAuditId ? await postgres.readWarehouseAudit(session.linkedAuditId) : null;
   const hydrated = linkedAudit ? liveSessionWithAudit(session, linkedAudit) : liveSessionLedger.sessionTotals(session);
   const productKeys = [...new Set((hydrated.items || []).flatMap((item) => [item.productId, item.sku, item.catalogSku]).map((value) => String(value || "").trim()).filter(Boolean))];
-  const products = productKeys.length
-    ? await postgres.readProductsByKeys(productKeys, { directProductIds: true, includeMarketplaceIds: true, includeInventoryLevels: true })
+  let products = productKeys.length
+    ? await postgres.readProductsByKeys(productKeys, { includeMarketplaceIds: true, includeInventoryLevels: true })
     : [];
   const accounts = liveSessionChannelAccounts(db);
   const selectedAccount = accounts.find((account) => account.channel === normalizeLiveInventoryChannel(hydrated.channel)
     && String(account.id || "") === String(hydrated.channelAccountId || "")) || null;
+  let tiktokProductCheck;
+  if (hydrated.channel === "tiktok_live" && products.length) {
+    const marketplace = getTikTokMarketplace();
+    const channelSettings = findChannelByName(db, "TikTok Shop")?.settings || {};
+    const accountId = String(hydrated.channelAccountId || "");
+    const [taxonomy, enriched, warehouseContext] = await Promise.all([
+      selectedAccount?.connected ? resolveWithin(marketplace.categoryTaxonomyContext(accountId), 8_000, null) : null,
+      enrichTikTokProductCategoryMappings(products),
+      selectedAccount?.connected && !channelSettings.tiktokWarehouseId
+        ? resolveWithin(marketplace.liveAuctionExportContext(accountId), 8_000, null) : null
+    ]);
+    products = enriched;
+    const categories = tiktokCategoryIndex(taxonomy?.categories);
+    const warehouses = warehouseContext?.warehouses || [];
+    const defaultWarehouse = warehouses.find(warehouse => warehouse.isDefault) || (warehouses.length === 1 ? warehouses[0] : null);
+    tiktokProductCheck = (item, product) => {
+      const preview = marketplace.productListing(product, {
+        ...channelSettings, tiktokWarehouseId: channelSettings.tiktokWarehouseId || defaultWarehouse?.id
+      }, { accountId, quantity: item.remainingQty });
+      const requestedId = sourceTextValue(item.tiktokLaunchCategoryId || preview.computed.categoryId);
+      const category = requestedId ? categories.byId.get(requestedId) : categories.match(tiktokLocalProductType(product));
+      const issues = preview.issues.filter((issue) => /freight|warehouse mapping|package weight|package dimensions/i.test(issue));
+      if (!category) issues.push(!taxonomy
+        ? "TikTok categories could not be verified for this shop. Retry readiness."
+        : requestedId ? "The saved TikTok category is not an available leaf for this shop. Choose a category."
+          : "Choose a TikTok category.");
+      return {
+        issues,
+        categoryId: category?.categoryId || requestedId,
+        categoryName: category?.fullName || "",
+        imageSource: item.launchImage ? "Session photo" : preview.computed.imageCount ? "TikTok product photo" : "Generic fallback"
+      };
+    };
+  }
   const plan = liveSessionLedger.launchReadiness(hydrated, products, {
     accountConnected: Boolean(selectedAccount?.connected),
     channelSupported: ["ebay_live", "tiktok_live"].includes(normalizeLiveInventoryChannel(hydrated.channel)),
+    tiktokProductCheck,
     reviewedAt: new Date().toISOString()
   });
   return { ...plan, products, selectedAccount, linkedAudit };
@@ -16705,6 +16843,266 @@ function linkCustomerOrdersToPurchaseOrder(db, po, orders = [], options = {}) {
     });
   }
   return { purchaseOrder: po, orders, results, linkedLineCount, linkedOrderCount, repairedOrderCount: staleLinkRepair.orders.length };
+}
+
+function purchaseOrderOrderReassignmentOptions(db, po, order) {
+  const poId = String(po.id || "");
+  const poNumber = String(po.poNumber || "");
+  const routeMatches = (route) => String(route.purchaseOrderId || "") === poId
+    || (poNumber && String(route.purchaseOrderNumber || "").toLowerCase() === poNumber.toLowerCase());
+  const linkedRoutes = (order.fulfillmentRoutes || []).filter(routeMatches);
+  const routeIds = new Set(linkedRoutes.map((route) => String(route.id || "")).filter(Boolean));
+  const linkedLines = (po.items || []).filter((line) => {
+    const demandLinks = Array.isArray(line.purchaseDemandLinks) ? line.purchaseDemandLinks : [];
+    return String(line.orderId || "") === String(order.id || "")
+      || routeIds.has(String(line.routeId || ""))
+      || demandLinks.some((link) => String(link.orderId || "") === String(order.id || "") || routeIds.has(String(link.routeId || "")));
+  });
+  const terminalRoute = linkedRoutes.find((route) => ["received", "shipped", "fulfilled", "delivered", "closed"].includes(String(route.status || "").toLowerCase()));
+  const receivedLine = linkedLines.find((line) => Number(line.receivedQty || 0) > 0);
+  const status = String(po.status || "draft").toLowerCase();
+  const blockedReason = TERMINAL_PURCHASE_DEMAND_PO_STATUSES.has(status)
+    ? `${po.poNumber || "This PO"} is ${status} and its order links are historical.`
+    : terminalRoute
+      ? "This order already has received, shipped, or completed demand on the PO."
+      : receivedLine
+        ? `${receivedLine.sku || "A linked line"} already has received quantity and cannot be reassigned.`
+        : !linkedRoutes.length
+          ? "No active purchasing route from this order is linked to the PO."
+          : "";
+  const sourceEditable = purchaseOrderCanReleaseWaitingDemand(po);
+  const sourceQuantityWillRemain = !sourceEditable || linkedLines.some((line) => {
+    const links = Array.isArray(line.purchaseDemandLinks) ? line.purchaseDemandLinks : [];
+    return line.customerDemandQty === undefined || !links.length;
+  });
+  const sourcePurpose = purchaseOrderPurposeForRecord(po);
+  const sourceVendorId = String(po.vendorId || "");
+  const sourceSupplier = String(po.supplier || "").trim().toLowerCase();
+  const openPurchaseOrders = (db.purchaseOrders || [])
+    .filter((candidate) => String(candidate.id || "") !== poId && !TERMINAL_PURCHASE_DEMAND_PO_STATUSES.has(String(candidate.status || "").toLowerCase()))
+    .map((candidate) => {
+      const candidatePurpose = purchaseOrderPurposeForRecord(candidate);
+      const sameSupplier = sourceVendorId && candidate.vendorId
+        ? String(candidate.vendorId) === sourceVendorId
+        : String(candidate.supplier || "").trim().toLowerCase() === sourceSupplier;
+      const samePurpose = candidatePurpose.inventoryPurpose === sourcePurpose.inventoryPurpose
+        && candidatePurpose.liveChannel === sourcePurpose.liveChannel;
+      const directToCustomer = isDropshipPurchaseOrder(candidate);
+      const editable = purchaseOrderCanReleaseWaitingDemand(candidate);
+      const unavailableReason = directToCustomer
+        ? "Use Convert to dropship for a direct-to-customer PO."
+        : !sameSupplier
+          ? `This PO belongs to ${candidate.supplier || "another supplier"}.`
+          : !samePurpose
+            ? `This PO is for ${candidatePurpose.liveChannelLabel || candidatePurpose.inventoryPurposeLabel}.`
+            : !editable
+              ? "This PO was already sent or is no longer editable."
+              : "";
+      return {
+        id: candidate.id,
+        poNumber: candidate.poNumber,
+        status: candidate.status || "draft",
+        supplier: candidate.supplier || "Unassigned supplier",
+        warehouseName: candidate.warehouseName || (directToCustomer ? "Direct to customer" : "Unassigned warehouse"),
+        units: Number(candidate.totalUnits || (candidate.items || []).reduce((sum, line) => sum + Number(line.qty || 0), 0)),
+        updatedAt: candidate.updatedAt || candidate.createdAt || "",
+        canSelect: !unavailableReason,
+        unavailableReason
+      };
+    })
+    .sort((left, right) => Number(right.canSelect) - Number(left.canSelect)
+      || new Date(String(right.updatedAt || 0)).getTime() - new Date(String(left.updatedAt || 0)).getTime());
+  const vendor = findVendorById(db, po.vendorId) || findVendorByName(db, po.supplier);
+  let dropshipUnavailableReason = "";
+  if (!vendor) dropshipUnavailableReason = "The current supplier profile could not be found.";
+  else if (vendor.purchaseOrderRules?.dropShipEnabled !== true) dropshipUnavailableReason = `${vendor.name || po.supplier || "This supplier"} is not enabled for dropshipping.`;
+  else {
+    try { requireDropshipAddress(order); } catch (error) { dropshipUnavailableReason = error instanceof Error ? error.message : String(error); }
+  }
+  return {
+    purchaseOrderId: po.id,
+    poNumber: po.poNumber,
+    orderId: order.id,
+    orderNumber: order.orderNumber || order.id,
+    supplier: po.supplier || "Unassigned supplier",
+    sourceStatus: status,
+    sourceEditable,
+    sourceQuantityWillRemain,
+    sourceCommitted: purchaseOrderHasSubmissionRecord(po) || !sourceEditable,
+    canReassign: !blockedReason,
+    blockedReason,
+    routeIds: [...routeIds],
+    linkedItems: linkedLines.map((line) => ({
+      sku: line.sku || "",
+      title: line.title || line.sku || "Item",
+      qty: Math.max(0, Number((line.purchaseDemandLinks || []).find((link) => String(link.orderId || "") === String(order.id || ""))?.qty || line.customerDemandQty || line.qty || 0)),
+      receivedQty: Math.max(0, Number(line.receivedQty || 0))
+    })),
+    openPurchaseOrders,
+    dropshipAvailable: !dropshipUnavailableReason,
+    dropshipUnavailableReason
+  };
+}
+
+function releaseCustomerOrderFromPurchaseOrder(db, po, order, input = {}) {
+  const preview = purchaseOrderOrderReassignmentOptions(db, po, order);
+  if (!preview.canReassign) throw new Error(preview.blockedReason || "This order cannot be unlinked from the purchase order.");
+  const now = new Date().toISOString();
+  const user = String(input.user || "Buyer");
+  const reason = String(input.reason || "").trim();
+  const routeIds = new Set(preview.routeIds.map(String));
+  const sourceEditable = preview.sourceEditable;
+  const nextItems = [];
+  let removedLinkCount = 0;
+  let adjustedSupplierQuantity = false;
+  for (const line of po.items || []) {
+    const links = Array.isArray(line.purchaseDemandLinks) ? line.purchaseDemandLinks : [];
+    const directMatch = String(line.orderId || "") === String(order.id || "") || routeIds.has(String(line.routeId || ""));
+    const matchingLinks = links.filter((link) => String(link.orderId || "") === String(order.id || "") || routeIds.has(String(link.routeId || "")));
+    if (!directMatch && !matchingLinks.length) {
+      nextItems.push(line);
+      continue;
+    }
+    if (Number(line.receivedQty || 0) > 0) throw new Error(`${line.sku || "A linked line"} already has received quantity and cannot be reassigned.`);
+    const remainingLinks = links.filter((link) => !matchingLinks.includes(link));
+    removedLinkCount += Math.max(1, matchingLinks.length);
+    if (sourceEditable && line.customerDemandQty !== undefined && links.length) {
+      const remainingDemand = remainingLinks.reduce((sum, link) => sum + Math.max(0, Number(link.qty || 0)), 0);
+      adjustedSupplierQuantity = true;
+      if (remainingDemand <= 0) continue;
+      const purchaseMultiple = Math.max(1, Number(line.purchaseMultiple || line.supplierPurchaseMultiple || 1));
+      line.customerDemandQty = remainingDemand;
+      line.qty = supplierPurchaseQuantity(remainingDemand, purchaseMultiple);
+      line.purchaseSurplusQty = Math.max(0, Number(line.qty || 0) - remainingDemand);
+    }
+    line.purchaseDemandLinks = remainingLinks;
+    line.linkedOrderIds = [...new Set(remainingLinks.map((link) => link.orderId).filter(Boolean))];
+    line.linkedOrderNumbers = [...new Set(remainingLinks.map((link) => link.orderNumber).filter(Boolean))];
+    if (directMatch) {
+      const replacement = remainingLinks[0];
+      if (replacement) {
+        line.orderId = replacement.orderId || "";
+        line.orderNumber = replacement.orderNumber || "";
+        line.routeId = replacement.routeId || "";
+      } else {
+        line.orderId = "";
+        line.orderNumber = "";
+        line.routeId = "";
+      }
+    }
+    nextItems.push(line);
+  }
+  po.items = nextItems;
+  if (sourceEditable && adjustedSupplierQuantity && po.items.length) {
+    recalculateWaitingPurchaseOrder(db, po, findVendorById(db, po.vendorId) || findVendorByName(db, po.supplier));
+  }
+  const remainingDemandLinks = (po.items || []).flatMap((line) => [
+    line.orderId ? { orderId: line.orderId, orderNumber: line.orderNumber } : null,
+    ...(Array.isArray(line.purchaseDemandLinks) ? line.purchaseDemandLinks : [])
+  ]).filter(Boolean);
+  po.orderIds = [...new Set(remainingDemandLinks.map((link) => link.orderId).filter(Boolean))];
+  po.orderNumbers = [...new Set(remainingDemandLinks.map((link) => link.orderNumber).filter(Boolean))];
+  if (!po.items.length && sourceEditable) {
+    po.status = String(input.mode || "") === "unlink_only" ? "canceled" : "superseded";
+    po.workflowStage = "history";
+  }
+  for (const route of order.fulfillmentRoutes || []) {
+    if (!routeIds.has(String(route.id || ""))) continue;
+    route.purchaseOrderReassignments = [...(Array.isArray(route.purchaseOrderReassignments) ? route.purchaseOrderReassignments : []), {
+      purchaseOrderId: po.id, purchaseOrderNumber: po.poNumber, mode: input.mode || "unlink_only", reason, changedAt: now, changedBy: user
+    }].slice(-25);
+    route.purchaseOrderId = "";
+    route.purchaseOrderNumber = "";
+    route.purchaseGroupId = "";
+    route.status = "buyer_review";
+    route.reviewReason = `Unlinked from ${po.poNumber || "purchase order"}: ${reason}`;
+    route.updatedAt = now;
+    const requirement = (db.purchaseRequirements || []).find((candidate) => String(candidate.routeId || "") === String(route.id || ""));
+    if (requirement) {
+      requirement.status = "buyer_review";
+      requirement.purchaseOrderId = "";
+      requirement.purchaseOrderNumber = "";
+      requirement.reviewReason = route.reviewReason;
+      requirement.updatedAt = now;
+    }
+  }
+  order.purchaseOrderIds = (order.purchaseOrderIds || []).filter((id) => String(id || "") !== String(po.id || ""));
+  order.purchaseOrderNumbers = (order.purchaseOrderNumbers || []).filter((number) => String(number || "").toLowerCase() !== String(po.poNumber || "").toLowerCase());
+  if (!(order.fulfillmentRoutes || []).some((route) => route.purchaseOrderId)) order.purchaseGroupId = "";
+  recalculateOrderOperationalStatus(order);
+  order.updatedAt = now;
+  po.updatedAt = now;
+  addPoTimeline(po, {
+    type: "customer_demand_unlinked",
+    title: "Customer order unlinked",
+    message: `Order ${order.orderNumber || order.id} was unlinked from ${po.poNumber || "this PO"}.${sourceEditable && adjustedSupplierQuantity ? " Editable draft quantities were recalculated." : " Supplier quantities were preserved."} Reason: ${reason}`,
+    user
+  });
+  addOrderWorkflowEvent(order, {
+    step: "purchase_order_unlinked",
+    status: "warning",
+    title: "Unlinked from purchase order",
+    message: `${removedLinkCount} purchasing link${removedLinkCount === 1 ? " was" : "s were"} removed from ${po.poNumber || "the PO"}. Reason: ${reason}`,
+    user
+  });
+  return { preview, routeIds: [...routeIds], removedLinkCount };
+}
+
+function reassignPurchaseOrderCustomerOrder(db, po, order, input = {}) {
+  const mode = String(input.mode || "").trim().toLowerCase();
+  if (!["unlink_only", "existing_po", "new_vendor_po", "dropship"].includes(mode)) throw new Error("Choose how this order should be reassigned.");
+  const reason = String(input.reason || "").trim();
+  if (reason.length < 3) throw new Error("Enter a reason for changing the purchase order assignment.");
+  const preview = purchaseOrderOrderReassignmentOptions(db, po, order);
+  if (!preview.canReassign) throw new Error(preview.blockedReason || "This order cannot be reassigned.");
+  if (mode !== "unlink_only" && preview.sourceQuantityWillRemain && input.sourceCommitmentAcknowledged !== true) {
+    throw new Error("Confirm that the original supplier quantity will remain on the source PO before creating another purchasing assignment.");
+  }
+  let targetPo = null;
+  if (mode === "existing_po") {
+    targetPo = (db.purchaseOrders || []).find((candidate) => String(candidate.id || "") === String(input.targetPurchaseOrderId || "")
+      || String(candidate.poNumber || "").toLowerCase() === String(input.targetPurchaseOrderId || "").toLowerCase());
+    if (!targetPo) throw new Error("Choose an open purchase order.");
+    const option = preview.openPurchaseOrders.find((candidate) => String(candidate.id || "") === String(targetPo.id || ""));
+    if (!option?.canSelect) throw new Error(option?.unavailableReason || "The selected purchase order cannot accept this order.");
+  }
+  if (mode === "dropship" && !preview.dropshipAvailable) throw new Error(preview.dropshipUnavailableReason || "This supplier is not ready for dropshipping.");
+  releaseCustomerOrderFromPurchaseOrder(db, po, order, { ...input, mode, reason });
+  let result = { purchaseOrders: [], orders: [order], createdCount: 0, updatedCount: 0 };
+  if (mode !== "unlink_only") {
+    result = createSupplierPurchaseOrdersFromOrders(db, [order.id], {
+      routeIds: preview.routeIds,
+      existingPurchaseOrderId: mode === "existing_po" ? targetPo.id : "",
+      forceNew: mode !== "existing_po",
+      forceDropship: mode === "dropship",
+      forceWarehouse: mode === "new_vendor_po",
+      user: input.user || "Buyer"
+    });
+    if (!result.purchaseOrders.length) throw new Error(result.skippedOrders?.[0]?.reason || "No new purchasing assignment was created.");
+  }
+  const destination = result.purchaseOrders[0] || null;
+  if (!po.items.length && destination) {
+    po.replacedByPurchaseOrderId = destination.id;
+    po.replacedByPurchaseOrderNumber = destination.poNumber;
+  }
+  const now = new Date().toISOString();
+  po.customerDemandReassignments = [...(Array.isArray(po.customerDemandReassignments) ? po.customerDemandReassignments : []), {
+    orderId: order.id,
+    orderNumber: order.orderNumber || order.id,
+    mode,
+    targetPurchaseOrderId: destination?.id || "",
+    targetPurchaseOrderNumber: destination?.poNumber || "",
+    reason,
+    createdAt: now,
+    createdBy: input.user || "Buyer"
+  }].slice(-100);
+  if (destination) addPoTimeline(po, {
+    type: "customer_demand_reassigned",
+    title: mode === "dropship" ? "Customer order converted to dropship" : "Customer order reassigned",
+    message: `Order ${order.orderNumber || order.id} moved to ${destination.poNumber || destination.id}. Reason: ${reason}`,
+    user: input.user || "Buyer"
+  });
+  return { sourcePurchaseOrder: po, purchaseOrders: result.purchaseOrders, order, mode, preview };
 }
 
 const DROPSHIP_REASON_OPTIONS = Object.freeze({
@@ -25814,16 +26212,42 @@ function getTemuCredentials() {
 }
 
 let tiktokMarketplace;
+const { availableTikTokLeaf, tiktokCategoryIndex } = require("./lib/tiktok-category-matching");
 function tiktokLocalProductType(product = {}) {
-  return sourceTextValue(
-    product.productType
-    || product.mainCategory
-    || product.category
-    || product.attributes?.productType
-    || product.productManagerFields?.productType
-    || product.sourceCategory
-    || product.vendorCategory
-  );
+  return [product._tiktokProductType, product.productType, product.attributes?.productType,
+    product.productManagerFields?.productType, product.mainCategory, product.category,
+    product.sourceCategory, product.vendorCategory].map(sourceTextValue)
+    .find(value => /[a-z0-9]/i.test(value)) || "";
+}
+
+async function searchTikTokTaxonomy(query = "", limit = 12, accountId = "") {
+  const context = await getTikTokMarketplace().categoryTaxonomyContext(accountId);
+  const terms = String(query || "").toLowerCase().match(/[a-z0-9]+/g) || [];
+  const rows = (context.categories || [])
+    .filter(availableTikTokLeaf)
+    .map((category) => {
+      const fullName = String(category.fullName || category.name || "");
+      const normalized = fullName.toLowerCase();
+      const score = terms.reduce((total, term) => total + (normalized.includes(term) ? 1 : 0), 0);
+      return { ...category, score };
+    })
+    .filter((category) => !terms.length || category.score === terms.length)
+    .sort((left, right) => right.score - left.score || String(left.fullName).localeCompare(String(right.fullName)))
+    .slice(0, Math.max(1, Math.min(25, Number(limit || 12))))
+    .map(({ score, ...category }) => ({
+      ...category,
+      categoryPath: category.fullName,
+      taxonomyVersion: context.categoryTreeVersion
+    }));
+  return {
+    channel: "tiktok",
+    total: rows.length,
+    categories: rows,
+    source: context.source,
+    categoryTreeVersion: context.categoryTreeVersion,
+    syncedAt: context.syncedAt,
+    refreshWarning: context.refreshWarning
+  };
 }
 
 async function tiktokCategorySettings() {
@@ -25906,6 +26330,49 @@ async function saveTikTokProductCategoryMapping(product = {}, mapping = {}) {
   };
 }
 
+async function prepareTikTokOrderForPersistence(incoming, options = {}) {
+  const hasExistingOrder = Object.prototype.hasOwnProperty.call(options, 'existingOrder');
+  const existing = hasExistingOrder
+    ? options.existingOrder
+    : await postgres.readChannelOrderForReturn('TikTok Shop', { orderId: incoming.marketplaceOrderId });
+  if (existing && ['void', 'deleted', 'archived'].includes(String(existing.status || '').toLowerCase())) {
+    return { action: 'skipped', order: existing, persist: false, historicalBackfill: false };
+  }
+  const historicalBackfill = options.historicalBackfill === true || incoming.historicalBackfill === true;
+  if (historicalBackfill && existing) return { action: 'skipped', order: existing, persist: false, historicalBackfill };
+  const db = historicalBackfill ? null : options.batchContext?.db || await readDbFast({ skipInventory: true });
+  if (db && isDeletedMarketplaceOrder(db, incoming)) {
+    return { action: 'skipped', order: existing || null, persist: false, historicalBackfill };
+  }
+  if (db && !options.batchContext?.catalogPrepared) applyOrderSkuAliases(db, incoming);
+  const merged = { ...existing, ...preserveMarketplaceOrderOperations(incoming, existing) };
+  merged.items = require('./lib/walmart-client').mergeOrderLines(incoming.items, existing?.items);
+  preserveSavedCatalogIdentityOnRefresh(merged);
+  merged.sku = merged.items[0]?.sku || incoming.sku;
+  const shipmentStateCorrected = repairTikTokAwaitingShipment(merged, incoming, existing);
+  if (shipmentStateCorrected) addOrderWorkflowEvent(merged, {
+    step: 'tiktok_shipment_state_corrected',
+    status: 'warning',
+    title: 'TikTok CBT state synchronized',
+    message: 'TikTok still reports this order awaiting shipment. DataPlus synchronized fulfillment to TikTok because the CBT package ID had no tracking, ship time, or carrier-collection evidence.',
+    user: 'TikTok Shop order import'
+  });
+  if (!existing && postgres.isPostgresEnabled()) {
+    const internalOrderNumber = await postgres.nextOrderNumberAtomic();
+    merged.internalOrderNumber = internalOrderNumber;
+    merged.orderNumber = internalOrderNumber;
+    merged.displayOrderNumber = internalOrderNumber;
+  }
+  const order = historicalBackfill
+    ? prepareHistoricalBackfillOrder(merged, { channel: 'TikTok Shop', jobId: options.jobId })
+    : assignImportedOrderInternalNumber(db, merged, existing);
+  const titleIdentityNeedsRepair = Boolean(existing && orderLineItems(order).some(orderLineTitleIdentityNeedsRepair));
+  if (!historicalBackfill && !options.batchContext?.catalogPrepared && (!existing || titleIdentityNeedsRepair)) {
+    await ensureProductsForImportedOrders(db, [order], { channel: 'TikTok Shop' });
+  }
+  return { action: existing ? 'updated' : 'imported', order, persist: true, historicalBackfill };
+}
+
 function getTikTokMarketplace() {
   if (!tiktokMarketplace) tiktokMarketplace = require('./lib/tiktok-marketplace').createTikTokMarketplace({
     postgres,
@@ -25962,6 +26429,44 @@ function getTikTokMarketplace() {
       for (const order of orders || []) applyOrderSkuAliases(db, order);
       await ensureProductsForImportedOrders(db, orders || [], { channel: 'TikTok Shop' });
       return { db, catalogPrepared: true };
+    },
+    saveOrderBatch: async (incomingOrders, options = {}) => {
+      const rows = Array.isArray(incomingOrders) ? incomingOrders : [];
+      const existingOrders = new Array(rows.length).fill(null);
+      for (let offset = 0; offset < rows.length; offset += 25) {
+        const chunk = rows.slice(offset, offset + 25);
+        const matches = await Promise.all(chunk.map((incoming) => postgres.readChannelOrderForReturn('TikTok Shop', {
+          orderId: incoming.marketplaceOrderId
+        })));
+        matches.forEach((existing, index) => { existingOrders[offset + index] = existing; });
+      }
+      const results = new Array(rows.length);
+      const persisted = [];
+      for (let index = 0; index < rows.length; index += 1) {
+        try {
+          const prepared = await prepareTikTokOrderForPersistence(rows[index], {
+            ...options,
+            existingOrder: existingOrders[index]
+          });
+          results[index] = { action: prepared.action, order: prepared.order };
+          if (prepared.persist && prepared.order) persisted.push(prepared.order);
+        } catch (error) {
+          results[index] = { error: error.message || String(error) };
+        }
+      }
+      if (persisted.length) await postgres.upsertOrdersFromState(persisted, { replace: false, batchSize: 250 });
+      return results;
+    },
+    finalizeOrderBatch: async (orders, options = {}) => {
+      const savedOrders = Array.isArray(orders) ? orders.filter((order) => order?.id) : [];
+      if (!savedOrders.length) return;
+      await reconcilePersistedTerminalOrders(savedOrders, { user: 'TikTok Shop order import' });
+      await queuePaidOrderRoutingCandidates(savedOrders.map((order) => order.id), {
+        immediate: true,
+        source: 'tiktok-orders',
+        sourceJobId: options.jobId || ''
+      });
+      clearOrderApiCache();
     },
     enrichProductCategoryMappings: enrichTikTokProductCategoryMappings,
     saveProductCategoryMapping: saveTikTokProductCategoryMapping,
@@ -26028,46 +26533,14 @@ function getTikTokMarketplace() {
       return { matched: result.rowCount };
     },
     saveOrder: async (incoming, options = {}) => {
-      const existing = await postgres.readChannelOrderForReturn('TikTok Shop', { orderId: incoming.marketplaceOrderId });
-      if (existing && ['void', 'deleted', 'archived'].includes(String(existing.status || '').toLowerCase())) return { action: 'skipped', order: existing };
-      const historicalBackfill = options.historicalBackfill === true || incoming.historicalBackfill === true;
-      if (historicalBackfill && existing) return { action: 'skipped', order: existing };
-      const db = historicalBackfill ? null : options.batchContext?.db || await readDbFast({ skipInventory: true });
-      if (db && isDeletedMarketplaceOrder(db, incoming)) return;
-      if (db && !options.batchContext?.catalogPrepared) applyOrderSkuAliases(db, incoming);
-      const merged = { ...existing, ...preserveMarketplaceOrderOperations(incoming, existing) };
-      merged.items = require('./lib/walmart-client').mergeOrderLines(incoming.items, existing?.items);
-      preserveSavedCatalogIdentityOnRefresh(merged);
-      merged.sku = merged.items[0]?.sku || incoming.sku;
-      const shipmentStateCorrected = repairTikTokAwaitingShipment(merged, incoming, existing);
-      if (shipmentStateCorrected) addOrderWorkflowEvent(merged, {
-        step: 'tiktok_shipment_state_corrected',
-        status: 'warning',
-        title: 'TikTok CBT state synchronized',
-        message: 'TikTok still reports this order awaiting shipment. DataPlus synchronized fulfillment to TikTok because the CBT package ID had no tracking, ship time, or carrier-collection evidence.',
-        user: 'TikTok Shop order import'
-      });
-      if (!existing && postgres.isPostgresEnabled()) {
-        const internalOrderNumber = await postgres.nextOrderNumberAtomic();
-        merged.internalOrderNumber = internalOrderNumber;
-        merged.orderNumber = internalOrderNumber;
-        merged.displayOrderNumber = internalOrderNumber;
-      }
-      const order = historicalBackfill
-        ? prepareHistoricalBackfillOrder(merged, { channel: 'TikTok Shop', jobId: options.jobId })
-        : assignImportedOrderInternalNumber(db, merged, existing);
-      const titleIdentityNeedsRepair = Boolean(existing && orderLineItems(order).some(orderLineTitleIdentityNeedsRepair));
-      // Ordinary status refreshes preserve the stored catalog identity. A line
-      // whose title exposes a different MPN is the narrow exception: repair it
-      // through the indexed identifier lookup without scanning all products.
-      if (!historicalBackfill && !options.batchContext?.catalogPrepared && (!existing || titleIdentityNeedsRepair)) await ensureProductsForImportedOrders(db, [order], { channel: 'TikTok Shop' });
-      // New TikTok orders reserve their number through nextOrderNumberAtomic().
-      // Do not overwrite that committed sequence with this older state snapshot.
+      const prepared = await prepareTikTokOrderForPersistence(incoming, options);
+      if (!prepared.persist) return { action: prepared.action, order: prepared.order };
+      const { order, historicalBackfill } = prepared;
       await postgres.upsertOrdersFromState([order], { replace: false });
-      if (!historicalBackfill) await reconcilePersistedTerminalOrders([order], { user: 'TikTok Shop order import' });
-      if (!historicalBackfill) await queuePaidOrderRoutingCandidates([order.id], { immediate: true, source: 'tiktok-orders', sourceJobId: options.jobId || '' });
-      clearOrderApiCache();
-      return { action: existing ? 'updated' : 'imported', order };
+      if (!historicalBackfill && options.deferPostSave !== true) await reconcilePersistedTerminalOrders([order], { user: 'TikTok Shop order import' });
+      if (!historicalBackfill && options.deferPostSave !== true) await queuePaidOrderRoutingCandidates([order.id], { immediate: true, source: 'tiktok-orders', sourceJobId: options.jobId || '' });
+      if (options.deferPostSave !== true) clearOrderApiCache();
+      return { action: prepared.action, order };
     }
   });
   return tiktokMarketplace;
@@ -34218,7 +34691,18 @@ async function veeqoCancellationPath(shipment = {}, settings = {}) {
 let fulfillmentTrackingRefreshPromise = null;
 const FULFILLMENT_TRACKING_REFRESH_INTERVAL_MS = 10 * 60_000;
 
-const FULFILLMENT_WORKER_SOFT_RSS_BYTES = Math.max(256 * 1024 * 1024, Number(process.env.FULFILLMENT_WORKER_SOFT_RSS_MB || 700) * 1024 * 1024);
+function fulfillmentRateMemoryBudget(env = process.env) {
+  const workerLane = String(env.DATAPLUS_WORKER_LANE || "").trim();
+  const configuredMb = Number(workerLane ? env.FULFILLMENT_WORKER_SOFT_RSS_MB : env.FULFILLMENT_WEB_SOFT_RSS_MB);
+  const fallbackMb = workerLane ? 700 : 2400;
+  const minimumMb = workerLane ? 256 : 512;
+  const limitMb = Math.max(minimumMb, Number.isFinite(configuredMb) && configuredMb > 0 ? configuredMb : fallbackMb);
+  return workerLane
+    ? { bytes: limitMb * 1024 * 1024, mb: limitMb, label: `${workerLane} worker` }
+    : { bytes: limitMb * 1024 * 1024, mb: limitMb, label: "web process" };
+}
+
+const FULFILLMENT_WORKER_SOFT_RSS_BYTES = fulfillmentRateMemoryBudget({ ...process.env, DATAPLUS_WORKER_LANE: process.env.DATAPLUS_WORKER_LANE || "carrier" }).bytes;
 
 function fulfillmentWorkerMemoryPressure() {
   const memory = process.memoryUsage();
@@ -34227,10 +34711,11 @@ function fulfillmentWorkerMemoryPressure() {
 
 function fulfillmentRateMemoryStage(order = {}, stage = "unknown") {
   const memory = process.memoryUsage();
+  const budget = fulfillmentRateMemoryBudget();
   const mb = (value) => Math.round(Number(value || 0) / 1024 / 1024);
-  console.info(`[fulfillment-rate-memory] order=${String(order.orderNumber || order.id || "unknown")} stage=${stage} rss=${mb(memory.rss)}MB heap=${mb(memory.heapUsed)}MB external=${mb(memory.external)}MB`);
-  if (memory.rss >= FULFILLMENT_WORKER_SOFT_RSS_BYTES) {
-    throw new Error(`Carrier rate request stopped at ${mb(memory.rss)} MB RSS during ${stage} before reaching the worker memory ceiling.`);
+  console.info(`[fulfillment-rate-memory] order=${String(order.orderNumber || order.id || "unknown")} stage=${stage} process=${budget.label} rss=${mb(memory.rss)}MB limit=${mb(budget.bytes)}MB heap=${mb(memory.heapUsed)}MB external=${mb(memory.external)}MB`);
+  if (memory.rss >= budget.bytes) {
+    throw new Error(`Carrier rate request stopped at ${mb(memory.rss)} MB RSS during ${stage} because the ${budget.label} reached its ${mb(budget.bytes)} MB safety threshold.`);
   }
   return memory;
 }
@@ -36315,6 +36800,53 @@ function fulfillmentPurchaseStatus(po = null) {
   return { key: "draft", label: "Draft PO" };
 }
 
+function fulfillmentCalendarDate(value = "", timeZone = "America/New_York") {
+  const timestamp = Date.parse(String(value || ""));
+  if (!Number.isFinite(timestamp)) return "";
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit"
+    }).formatToParts(new Date(timestamp));
+    const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+    return values.year && values.month && values.day ? `${values.year}-${values.month}-${values.day}` : "";
+  } catch {
+    return new Date(timestamp).toISOString().slice(0, 10);
+  }
+}
+
+const fulfillmentLiveSessionDateCache = new WeakMap();
+
+function fulfillmentOrderLiveSessionDates(order = {}) {
+  if (order && typeof order === "object" && fulfillmentLiveSessionDateCache.has(order)) return fulfillmentLiveSessionDateCache.get(order);
+  const explicit = [
+    ...(Array.isArray(order.liveSessionDates) ? order.liveSessionDates : []),
+    order.liveSessionDate,
+    ...(Array.isArray(order.external?.liveSessionDates) ? order.external.liveSessionDates : []),
+    order.external?.liveSessionDate,
+    ...orderLineItems(order).flatMap((line) => (Array.isArray(line.liveSessionAllocations) ? line.liveSessionAllocations : []).map((allocation) => allocation.liveSessionDate))
+  ].map((value) => String(value || "").slice(0, 10)).filter((value) => /^\d{4}-\d{2}-\d{2}$/.test(value));
+  if (explicit.length) {
+    const dates = [...new Set(explicit)];
+    if (order && typeof order === "object") fulfillmentLiveSessionDateCache.set(order, dates);
+    return dates;
+  }
+  const live = order.isTikTokLive === true || order.tiktokLive?.isLive === true || order.external?.isTikTokLive === true || String(order.salesOrigin || order.external?.salesOrigin || "").toLowerCase() === "tiktok_live";
+  if (!live) {
+    if (order && typeof order === "object") fulfillmentLiveSessionDateCache.set(order, []);
+    return [];
+  }
+  const fallback = fulfillmentCalendarDate(
+    order.tiktokLive?.createTime || order.external?.tiktokLive?.createTime || order.orderDate || order.orderedAt || order.placedAt || order.createdAt,
+    order.timeZone || order.timezone || "America/New_York"
+  );
+  const dates = fallback ? [fallback] : [];
+  if (order && typeof order === "object") fulfillmentLiveSessionDateCache.set(order, dates);
+  return dates;
+}
+
 function productShipsAlone(product = null) {
   return product?.shipAlone === true || product?.shippingPreferences?.shipAlone === true;
 }
@@ -36505,6 +37037,9 @@ function fulfillmentWorkRows(orders = [], filters = {}, products = [], purchaseO
         salesOrigin: order.salesOrigin || order.external?.salesOrigin || "",
         isEbayLive: order.isEbayLive === true || order.ebayLive?.isLive === true || order.external?.isEbayLive === true,
         isTikTokLive: order.isTikTokLive === true || order.tiktokLive?.isLive === true || order.external?.isTikTokLive === true,
+        liveSessionDate: fulfillmentOrderLiveSessionDates(order)[0] || "",
+        liveSessionDates: fulfillmentOrderLiveSessionDates(order),
+        liveSessionNumber: order.liveSessionNumber || order.external?.liveSessionNumber || order.liveSessionNumbers?.[0] || "",
         tiktokLive: order.tiktokLive || order.external?.tiktokLive || null,
         ebayLive: order.ebayLive || order.external?.ebayLive || null,
         ebayLiveEventId: order.ebayLive?.eventIds?.[0] || order.external?.ebayLive?.eventIds?.[0] || "",
@@ -36670,6 +37205,9 @@ function fulfillmentShipmentHistoryFallbackRows(orders = [], routedRows = [], pr
           salesOrigin: order.salesOrigin || order.external?.salesOrigin || "",
           isEbayLive: order.isEbayLive === true || order.ebayLive?.isLive === true || order.external?.isEbayLive === true,
           isTikTokLive: order.isTikTokLive === true || order.tiktokLive?.isLive === true || order.external?.isTikTokLive === true,
+          liveSessionDate: fulfillmentOrderLiveSessionDates(order)[0] || "",
+          liveSessionDates: fulfillmentOrderLiveSessionDates(order),
+          liveSessionNumber: order.liveSessionNumber || order.external?.liveSessionNumber || order.liveSessionNumbers?.[0] || "",
           shipBy: order.shipBy || "",
           shipDeadline: order.shipDeadline || order.shipWithinDeadline || order.fulfillBy || order.requiredShipDate || order.shipBy || "",
           channelOrderLabels: Array.isArray(order.channelOrderLabels) ? order.channelOrderLabels : [],
@@ -36726,20 +37264,18 @@ async function persistFulfillmentLabelPurchaseState(state = {}, options = {}) {
   ]);
 }
 
-async function readFulfillmentLabelBatchCreationState(requestedBatchNumber = "") {
-  const [projectedBatches, savedSettings] = await Promise.all([
-    postgres.listFulfillmentLabelBatchProjectionRows(),
-    postgres.readStateField("fulfillmentOperationsSettings").catch(() => ({}))
-  ]);
+async function readFulfillmentLabelBatchCreationState(requestedBatchNumber = "", routeIds = []) {
   const reference = String(requestedBatchNumber || "").trim();
-  const exactBatch = reference
-    ? await postgres.readStateArrayItem("fulfillmentLabelBatches", reference, "batchNumber")
-    : null;
-  const batches = Array.isArray(projectedBatches) ? projectedBatches : [];
+  const [activeRouteIds, savedSettings, exactBatch] = await Promise.all([
+    postgres.readActiveFulfillmentLabelBatchRouteIds(routeIds),
+    postgres.readStateField("fulfillmentOperationsSettings").catch(() => ({})),
+    reference
+      ? postgres.readStateArrayItem("fulfillmentLabelBatches", reference, "batchNumber")
+      : Promise.resolve(null)
+  ]);
   return {
-    batches: exactBatch
-      ? [exactBatch, ...batches.filter((batch) => String(batch.id || "") !== String(exactBatch.id || ""))]
-      : batches,
+    batches: exactBatch ? [exactBatch] : [],
+    activeRouteIds: Array.isArray(activeRouteIds) ? activeRouteIds : [],
     printQueue: [],
     printStations: [],
     manifests: [],
@@ -36841,6 +37377,52 @@ function refreshFulfillmentPrintJobManifest(batch = {}, printJob = {}) {
     batch.printPacketUpdatedAt = now;
   }
   return { changed, purchasedCount: documentIds.length, outstandingCount: outstandingRows.length };
+}
+
+function fulfillmentPrintPacketReadyNotification(batch = {}, printJob = {}) {
+  const batchId = String(batch.id || "").trim();
+  const printJobId = String(printJob.id || "").trim();
+  const documentIds = [...new Set((printJob.documentIds || []).map(String).filter(Boolean))];
+  if (!batchId || !printJobId || printJob.documentManifestFinalized !== true || !documentIds.length) return null;
+  const batchNumber = String(batch.batchNumber || batchId).trim();
+  const printNumber = String(printJob.printNumber || "").trim();
+  const targetUserId = String(printJob.targetUserId || batch.labelPurchaseRequestedByUserId || batch.createdById || "").trim();
+  const labelCount = documentIds.length;
+  return {
+    tenantId: String(printJob.tenantId || batch.tenantId || LEGACY_TENANT),
+    companyId: String(printJob.companyId || batch.companyId || LEGACY_COMPANY),
+    severity: "success",
+    category: "fulfillment-label-ready",
+    title: `${batchNumber} labels ready to print`,
+    message: `${labelCount} purchased label${labelCount === 1 ? " is" : "s are"} ready. Open the batch to preview and print the complete packet.`,
+    source: "fulfillment",
+    entityType: "fulfillment_label_batch",
+    entityId: batchNumber,
+    actionUrl: `/fulfillment/batches/${encodeURIComponent(batchNumber)}`,
+    actorName: "DataPlus fulfillment",
+    targetUserId: targetUserId || undefined,
+    dedupeKey: `fulfillment-print-ready:${printJobId}`,
+    raw: {
+      priority: "high",
+      requiresAction: true,
+      batchId,
+      batchNumber,
+      printJobId,
+      printNumber,
+      labelCount
+    }
+  };
+}
+
+async function notifyFulfillmentPrintPacketReady(batch = {}, printJob = {}) {
+  const notification = fulfillmentPrintPacketReadyNotification(batch, printJob);
+  if (!notification || !postgres.isPostgresEnabled()) return null;
+  try {
+    return await postgres.createSystemNotification(notification);
+  } catch (error) {
+    console.warn(`Unable to create labels-ready notification for ${notification.entityId}: ${error.message}`);
+    return null;
+  }
 }
 
 async function reconcileFulfillmentBatchPurchaseEvidence(state, batch, prefetchedOrders = null) {
@@ -37130,6 +37712,7 @@ async function buildFulfillmentPrintPacket(state, printJob, options = {}) {
       });
     }
     invalidateFulfillmentConsoleSnapshot(fulfillmentBatchOrderIds(batch));
+    await notifyFulfillmentPrintPacketReady(batch, printJob);
   }
   const outstandingRows = fulfillmentPrintJobOutstandingRows(batch, printJob);
   const hasPrintableManifest = (printJob.documentIds || []).some((documentId) => String(documentId || "").trim());
@@ -37359,7 +37942,7 @@ let fulfillmentConsoleProjectionReconciliationPromise = null;
 const fulfillmentConsoleProjectionPendingOrderIds = new Set();
 const FULFILLMENT_CONSOLE_SNAPSHOT_MAX_AGE_MS = 30 * 60_000;
 const FULFILLMENT_CONSOLE_SNAPSHOT_DIRTY_COOLDOWN_MS = 30_000;
-const FULFILLMENT_CONSOLE_SNAPSHOT_VERSION = 8;
+const FULFILLMENT_CONSOLE_SNAPSHOT_VERSION = 9;
 const SYSTEM_PERFORMANCE_RETENTION_MS = 60 * 60_000;
 const SYSTEM_PERFORMANCE_MAX_SERVER_SAMPLES = 600;
 const SYSTEM_PERFORMANCE_MAX_CLIENT_SAMPLES = 300;
@@ -37977,6 +38560,9 @@ async function linkPurchasedShipmentToGroup(masterOrder, masterShipment, actor =
   masterShipment.sharedLabel = true;
   masterShipment.sharedLabelMaster = true;
   masterShipment.shipmentGroupTotalShippingCost = totalShippingCost;
+  masterShipment.shippingCostAllocationMethod = "equal_order_split";
+  masterShipment.shippingCostAllocationCount = loaded.orders.length;
+  masterShipment.shippingCostAllocationIndex = 0;
   masterShipment.shippingCost = sharedShipmentCostAllocation(totalShippingCost, loaded.orders.length, 0);
   masterOrder.shippingCost = masterShipment.shippingCost;
 
@@ -38023,6 +38609,10 @@ async function linkPurchasedShipmentToGroup(masterOrder, masterShipment, actor =
       warehouseId: masterShipment.warehouseId || masterOrder.shipmentGroupWarehouseId || childOrder.shipmentGroupWarehouseId || "",
       warehouseName: masterShipment.warehouseName || masterOrder.fulfillmentWarehouseName || "",
       shippingCost: costAllocation,
+      shipmentGroupTotalShippingCost: totalShippingCost,
+      shippingCostAllocationMethod: "equal_order_split",
+      shippingCostAllocationCount: loaded.orders.length,
+      shippingCostAllocationIndex: index,
       package: masterShipment.package || packageRecord,
       packages: masterShipment.packages || [],
       lines: shipmentLines,
@@ -38469,6 +39059,9 @@ async function buildFulfillmentConsoleSnapshot(options = {}) {
       salesOrigin: order.salesOrigin || order.external?.salesOrigin || "",
       isEbayLive: order.isEbayLive === true || order.ebayLive?.isLive === true || order.external?.isEbayLive === true,
       isTikTokLive: order.isTikTokLive === true || order.tiktokLive?.isLive === true || order.external?.isTikTokLive === true,
+      liveSessionDate: fulfillmentOrderLiveSessionDates(order)[0] || "",
+      liveSessionDates: fulfillmentOrderLiveSessionDates(order),
+      liveSessionNumber: order.liveSessionNumber || order.external?.liveSessionNumber || order.liveSessionNumbers?.[0] || "",
       shipmentGroupId: shipment.shipmentGroupId || order.shipmentGroupId || "",
       shipmentGroupOrderIds: Array.isArray(order.shipmentGroupOrderIds) ? order.shipmentGroupOrderIds : [],
       shipmentGroupPrimaryOrderId: order.shipmentGroupPrimaryOrderId || shipment.masterOrderId || order.shipmentGroupOrderIds?.[0] || "",
@@ -38555,6 +39148,9 @@ async function buildFulfillmentConsoleSnapshot(options = {}) {
         salesOrigin: order.salesOrigin || order.external?.salesOrigin || "",
         isEbayLive: order.isEbayLive === true || order.ebayLive?.isLive === true || order.external?.isEbayLive === true,
         isTikTokLive: order.isTikTokLive === true || order.tiktokLive?.isLive === true || order.external?.isTikTokLive === true,
+        liveSessionDate: fulfillmentOrderLiveSessionDates(order)[0] || "",
+        liveSessionDates: fulfillmentOrderLiveSessionDates(order),
+        liveSessionNumber: order.liveSessionNumber || order.external?.liveSessionNumber || order.liveSessionNumbers?.[0] || "",
         shipmentGroupId: row.shipmentGroupId || order.shipmentGroupId || "",
         shipmentGroupOrderIds: Array.isArray(row.shipmentGroupOrderIds) && row.shipmentGroupOrderIds.length ? row.shipmentGroupOrderIds : Array.isArray(order.shipmentGroupOrderIds) ? order.shipmentGroupOrderIds : [],
         shipmentGroupPrimaryOrderId: row.shipmentGroupPrimaryOrderId || order.shipmentGroupPrimaryOrderId || order.shipmentGroupOrderIds?.[0] || "",
@@ -38980,7 +39576,7 @@ async function readFulfillmentConsoleProjectionPage(view = "ready", options = {}
     ...options,
     revisionId: projection.revisionId
     }),
-    postgres.readFulfillmentConsoleProjectionFacets(normalizedView, { revisionId: projection.revisionId })
+    postgres.readFulfillmentConsoleProjectionFacets(normalizedView, { ...options, revisionId: projection.revisionId })
   ]);
   const metadata = projection.metadata || {};
   const fullRefreshRequired = fulfillmentConsoleSnapshotDirty;
@@ -39013,8 +39609,19 @@ async function readFulfillmentConsoleProjectionPage(view = "ready", options = {}
   return result;
 }
 
-function batchSummary(batch = {}) {
+function fulfillmentBatchCounts(rows = []) {
+  return rows.reduce((result, row) => {
+    result.total += 1;
+    result[row.status] = Number(result[row.status] || 0) + 1;
+    if (row.pickedAt) result.picked += 1;
+    if (String(row.status || "").toLowerCase() === "failed" && row.releasedAt && !row.documentId && !row.shipmentId && !row.trackingNumber && !(Array.isArray(row.packageSnList) && row.packageSnList.length)) result.retryableFailed += 1;
+    return result;
+  }, { total: 0, picked: 0, retryableFailed: 0 });
+}
+
+function batchSummary(batch = {}, options = {}) {
   const rows = Array.isArray(batch.rows) ? batch.rows : [];
+  const includeRates = options.includeRates !== false;
   const publicRate = (rate) => rate ? {
     id: rate.id,
     provider: rate.provider,
@@ -39048,11 +39655,14 @@ function batchSummary(batch = {}) {
     createdBy: label.createdBy || "",
     channelSyncSuppressed: true
   } : null;
-  const publicRows = rows.map((row) => ({
-    ...row,
-    rates: Array.isArray(row.rates) ? row.rates.map(publicRate) : [],
-    selectedRate: publicRate(row.selectedRate)
-  }));
+  const publicRows = rows.map((row) => {
+    const { rates: privateRates, ...publicRow } = row;
+    return {
+      ...publicRow,
+      ...(includeRates ? { rates: Array.isArray(privateRates) ? privateRates.map(publicRate) : [] } : {}),
+      selectedRate: publicRate(row.selectedRate)
+    };
+  });
   const {
     additionalLabelQuote: _privateAdditionalLabelQuote,
     additionalLabelQuotes: _privateAdditionalLabelQuotes,
@@ -39063,13 +39673,22 @@ function batchSummary(batch = {}) {
     warehouseStatus: normalizeBatchHandlingStatus(batch),
     rows: publicRows,
     additionalLabels: (Array.isArray(batch.additionalLabels) ? batch.additionalLabels : []).map(publicAdditionalLabel).filter(Boolean),
-    counts: rows.reduce((result, row) => {
-      result.total += 1;
-      result[row.status] = Number(result[row.status] || 0) + 1;
-      if (row.pickedAt) result.picked += 1;
-      if (String(row.status || "").toLowerCase() === "failed" && row.releasedAt && !row.documentId && !row.shipmentId && !row.trackingNumber && !(Array.isArray(row.packageSnList) && row.packageSnList.length)) result.retryableFailed += 1;
-      return result;
-    }, { total: 0, picked: 0, retryableFailed: 0 })
+    counts: fulfillmentBatchCounts(rows)
+  };
+}
+
+function batchOperationSummary(batch = {}) {
+  const rows = Array.isArray(batch.rows) ? batch.rows : [];
+  return {
+    id: batch.id || "",
+    batchNumber: batch.batchNumber || "",
+    status: batch.status || "queued",
+    phase: batch.phase || "purchase",
+    warehouseStatus: normalizeBatchHandlingStatus(batch),
+    printPacketStatus: batch.printPacketStatus || "",
+    createdAt: batch.createdAt || "",
+    updatedAt: batch.updatedAt || "",
+    counts: fulfillmentBatchCounts(rows)
   };
 }
 
@@ -39379,6 +39998,11 @@ async function processFulfillmentBatchRow(row, batch, db, operationsSettings, mo
     row.completedAt = new Date().toISOString();
     return;
   }
+  if (String(order.source || order.channelSource || order.channel || "").trim().toLowerCase() === "temu"
+    && String(selection.rate.provider || "").trim().toLowerCase() === "veeqo") {
+    const preflight = await preflightTemuBeforeVeeqoLabel(order, db);
+    if (preflight.blocked) throw new Error(`${preflight.reason} The Veeqo label was not purchased. Use or recover the existing Temu label.`);
+  }
   await attachSelectedLabel(String(selection.rate.action || "").toLowerCase() === "retrieve_existing_label" ? "outsourced" : "dataplus");
 }
 
@@ -39676,6 +40300,9 @@ async function ensureFulfillmentBatchPrintJob(state, batch, routeIds = [], print
     : purchased.map((row) => String(row.documentId)).filter(Boolean);
   const outstandingRows = scopedRows.filter((row) => ["queued", "rated", "processing", "label_pending"].includes(String(row.status || "").toLowerCase()));
   Object.assign(printJob, {
+    tenantId: printJob.tenantId || batch.tenantId || LEGACY_TENANT,
+    companyId: printJob.companyId || batch.companyId || LEGACY_COMPANY,
+    targetUserId: printJob.targetUserId || batch.labelPurchaseRequestedByUserId || batch.createdById || "",
     routeIds: manifestExposed ? (existing.routeIds || []) : (requested.size ? [...requested] : []),
     documentIds: manifestDocumentIds,
     documentManifestLocked: true,
@@ -39747,6 +40374,10 @@ async function createFulfillmentRecoveryBatch(state, sourceBatch, rows = [], act
     recoveryKey,
     sourceBatchId: sourceBatch.id,
     sourceBatchNumber: sourceBatch.batchNumber || "",
+    tenantId: sourceBatch.tenantId || LEGACY_TENANT,
+    companyId: sourceBatch.companyId || LEGACY_COMPANY,
+    createdById: sourceBatch.createdById || "",
+    labelPurchaseRequestedByUserId: sourceBatch.labelPurchaseRequestedByUserId || sourceBatch.createdById || "",
     recoveryReason: String(options.reason || "Purchased labels became available after the original print packet was created."),
     rows: purchasedRows.map((row) => ({
       ...row,
@@ -39779,6 +40410,9 @@ async function createFulfillmentRecoveryBatch(state, sourceBatch, rows = [], act
     recoveryOnly: true,
     sourceBatchId: sourceBatch.id,
     sourceBatchNumber: sourceBatch.batchNumber || "",
+    tenantId: sourceBatch.tenantId || LEGACY_TENANT,
+    companyId: sourceBatch.companyId || LEGACY_COMPANY,
+    targetUserId: sourceBatch.labelPurchaseRequestedByUserId || sourceBatch.createdById || "",
     createdAt: now,
     updatedAt: now,
     createdBy: actor
@@ -39808,6 +40442,9 @@ async function runFulfillmentLabelPurchaseWorkerJob(job = {}) {
     state = await readFulfillmentLabelPurchaseState(batchId);
     batch = state.batches.find((row) => String(row.id || "") === batchId);
     if (!batch) throw new Error("The shipping batch was not found.");
+    batch.tenantId = String(job.workerPayload?.tenantId || batch.tenantId || LEGACY_TENANT);
+    batch.companyId = String(job.workerPayload?.companyId || batch.companyId || LEGACY_COMPANY);
+    batch.labelPurchaseRequestedByUserId = String(job.workerPayload?.requestedByUserId || batch.labelPurchaseRequestedByUserId || batch.createdById || "");
     const requested = new Set(routeIds);
     const inScope = (row) => !requested.size || (row.routeIds || [row.routeId]).some((routeId) => requested.has(String(routeId)));
     const candidates = (batch.rows || []).filter((row) => inScope(row) && ["rated", "queued"].includes(String(row.status || "")));
@@ -39903,6 +40540,7 @@ async function runFulfillmentLabelPurchaseWorkerJob(job = {}) {
 
     const printJob = await ensureFulfillmentBatchPrintJob(state, batch, routeIds, printRequestId, actor);
     await persistFulfillmentLabelPurchaseState(state, { includePrintQueue: true });
+    await notifyFulfillmentPrintPacketReady(batch, printJob);
     invalidateFulfillmentConsoleSnapshot(fulfillmentBatchOrderIds(batch));
     const counts = fulfillmentLabelPurchaseCounts(batch, routeIds);
     const pending = Number(counts.label_pending || 0);
@@ -40004,7 +40642,7 @@ async function recoverTerminalFulfillmentLabelPurchases(options = {}) {
     batch.status = fulfillmentBatchStatus(batch.rows || [], "purchase");
   }
   if (recoveredBatches) {
-    await postgres.writeStateDocuments({ fulfillmentLabelBatches: state.batches.slice(0, 1000) });
+    await persistFulfillmentLabelPurchaseState(state);
     invalidateFulfillmentConsoleSnapshot([...recoveredOrderIds]);
   }
   return { batches: recoveredBatches, rows: releasedRows };
@@ -40046,6 +40684,9 @@ async function queueFulfillmentLabelPurchaseJob(options = {}) {
       confirmOverLimit: options.confirmOverLimit === true,
       adminPinAuthorized: options.adminPinAuthorized === true,
       requestedBy: options.actor || "DataPlus",
+      requestedByUserId: String(options.requestedByUserId || ""),
+      tenantId: String(options.tenantId || LEGACY_TENANT),
+      companyId: String(options.companyId || LEGACY_COMPANY),
       // Carrier purchases must not wait behind long-running manual catalog jobs.
       // The label-purchase workload limit still serializes batches safely.
       background: true
@@ -40188,7 +40829,9 @@ function temuLabelRecoveryRowEligible(row = {}, options = {}) {
     && ["failed", "rated"].includes(status);
 }
 
-async function recoverTemuFulfillmentBatch(batchReference, actor = "DataPlus recovery", options = {}) {
+const temuLabelRecoveryInFlight = new Map();
+
+async function recoverTemuFulfillmentBatchUncoordinated(batchReference, actor = "DataPlus recovery", options = {}) {
   const reference = String(batchReference || "").trim();
   if (!reference) throw new Error("Provide a fulfillment batch number or ID.");
   const targetBatch = await postgres.readStateArrayItem("fulfillmentLabelBatches", reference)
@@ -40331,7 +40974,7 @@ async function recoverTemuFulfillmentBatch(batchReference, actor = "DataPlus rec
     }));
     batch.status = fulfillmentBatchStatus(batch.rows || [], "purchase");
     batch.updatedAt = new Date().toISOString();
-    await postgres.writeStateDocuments({ fulfillmentLabelBatches: state.batches.slice(0, 1000) });
+    await persistFulfillmentLabelPurchaseState(state);
     invalidateFulfillmentConsoleSnapshot(fulfillmentBatchOrderIds(batch));
   }
   batch.status = fulfillmentBatchStatus(batch.rows || [], "purchase");
@@ -40366,10 +41009,11 @@ async function recoverTemuFulfillmentBatch(batchReference, actor = "DataPlus rec
     }
     if (!printJob) printJob = await ensureFulfillmentBatchPrintJob(state, batch, [], "", actor);
   }
-  await postgres.writeStateDocuments({
-    fulfillmentLabelBatches: state.batches.slice(0, 1000),
-    fulfillmentPrintQueue: state.printQueue.slice(0, 2000)
-  });
+  await persistFulfillmentLabelPurchaseState(state, { includePrintQueue: true });
+  await Promise.all([
+    notifyFulfillmentPrintPacketReady(batch, printJob),
+    recoveryBatch && recoveryPrintJob ? notifyFulfillmentPrintPacketReady(recoveryBatch, recoveryPrintJob) : null
+  ]);
   invalidateFulfillmentConsoleSnapshot(fulfillmentBatchOrderIds(batch));
   return {
     batchNumber: batch.batchNumber,
@@ -40381,12 +41025,40 @@ async function recoverTemuFulfillmentBatch(batchReference, actor = "DataPlus rec
   };
 }
 
+async function recoverTemuFulfillmentBatch(batchReference, actor = "DataPlus recovery", options = {}) {
+  const reference = String(batchReference || "").trim();
+  if (!reference) throw new Error("Provide a fulfillment batch number or ID.");
+  const targetBatch = await postgres.readStateArrayItem("fulfillmentLabelBatches", reference)
+    || await postgres.readStateArrayItem("fulfillmentLabelBatches", reference.toUpperCase(), "batchNumber");
+  if (!targetBatch) throw new Error(`Fulfillment batch ${reference} was not found.`);
+  const recoveryKey = String(targetBatch.id || reference);
+  const active = temuLabelRecoveryInFlight.get(recoveryKey);
+  if (active) return active;
+  const recovery = recoverTemuFulfillmentBatchUncoordinated(recoveryKey, actor, options);
+  temuLabelRecoveryInFlight.set(recoveryKey, recovery);
+  try {
+    return await recovery;
+  } finally {
+    if (temuLabelRecoveryInFlight.get(recoveryKey) === recovery) temuLabelRecoveryInFlight.delete(recoveryKey);
+  }
+}
+
 const temuLabelRecoveryTimers = new Map();
+
+function temuLabelRecoveryDelayMs(attempt = 0, options = {}) {
+  const normalizedAttempt = Math.max(0, Number(attempt || 0));
+  const configuredInitial = Number(options.initialDelayMs ?? process.env.TEMU_LABEL_RECOVERY_INITIAL_DELAY_MS ?? 10_000);
+  const initialDelay = Math.max(5_000, Math.min(60_000, Number.isFinite(configuredInitial) ? configuredInitial : 10_000));
+  if (normalizedAttempt === 0) return initialDelay;
+  const configuredMaximum = Number(options.maximumDelayMs ?? process.env.TEMU_LABEL_RECOVERY_MAX_DELAY_MS ?? 60_000);
+  const maximumDelay = Math.max(15_000, Math.min(120_000, Number.isFinite(configuredMaximum) ? configuredMaximum : 60_000));
+  return Math.min(maximumDelay, 10_000 + normalizedAttempt * 5_000);
+}
 
 function scheduleTemuLabelBatchRecovery(batchReference, attempt = 0) {
   const reference = String(batchReference || "").trim();
   if (!reference || temuLabelRecoveryTimers.has(reference)) return;
-  const delay = attempt === 0 ? 75000 : Math.min(60000, 10000 + attempt * 5000);
+  const delay = temuLabelRecoveryDelayMs(attempt);
   const timer = setTimeout(async () => {
     temuLabelRecoveryTimers.delete(reference);
     try {
@@ -40413,7 +41085,7 @@ function fulfillmentBatchesNeedingPrintPacketRecovery(state = {}, options = {}) 
 
 async function resumePendingTemuLabelBatchRecoveries() {
   const [candidateBatches, jobs] = await Promise.all([
-    postgres.listFulfillmentLabelBatchRecoveryCandidates({ statuses: ["label_pending"], includeIncompletePackets: true, limit: 10 }),
+    postgres.listFulfillmentLabelBatchRecoveryCandidates({ statuses: ["label_pending"], includeIncompletePackets: true, preferRecent: true, limit: 10 }),
     postgres.readOperationJobs(500).catch(() => [])
   ]);
   const state = { batches: candidateBatches || [] };
@@ -40423,7 +41095,8 @@ async function resumePendingTemuLabelBatchRecoveries() {
     && (batch.rows || []).some((row) => String(row.status || "").toLowerCase() === "label_pending" && !row.releasedAt));
   const missingPacketBatches = fulfillmentBatchesNeedingPrintPacketRecovery(state)
     .filter((batch) => !activeBatchIds.has(String(batch.id || "")));
-  const batches = [...new Map([...pendingBatches, ...missingPacketBatches].map((batch) => [String(batch.id || ""), batch])).values()];
+  const batches = [...new Map([...pendingBatches, ...missingPacketBatches].map((batch) => [String(batch.id || ""), batch])).values()]
+    .filter((batch) => !temuLabelRecoveryTimers.has(String(batch.id || "")) && !temuLabelRecoveryInFlight.has(String(batch.id || "")));
   for (const batch of batches) {
     try {
       const result = await recoverTemuFulfillmentBatch(batch.id, "Startup Temu label recovery");
@@ -58267,7 +58940,7 @@ function clearOrderApiCache(orderId = "") {
   redisCache.deleteByPrefix("dataplus:orders:").catch(() => {});
   // Detail pages are cached by canonical order ID. Invalidate only the order that
   // changed so activity elsewhere does not make every order-detail load cold.
-  if (orderId) redisCache.deleteByPrefix(`dataplus:order-detail:v10:${orderId}:`).catch(() => {});
+  if (orderId) redisCache.deleteByPrefix(`dataplus:order-detail:v11:${orderId}:`).catch(() => {});
 }
 
 async function invalidateOrderFinancialCaches(orderIds = []) {
@@ -58275,10 +58948,10 @@ async function invalidateOrderFinancialCaches(orderIds = []) {
   orderApiCacheGeneration += 1;
   await redisCache.deleteByPrefix("dataplus:orders:").catch(() => {});
   if (ids.length > 100) {
-    await redisCache.deleteByPrefix("dataplus:order-detail:v10:").catch(() => {});
+    await redisCache.deleteByPrefix("dataplus:order-detail:v11:").catch(() => {});
     return;
   }
-  await Promise.all(ids.map((orderId) => redisCache.deleteByPrefix(`dataplus:order-detail:v10:${orderId}:`).catch(() => {})));
+  await Promise.all(ids.map((orderId) => redisCache.deleteByPrefix(`dataplus:order-detail:v11:${orderId}:`).catch(() => {})));
 }
 
 function orderAddressLabel(address = {}) {
@@ -61863,7 +62536,7 @@ async function handleApi(req, res) {
     const query = String(url.searchParams.get("q") || "").trim();
     const limit = Math.max(1, Math.min(20, Number(url.searchParams.get("limit") || 10) || 10));
     if (query.length < 2) return sendJson(res, 200, { results: [] });
-    let rows = { orders: [], purchaseOrders: [], audits: [] };
+    let rows = { orders: [], purchaseOrders: [], audits: [], batches: [] };
     if (postgres.isPostgresEnabled()) {
       rows = await postgres.quickSearchOperations(query, { limit });
     } else {
@@ -61885,6 +62558,12 @@ async function handleApi(req, res) {
         const auditReference = shortWarehouseAuditReference(audit.auditNumber, audit.id).toLowerCase();
         return auditReference.startsWith(auditNeedle) || [audit.auditNumber, audit.id].some(startsWithLookup);
       }).slice(0, limit);
+      const batchNeedle = /^\d+$/.test(compactNeedle) ? `batch${compactNeedle}` : compactNeedle;
+      rows.batches = (db.fulfillmentLabelBatches || []).filter((batch) => [batch.batchNumber, batch.id]
+        .some((value) => {
+          const compactValue = String(value || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+          return compactValue.startsWith(batchNeedle);
+        })).slice(0, limit);
     }
     const results = [
       ...(rows.orders || []).map((order) => ({
@@ -61919,7 +62598,20 @@ async function handleApi(req, res) {
           matchLabel: String(audit.match_label || "Warehouse audit"),
           href: `/warehouse/audits/${encodeURIComponent(title || id)}`
         };
-      })
+      }),
+      ...(rows.batches || []).map((batch) => ({
+        type: "shipping-batch",
+        id: String(batch.batch_id || batch.id || ""),
+        title: String(batch.batch_number || batch.batchNumber || "Shipping batch"),
+        marketplaceNumber: "",
+        subtitle: [
+          Number(batch.label_count || 0) ? `${Number(batch.label_count).toLocaleString()} label${Number(batch.label_count) === 1 ? "" : "s"}` : "",
+          String(batch.warehouse_status || batch.warehouseStatus || "open") === "closed" ? "Closed" : "Open",
+          String(batch.status || "").replace(/_/g, " ")
+        ].filter(Boolean).join(" · "),
+        matchLabel: String(batch.match_label || "Shipping batch"),
+        href: `/fulfillment/batches/${encodeURIComponent(String(batch.batch_number || batch.batchNumber || batch.batch_id || batch.id || ""))}`
+      }))
     ].filter((result) => result.id).slice(0, limit * 2);
     return sendJson(res, 200, { results });
   }
@@ -61928,14 +62620,14 @@ async function handleApi(req, res) {
     const query = String(url.searchParams.get("q") || "").trim();
     const limit = Math.max(1, Math.min(12, Number(url.searchParams.get("limit") || 6) || 6));
     if (query.length < 2) return sendJson(res, 200, { results: [] });
-    const cacheKey = `dataplus:universal-search:v6:${crypto.createHash("sha1").update(`${query.toLowerCase()}:${limit}`).digest("hex")}`;
+    const cacheKey = `dataplus:universal-search:v7:${crypto.createHash("sha1").update(`${query.toLowerCase()}:${limit}`).digest("hex")}`;
     const cached = await redisCache.getJson(cacheKey);
     if (cached) return sendJson(res, 200, { ...cached, cached: true });
 
     const needle = query.toLowerCase();
     const includes = (value) => String(value || "").toLowerCase().includes(needle);
     const matchedField = (fields) => fields.find(([, value]) => includes(value))?.[0] || "Record";
-    let relational = { products: [], orders: [], purchaseOrders: [] };
+    let relational = { products: [], orders: [], purchaseOrders: [], batches: [] };
     let drafts = [];
     let vendors = [];
     let returns = [];
@@ -61951,6 +62643,7 @@ async function handleApi(req, res) {
       relational.products = (db.inventory || []).filter((item) => [item.sku, item.title, item.marketplaceTitle, item.barcode, item.vendorSku].some(includes)).slice(0, limit);
       relational.orders = (db.orders || []).filter((order) => [order.orderNumber, order.internalOrderNumber, order.marketplaceOrderId, order.marketplaceOrderNumber, order.external?.customerOrderId, order.external?.purchaseOrderId, order.buyer, order.buyerEmail, order.trackingNumber].some(includes)).slice(0, limit);
       relational.purchaseOrders = (db.purchaseOrders || []).filter((po) => [po.poNumber, po.supplier].some(includes)).slice(0, limit);
+      relational.batches = (db.fulfillmentLabelBatches || []).filter((batch) => [batch.batchNumber, batch.id].some(includes)).slice(0, limit);
       drafts = db.orderDrafts || [];
       vendors = db.vendors || [];
       returns = db.returns || [];
@@ -61989,6 +62682,18 @@ async function handleApi(req, res) {
         subtitle: [po.supplier, po.ctech_id ? `CTech ${po.ctech_id}` : "", po.supplier_order_number ? `Supplier ${po.supplier_order_number}` : "", po.warehouse_name, po.status].filter(Boolean).join(" · "),
         matchLabel: String(po.match_label || matchedField([["PO number", po.po_number || po.poNumber], ["Supplier", po.supplier]])),
         href: `/purchase-orders/${encodeURIComponent(String(po.po_id || po.id || ""))}`
+      })),
+      ...(relational.batches || []).map((batch) => ({
+        type: "shipping-batch",
+        id: String(batch.batch_id || batch.id || ""),
+        title: String(batch.batch_number || batch.batchNumber || "Shipping batch"),
+        subtitle: [
+          Number(batch.label_count || 0) ? `${Number(batch.label_count).toLocaleString()} label${Number(batch.label_count) === 1 ? "" : "s"}` : "",
+          String(batch.warehouse_status || batch.warehouseStatus || "open") === "closed" ? "Closed" : "Open",
+          String(batch.status || "").replace(/_/g, " ")
+        ].filter(Boolean).join(" · "),
+        matchLabel: String(batch.match_label || matchedField([["Batch number", batch.batch_number || batch.batchNumber], ["Batch ID", batch.batch_id || batch.id]])),
+        href: `/fulfillment/batches/${encodeURIComponent(String(batch.batch_number || batch.batchNumber || batch.batch_id || batch.id || ""))}`
       })),
       ...draftRows.map((draft) => ({
         type: "draft",
@@ -62293,17 +62998,33 @@ async function handleApi(req, res) {
     });
   }
 
+  const shippingBatchDetailMatch = url.pathname.match(/^\/api\/fulfillment\/shipping-batches\/([^/]+)$/);
+  if (req.method === "GET" && shippingBatchDetailMatch && postgres.isPostgresEnabled()) {
+    const reference = decodeURIComponent(shippingBatchDetailMatch[1] || "").trim();
+    const state = await readFulfillmentLabelPurchaseState(reference);
+    const batch = state.batches?.[0] || null;
+    if (!batch) return sendJson(res, 404, { error: `Shipping batch ${reference || "requested"} was not found.` });
+    return sendJson(res, 200, {
+      batch: batchSummary(batch, { includeRates: false }),
+      printQueue: state.printQueue || [],
+      generatedAt: new Date().toISOString()
+    });
+  }
+
   if (req.method === "GET" && url.pathname === "/api/fulfillment/shipping-batches" && postgres.isPostgresEnabled()) {
     const query = String(url.searchParams.get("q") || "").trim().toLowerCase();
     const pageSize = Math.min(100, Math.max(10, Number(url.searchParams.get("pageSize") || 25)));
     const page = Math.max(1, Number(url.searchParams.get("page") || 1));
-    const result = await postgres.listFulfillmentShippingBatches({ query, page, pageSize });
+    const summaryOnly = url.searchParams.get("summary") === "1";
+    const result = summaryOnly
+      ? await postgres.listFulfillmentShippingBatchSummaries({ query, page, pageSize })
+      : await postgres.listFulfillmentShippingBatches({ query, page, pageSize });
     const pageBatches = result.batches || [];
     const total = Number(result.total || 0);
     const batchIds = new Set(pageBatches.map((batch) => String(batch.id || "")));
-    const printQueue = batchIds.size ? await postgres.readFulfillmentPrintJobsForOrders([], [...batchIds]) : [];
+    const printQueue = summaryOnly ? [] : batchIds.size ? await postgres.readFulfillmentPrintJobsForOrders([], [...batchIds]) : [];
     return sendJson(res, 200, {
-      batches: pageBatches.map(batchSummary),
+      batches: summaryOnly ? pageBatches : pageBatches.map(batchSummary),
       printQueue,
       page,
       pageSize,
@@ -62386,6 +63107,7 @@ async function handleApi(req, res) {
         sort: url.searchParams.get("sort") || "",
         hiddenChannels: url.searchParams.getAll("hiddenChannel"),
         salesType: url.searchParams.get("salesType") || "all",
+        liveSessionDate: url.searchParams.get("liveSessionDate") || "all",
         skus: url.searchParams.getAll("sku"),
         kind: url.searchParams.get("kind") || "all",
         printStatus: url.searchParams.get("printStatus") || "all",
@@ -62555,15 +63277,15 @@ async function handleApi(req, res) {
   if (req.method === "POST" && url.pathname === "/api/fulfillment/label-batches" && postgres.isPostgresEnabled()) {
     const body = await parseBody(req);
     const requestedBatchNumber = String(body.batchNumber || "").trim().toUpperCase();
-    const state = await readFulfillmentLabelBatchCreationState(requestedBatchNumber);
     const routeIds = [...new Set((Array.isArray(body.routeIds) ? body.routeIds : []).map(String).filter(Boolean))];
     if (!routeIds.length) return sendJson(res, 400, { error: "Select at least one fulfillment row." });
+    const state = await readFulfillmentLabelBatchCreationState(requestedBatchNumber, routeIds);
     const orders = await postgres.readOrdersByFulfillmentRouteIds(routeIds);
     const purchaseOrders = await readFulfillmentPurchaseOrdersForOrders(orders);
     const products = await fulfillmentProductsForOrders(orders);
     const pendingRows = fulfillmentWorkRows(orders, {}, products, purchaseOrders).filter((row) => routeIds.includes(String(row.id)));
     const currentRouteIds = new Set(pendingRows.map((row) => String(row.id || "")));
-    const activeBatchRouteIds = new Set(activeFulfillmentLabelBatchAssignments(state.batches).flatMap(({ row }) => (Array.isArray(row.routeIds) ? row.routeIds : [row.routeId]).map(String)));
+    const activeBatchRouteIds = new Set((state.activeRouteIds || []).map(String));
     const activeRouteIds = routeIds.filter((routeId) => activeBatchRouteIds.has(routeId));
     const staleRouteIds = routeIds.filter((routeId) => !currentRouteIds.has(routeId) && !activeBatchRouteIds.has(routeId));
     const selected = pendingRows.filter((row) => !activeBatchRouteIds.has(String(row.id || "")));
@@ -62593,7 +63315,7 @@ async function handleApi(req, res) {
         }
         Object.assign(row, {
           status: "rated",
-          rates: review.rates,
+          rates: [review.selectedRate],
           selectedRate: review.selectedRate,
           estimatedDeliveryAt: review.estimatedDeliveryAt || "",
           shipDate: review.shipDate || new Date().toISOString().slice(0, 10),
@@ -62685,7 +63407,8 @@ async function handleApi(req, res) {
       batch.retriedBy = authUser?.name || authUser?.username || "DataPlus operator";
       state.batches = [batch, ...state.batches.filter((entry) => entry !== batch)];
     } else {
-      batch = { id: crypto.randomUUID(), batchNumber: requestedBatchNumber || await postgres.nextFulfillmentBatchNumberAtomic(batchPrefix), recoveredBatchNumber: Boolean(requestedBatchNumber), status: "queued", phase: body.useSavedRates === true ? "purchase" : "rates", selectionMode: body.selectionMode === "cheapest" ? "cheapest" : "rules", labelFormat: String(body.labelFormat || state.settings.defaultLabelFormat), printSize: String(body.printSize || state.settings.defaultPrintSize), includePackingSlips: body.includePackingSlips !== false, packingSlipOrientation: body.packingSlipOrientation === "landscape" ? "landscape" : "portrait", rows, createdAt: now, updatedAt: now, createdBy: authUser?.name || authUser?.username || "DataPlus" };
+      const scope = notificationScope(req);
+      batch = { id: crypto.randomUUID(), batchNumber: requestedBatchNumber || await postgres.nextFulfillmentBatchNumberAtomic(batchPrefix), recoveredBatchNumber: Boolean(requestedBatchNumber), status: "queued", phase: body.useSavedRates === true ? "purchase" : "rates", selectionMode: body.selectionMode === "cheapest" ? "cheapest" : "rules", labelFormat: String(body.labelFormat || state.settings.defaultLabelFormat), printSize: String(body.printSize || state.settings.defaultPrintSize), includePackingSlips: body.includePackingSlips !== false, packingSlipOrientation: body.packingSlipOrientation === "landscape" ? "landscape" : "portrait", rows, tenantId: scope.tenantId, companyId: scope.companyId, createdAt: now, updatedAt: now, createdBy: authUser?.name || authUser?.username || "DataPlus", createdById: String(authUser?.id || "") };
       state.batches.unshift(batch);
     }
     await postgres.upsertStateEntityDocument("fulfillmentLabelBatches", batch);
@@ -62695,7 +63418,7 @@ async function handleApi(req, res) {
       ...activeRouteIds.map((routeId) => ({ routeId, reason: "A label purchase is already active for this shipment." })),
       ...staleRouteIds.map((routeId) => ({ routeId, reason: "Shipment is no longer pending." }))
     ];
-    return sendJson(res, existingBatch ? 200 : 201, { batch: batchSummary(batch), skipped, skippedCount: skipped.length, message: body.useSavedRates === true ? `${batch.batchNumber} ${existingBatch ? "reopened" : "created"} for ${rows.length} shipment${rows.length === 1 ? "" : "s"}.${skipped.length ? ` ${skipped.length} ineligible shipment${skipped.length === 1 ? " was" : "s were"} skipped.` : ""}` : `${batch.batchNumber} rate review created for ${rows.length} shipment${rows.length === 1 ? "" : "s"}. No label has been purchased.` });
+    return sendJson(res, existingBatch ? 200 : 201, { batch: batchOperationSummary(batch), skipped, skippedCount: skipped.length, message: body.useSavedRates === true ? `${batch.batchNumber} ${existingBatch ? "reopened" : "created"} for ${rows.length} shipment${rows.length === 1 ? "" : "s"}.${skipped.length ? ` ${skipped.length} ineligible shipment${skipped.length === 1 ? " was" : "s were"} skipped.` : ""}` : `${batch.batchNumber} rate review created for ${rows.length} shipment${rows.length === 1 ? "" : "s"}. No label has been purchased.` });
   }
 
   if (req.method === "PATCH" && parts[0] === "api" && parts[1] === "fulfillment" && parts[2] === "label-batches" && parts[3] && parts[4] === "rows" && parts[5] && postgres.isPostgresEnabled()) {
@@ -62988,69 +63711,45 @@ async function handleApi(req, res) {
     const routeIds = [...new Set((Array.isArray(body.routeIds) ? body.routeIds : []).map(String).filter(Boolean))].slice(0, 500);
     if (!routeIds.length) return sendJson(res, 400, { error: "Select at least one rated fulfillment row." });
     const recentJobs = await postgres.readOperationJobs(100).catch(() => []) || [];
-    const existing = recentJobs.find((job) => String(job.workerTask || job.raw?.workerTask || "") === "fulfillment-label-purchase"
+    const printRequestId = String(body.printRequestId || "").trim();
+    const requestJob = printRequestId ? recentJobs.find((job) => String(job.workerTask || job.raw?.workerTask || "") === "fulfillment-label-purchase"
+      && String(job.workerPayload?.batchId || job.raw?.workerPayload?.batchId || "") === String(batch.id)
+      && String(job.printRequestId || job.raw?.printRequestId || job.workerPayload?.printRequestId || job.raw?.workerPayload?.printRequestId || "") === printRequestId) : null;
+    const existing = requestJob || recentJobs.find((job) => String(job.workerTask || job.raw?.workerTask || "") === "fulfillment-label-purchase"
       && String(job.workerPayload?.batchId || job.raw?.workerPayload?.batchId || "") === String(batch.id)
       && ["queued", "running"].includes(String(job.status || "").toLowerCase()));
-    if (existing) return sendJson(res, 202, { job: clientImportJob(existing), batch: batchSummary(batch), message: "This shipping batch is already being purchased in the background." });
+    if (existing) return sendJson(res, 202, { job: clientImportJob(existing), batch: batchOperationSummary(batch), message: requestJob ? "Reconnected to the existing label-purchase request." : "This shipping batch is already being purchased in the background." });
 
     const requested = new Set(routeIds);
     const eligible = (batch.rows || []).filter((row) => ["rated", "queued"].includes(String(row.status || ""))
       && (Array.isArray(row.routeIds) ? row.routeIds : [row.routeId]).some((routeId) => requested.has(String(routeId))));
     if (!eligible.length) return sendJson(res, 409, { error: "The selected labels are no longer waiting to be purchased. Refresh Fulfillment to see their current status." });
     const eligibleRouteIds = [...new Set(eligible.flatMap((row) => (Array.isArray(row.routeIds) ? row.routeIds : [row.routeId]).map(String).filter(Boolean)))];
-    const db = await readFulfillmentShippingContext();
-    const orders = await postgres.readOrdersByIds([...new Set(eligible.map((row) => String(row.orderId || "")).filter(Boolean))]);
-    const cancellations = [];
-    for (let index = 0; index < orders.length; index += 4) {
-      const checked = await Promise.all(orders.slice(index, index + 4).map(async (order) => ({ order, cancellation: await marketplaceCancellationForLabelPurchase(order, db) })));
-      cancellations.push(...checked.filter(({ cancellation }) => cancellation.canceled));
-    }
-    let adminPinAuthorized = false;
-    if (cancellations.length) {
-      const authorization = verifyOperationsAdminPin(readSystemSettingsStore(db.systemSettings || dbCache.data?.systemSettings || {}), body);
-      if (authorization.error) {
-        for (const { order, cancellation } of cancellations) {
-          order.marketplaceStatus = "canceled";
-          order.marketplaceCancellation = { status: "canceled", rawStatus: cancellation.rawStatus, source: cancellation.source, checkedAt: cancellation.checkedAt || new Date().toISOString() };
-          order.updatedAt = new Date().toISOString();
-          await postgres.saveOrder(order);
-          clearOrderApiCache(order.id);
-        }
-        return sendJson(res, 409, {
-          error: `${cancellations.length} selected order${cancellations.length === 1 ? " is" : "s are"} canceled on the marketplace. Enter the administrator PIN to authorize label purchase.`,
-          requiresAdminPin: true,
-          reason: "marketplace_canceled",
-          orderNumbers: cancellations.map(({ order }) => order.orderNumber || order.id)
-        });
-      }
-      adminPinAuthorized = true;
-      for (const { order, cancellation } of cancellations) {
-        order.marketplaceStatus = "canceled";
-        order.marketplaceCancellation = { status: "canceled", rawStatus: cancellation.rawStatus, source: cancellation.source, checkedAt: cancellation.checkedAt || new Date().toISOString() };
-        addOrderTimeline(order, { type: "shipping_label", title: "Canceled marketplace order label override approved", message: `${authUser?.name || authUser?.username || "DataPlus"} authorized this background label purchase with the administrator PIN.`, user: authUser?.name || authUser?.username || "DataPlus" });
-        order.updatedAt = new Date().toISOString();
-        await postgres.saveOrder(order);
-        clearOrderApiCache(order.id);
-      }
-    }
     batch.confirmOverLimit = body.confirmOverLimit === true;
     batch.phase = "purchase";
+    const scope = notificationScope(req);
+    batch.tenantId = scope.tenantId;
+    batch.companyId = scope.companyId;
+    batch.labelPurchaseRequestedByUserId = String(authUser?.id || batch.createdById || "");
+    batch.labelPurchaseRequestedBy = authUser?.name || authUser?.username || "DataPlus";
     batch.printPacketStatus = "incomplete";
     batch.printPacketUpdatedAt = new Date().toISOString();
     batch.status = "queued";
     batch.updatedAt = new Date().toISOString();
     await persistFulfillmentLabelPurchaseState(state);
     const job = await queueFulfillmentLabelPurchaseJob({
-      db,
       batchId: batch.id,
       routeIds: eligibleRouteIds,
       printRequestId: body.printRequestId,
       confirmOverLimit: batch.confirmOverLimit,
-      adminPinAuthorized,
-      actor: authUser?.name || authUser?.username || "DataPlus"
+      adminPinAuthorized: false,
+      actor: authUser?.name || authUser?.username || "DataPlus",
+      requestedByUserId: authUser?.id || "",
+      tenantId: scope.tenantId,
+      companyId: scope.companyId
     });
     invalidateFulfillmentConsoleSnapshot(fulfillmentBatchOrderIds(batch));
-    return sendJson(res, 202, { job: clientImportJob(job), batch: batchSummary(batch), message: job.message });
+    return sendJson(res, 202, { job: clientImportJob(job), batch: batchOperationSummary(batch), message: job.message });
   }
 
   if (req.method === "POST" && parts[0] === "api" && parts[1] === "fulfillment" && parts[2] === "label-batches" && parts[3] && parts[4] === "process" && postgres.isPostgresEnabled()) {
@@ -63130,6 +63829,11 @@ async function handleApi(req, res) {
     }
     batch.phase = mode;
     if (mode === "purchase") {
+      const scope = notificationScope(req);
+      batch.tenantId = scope.tenantId;
+      batch.companyId = scope.companyId;
+      batch.labelPurchaseRequestedByUserId = String(authUser?.id || batch.createdById || "");
+      batch.labelPurchaseRequestedBy = authUser?.name || authUser?.username || "DataPlus";
       batch.printPacketStatus = "incomplete";
       batch.printPacketUpdatedAt = new Date().toISOString();
     }
@@ -63206,6 +63910,9 @@ async function handleApi(req, res) {
       if (purchasedInScope.length) {
         await ensureFulfillmentBatchPrintJob(state, batch, [...requestedRouteIds], printRequestId, authUser?.name || authUser?.username || "DataPlus");
         await postgres.writeStateDocuments({ fulfillmentPrintQueue: state.printQueue.slice(0, 2000) });
+        const readyPrintJob = state.printQueue.find((row) => String(row.printRequestId || "") === printRequestId)
+          || state.printQueue.find((row) => String(row.batchId || "") === String(batch.id) && row.recoveryOnly !== true);
+        await notifyFulfillmentPrintPacketReady(batch, readyPrintJob);
         invalidateFulfillmentConsoleSnapshot(fulfillmentBatchOrderIds(batch));
       }
     }
@@ -63218,6 +63925,34 @@ async function handleApi(req, res) {
       : null;
     if (pendingDocumentRows.length) scheduleTemuLabelBatchRecovery(batch.id);
     return sendJson(res, remaining ? 202 : 200, { batch: batchSummary(batch), printJob, remaining, pendingDocuments: pendingDocumentRows.length, message: pendingDocumentRows.length ? `${batch.batchNumber}: Temu accepted ${pendingDocumentRows.length} package${pendingDocumentRows.length === 1 ? "" : "s"}; printable labels are still generating.` : remaining ? `${batch.batchNumber} processed a chunk; ${remaining} order${remaining === 1 ? "" : "s"} remain.` : `${batch.batchNumber} ${mode === "purchase" ? "label purchase" : "rate review"} finished.` });
+  }
+
+  if (req.method === "GET" && parts[0] === "api" && parts[1] === "fulfillment" && parts[2] === "label-batches" && parts[3] && parts[4] === "products.csv" && postgres.isPostgresEnabled()) {
+    const state = await readFulfillmentLabelPurchaseState(parts[3]);
+    const batch = state.batches.find((row) => String(row.id) === String(parts[3]));
+    if (!batch) return notFound(res);
+    const purchased = (batch.rows || []).filter((row) => row.status === "purchased");
+    const sourceRows = purchased.length
+      ? purchased
+      : (batch.rows || []).filter((row) => row.selectedRate && !["blocked", "failed"].includes(String(row.status || "").toLowerCase()));
+    const orders = await postgres.readOrdersByIds([...new Set(sourceRows.map((row) => String(row.orderId || "").trim()).filter(Boolean))]);
+    const lines = liveEventProductExport.fulfillmentBatchProductLines({ batchRows: sourceRows, orders });
+    const [products, warehouses] = await Promise.all([
+      fulfillmentBatchProductCountExportProducts(lines),
+      postgres.readStateField("warehouses").catch(() => [])
+    ]);
+    const rows = liveEventProductExport.buildFulfillmentBatchProductCountRows({ lines, products, warehouses: warehouses || [] });
+    const csvRows = rows.length ? rows : [liveEventProductExport.emptyFulfillmentBatchProductCountRow()];
+    const batchNumber = String(batch.batchNumber || batch.id || "shipping-batch").replace(/[^a-z0-9_-]+/gi, "-");
+    void recordUserActivity(req, authUser, {
+      eventType: "fulfillment",
+      action: "Exported shipping batch product counts",
+      entityType: "fulfillment_label_batch",
+      entityId: String(batch.id || ""),
+      path: "/fulfillment/batches",
+      metadata: { batchNumber: batch.batchNumber || "", orderCount: orders.length, productCount: rows.length, unitCount: rows.reduce((sum, row) => sum + Number(row["Product count"] || 0), 0) }
+    });
+    return sendCsv(res, rowsToCsv(csvRows), `${batchNumber}-product-counts.csv`);
   }
 
   if (req.method === "GET" && parts[0] === "api" && parts[1] === "fulfillment" && parts[2] === "label-batches" && parts[3] && parts[4] === "pick-sheet" && postgres.isPostgresEnabled()) {
@@ -64079,6 +64814,24 @@ async function handleApi(req, res) {
     });
   }
 
+  if (req.method === "GET" && url.pathname === "/api/live-sessions/ebay-events" && postgres.isPostgresEnabled()) {
+    if (!liveSessionScope(req).legacy) return sendJson(res, 409, { error: "Live inventory operations remain available only for LINQ while company isolation is completed." });
+    return sendJson(res, 200, { events: await readRecentEbayLiveEvents() });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/live-sessions/ebay-events" && postgres.isPostgresEnabled()) {
+    const scope = liveSessionScope(req);
+    if (!scope.legacy) return sendJson(res, 409, { error: "Live inventory operations remain available only for LINQ while company isolation is completed." });
+    const { eventId } = await parseBody(req);
+    if (!isEbayLiveEventId(eventId)) return sendJson(res, 400, { error: "Choose a valid eBay Live event ID." });
+    const [event] = await readEbayLiveEvents(postgres.getPool(), eventId);
+    const actor = authUser?.name || authUser?.username || "DataPlus user";
+    const mutation = await postgres.mutateLiveSessionsAtomically(rows => planEbayLiveSession(rows, event, scope, actor));
+    const { session, created } = mutation.result;
+    if (created) void recordUserActivity(req, authUser, { eventType: "warehouse", action: "Created eBay Live order tracking session", entityType: "live_session", entityId: session.id, path: `/live-sessions/${session.sessionNumber}` });
+    return sendJson(res, created ? 201 : 200, { session: liveSessionLedger.sessionTotals(session), created });
+  }
+
   if (req.method === "GET" && url.pathname === "/api/live-sessions/references" && postgres.isPostgresEnabled()) {
     const scope = liveSessionScope(req);
     if (!scope.legacy) return sendJson(res, 409, { error: "Live inventory operations remain available only for LINQ while company isolation is completed." });
@@ -64158,7 +64911,15 @@ async function handleApi(req, res) {
     }
     const scope = liveSessionScope(req);
     if (!scope.legacy) return sendJson(res, 409, { error: "Live inventory operations remain available only for LINQ while company isolation is completed." });
-    const allSessions = await postgres.readEntityDocumentCollectionFast("liveSessions");
+    const sourceRecordPromise = sourceType === "purchase_order"
+      ? postgres.readPurchaseOrderByKey(sourceId)
+      : sourceType === "warehouse_audit"
+        ? postgres.readWarehouseAudit(sourceId)
+        : Promise.resolve(null);
+    const [allSessions, prefetchedSourceRecord] = await Promise.all([
+      postgres.readEntityDocumentCollectionFast("liveSessions"),
+      sourceRecordPromise
+    ]);
     const scopedSessions = liveSessionRowsForScope(allSessions, scope);
     let source = null;
     let sourceItems = [];
@@ -64166,7 +64927,7 @@ async function handleApi(req, res) {
     let smartAllocation = null;
 
     if (sourceType === "purchase_order") {
-      const po = await postgres.readPurchaseOrderByKey(sourceId);
+      const po = prefetchedSourceRecord;
       if (!po) return sendJson(res, 404, { error: "Purchase order not found." });
       if (String(po.fulfillmentMode || "").toLowerCase() === "dropship_per_order" || po.directToCustomer === true) {
         return sendJson(res, 409, { error: "A direct-to-customer PO cannot supply a warehouse live session." });
@@ -64199,7 +64960,7 @@ async function handleApi(req, res) {
         smartAllocation = liveSessionLedger.smartPurchaseOrderAllocation(receivedSourceItems, eventOrders, scopedSessions);
       }
     } else if (sourceType === "warehouse_audit") {
-      const audit = await postgres.readWarehouseAudit(sourceId);
+      const audit = prefetchedSourceRecord;
       if (!audit) return sendJson(res, 404, { error: "Warehouse audit not found." });
       availabilityAudit = audit;
       sourceItems = (audit.lines || [])
@@ -64320,7 +65081,8 @@ async function handleApi(req, res) {
       warehouses: exportContext.warehouses || [],
       defaults: {
         ...TIKTOK_LIVE_AUCTION_DEFAULTS,
-        warehouseId: exportContext.defaultWarehouseId || ""
+        warehouseId: exportContext.defaultWarehouseId || "",
+        publicBaseUrl: configuredPublicAppUrl(req)
       }
     });
     if (!exportResult.productCount) {
@@ -65170,7 +65932,33 @@ async function handleApi(req, res) {
     });
   }
 
-  if (req.method === "GET" && parts[0] === "api" && parts[1] === "live-sessions" && parts[2] === "events" && parts[3] && parts[4] && postgres.isPostgresEnabled()) {
+  if (req.method === "GET" && parts[0] === "api" && parts[1] === "live-sessions" && parts[2] === "events" && parts[3] && parts[4] && parts[5] === "products.csv" && postgres.isPostgresEnabled()) {
+    const scope = liveSessionScope(req);
+    if (!scope.legacy) return sendJson(res, 409, { error: "Live inventory operations remain available only for LINQ while company isolation is completed." });
+    const accountId = decodeURIComponent(String(parts[3] || "")).trim();
+    const liveId = decodeURIComponent(String(parts[4] || "")).trim();
+    const event = await getTikTokMarketplace().liveEvent(accountId, liveId);
+    if (!event) return notFound(res);
+    const sessions = liveSessionRowsForScope(await postgres.readEntityDocumentCollectionFast("liveSessions"), scope);
+    const assignedSession = dataPlusSessionForTikTokLiveEvent(event, sessions);
+    const orders = await tiktokLiveEventOrders(event, assignedSession, { readLimit: 50000 });
+    const lookupKeys = liveEventProductExport.liveEventProductLookupKeys(orders);
+    const products = await productCountExportProducts(lookupKeys);
+    const warehouses = await postgres.readStateField("warehouses") || [];
+    const rows = liveEventProductExport.buildLiveEventProductCountRows({ orders, products, warehouses });
+    const csvRows = rows.length ? rows : [liveEventProductExport.emptyLiveEventProductCountRow()];
+    void recordUserActivity(req, authUser, {
+      eventType: "live_session",
+      action: "Exported TikTok LIVE product counts",
+      entityType: "tiktok_live_event",
+      entityId: liveId,
+      path: `/live-sessions/events/${encodeURIComponent(accountId)}/${encodeURIComponent(liveId)}`,
+      metadata: { accountId, liveId, orderCount: orders.length, productCount: rows.length }
+    });
+    return sendCsv(res, rowsToCsv(csvRows), `tiktok-live-${liveId}-product-counts.csv`);
+  }
+
+  if (req.method === "GET" && parts[0] === "api" && parts[1] === "live-sessions" && parts[2] === "events" && parts[3] && parts[4] && !parts[5] && postgres.isPostgresEnabled()) {
     const scope = liveSessionScope(req);
     if (!scope.legacy) return sendJson(res, 409, { error: "Live inventory operations remain available only for LINQ while company isolation is completed." });
     const accountId = decodeURIComponent(String(parts[3] || "")).trim();
@@ -65202,6 +65990,7 @@ async function handleApi(req, res) {
       if (!session) return notFound(res);
       const audit = session.linkedAuditId ? await postgres.readWarehouseAudit(session.linkedAuditId) : null;
       const measured = audit ? liveSessionWithAudit(session, audit) : liveSessionLedger.sessionTotals(session);
+      if (url.searchParams.get("summary") === "1") return sendJson(res, 200, { session: measured });
       const related = await liveSessionOrderFeed(measured, { limit: 100 });
       return sendJson(res, 200, { session: measured, orderFeed: related.orders, orderFeedTotal: related.total });
     }
@@ -65535,7 +66324,8 @@ async function handleApi(req, res) {
           sourceCostedUnits: liveSourceCost.costedUnits,
           sourceMissingCostUnits: liveSourceCost.missingCostUnits,
           linkedPurchaseOrders: [{ id: sourcePurchaseOrderId, number: sourcePurchaseOrderNumber, priority: 0 }],
-          status: "awaiting_event_orders"
+          status: "reconciliation_queued",
+          reconciliationQueuedAt: now
         } : null,
         startedAt: liveEventSource ? (activeSourceEvent?.startTime || schedule.scheduledStartAt || now) : "",
         completedAt: postEventAllocation ? (postEvent?.endTime || now) : "",
@@ -65586,13 +66376,12 @@ async function handleApi(req, res) {
       }
     }
     if (liveEventSource && created) {
-      try {
-        await reconcileTikTokLiveSessionsFromOrders({ accountId: created.channelAccountId, operation: "live-source-link" });
-        const refreshedRows = await postgres.readEntityDocumentCollectionFast("liveSessions");
-        created = liveSessionRecordForKey(refreshedRows, scope, created.id) || created;
-      } catch (reconciliationError) {
-        console.warn("Active-event PO link was saved but existing TikTok LIVE orders could not be allocated immediately:", reconciliationError.message || reconciliationError);
-      }
+      queueTikTokLiveSessionReconciliation({
+        accountId: created.channelAccountId,
+        sessionId: created.id,
+        operation: "live-source-link",
+        queuedAt: now
+      });
     }
     void recordUserActivity(req, authUser, { eventType: "warehouse", action: postEventAllocation ? "Linked ended TikTok LIVE event to purchase order" : liveEventSource ? "Linked active TikTok LIVE event to source purchase order" : `Created live session from ${sourceType.replace(/_/g, " ")}`, entityType: "live_session", entityId: created?.id || "", path: `/live-sessions/${created?.sessionNumber || ""}`, metadata: postEventAllocation || liveEventSource ? { liveId: schedule.channelEventId, purchaseOrderId: sourcePurchaseOrderId, purchaseOrderNumber: sourcePurchaseOrderNumber, soldUnits: Number(created?.soldUnits || 0), shortageUnits: Number(created?.shortageUnits || 0) } : undefined });
     return sendJson(res, 201, {
@@ -65615,10 +66404,16 @@ async function handleApi(req, res) {
     const db = await readDbFast({ skipInventory: true });
     const plan = await liveSessionLaunchContext(target, db);
     const persisted = liveSessionWithoutEmbeddedAudit(plan.session);
-    const mutation = await postgres.mutateLiveSessionsAtomically((sessions) => ({
-      sessions: sessions.map((session) => String(session.id) === String(target.id) ? persisted : session),
-      result: { session: persisted }
-    }));
+    const mutation = await postgres.mutateLiveSessionsAtomically((sessions) => {
+      const { __position, ...current } = sessions.find((session) => String(session.id) === String(target.id)) || {};
+      if (JSON.stringify(current) !== JSON.stringify(target)) {
+        throw Object.assign(new Error("The live session changed during review. Run readiness again."), { statusCode: 409 });
+      }
+      return {
+        sessions: sessions.map((session) => String(session.id) === String(target.id) ? { ...persisted, __position } : session),
+        result: { session: persisted }
+      };
+    });
     return sendJson(res, 200, {
       session: mutation?.result?.session,
       summary: plan.summary,
@@ -65664,6 +66459,10 @@ async function handleApi(req, res) {
     const rows = await postgres.readEntityDocumentCollectionFast("liveSessions");
     const target = liveSessionRecordForKey(rows, scope, parts[2]);
     if (!target) return notFound(res);
+    const channel = normalizeLiveInventoryChannel(target.channel);
+    if (channel === "tiktok_live" && body.confirmLiveAuction !== true) {
+      return sendJson(res, 409, { error: "Refresh the page and confirm the starting bids before submitting TikTok LIVE auctions." });
+    }
     const db = await readDbFast({ skipInventory: true });
     const plan = await liveSessionLaunchContext(target, db);
     const requestedIds = new Set((Array.isArray(body.itemIds) ? body.itemIds : []).map((value) => String(value || "")).filter(Boolean));
@@ -65678,7 +66477,6 @@ async function handleApi(req, res) {
         summary: plan.summary
       });
     }
-    const channel = normalizeLiveInventoryChannel(plan.session.channel);
     let queued;
     try {
       if (channel === "ebay_live") {
@@ -65713,6 +66511,7 @@ async function handleApi(req, res) {
           accountId: plan.session.channelAccountId,
           skus: groups.map((group) => group.productKey),
           launchOverrides: groups,
+          liveAuction: true,
           sourceLiveSessionId: plan.session.id,
           sourceLiveSessionNumber: plan.session.sessionNumber,
           actor: String(authUser?.id || authUser?.username || "live-session")
@@ -65766,7 +66565,9 @@ async function handleApi(req, res) {
       duplicate: queued?.duplicate === true,
       message: queued?.duplicate
         ? `Launch Job #${queuedJob?.jobNumber || queuedJob?.id} is already active for this session.`
-        : `${groups.length} dated merchant SKU${groups.length === 1 ? "" : "s"} queued for ${plan.session.channelLabel || "channel"} on ${plan.session.channelAccountName || "the selected shop"}.`
+        : channel === "tiktok_live"
+          ? `${groups.length} LIVE auction listing(s) queued for ${plan.session.channelAccountName || "the selected shop"}.`
+          : `${groups.length} dated merchant SKU${groups.length === 1 ? "" : "s"} queued for ${plan.session.channelLabel || "channel"} on ${plan.session.channelAccountName || "the selected shop"}.`
     });
   }
 
@@ -65783,8 +66584,9 @@ async function handleApi(req, res) {
     if (normalizeLiveInventoryChannel(target.channel) !== "tiktok_live") return sendJson(res, 409, { error: "Select TikTok Live as this session's destination first." });
     const creatorId = String(body.creatorId || target.tiktokCreatorId || "").trim();
     if (!creatorId) return sendJson(res, 409, { error: "Authorize and select the official TikTok account that hosts this shop's LIVE sessions." });
-    const productIds = [...new Set((target.items || []).map((item) => String(item.launch?.listingId || "").trim()).filter(Boolean))];
-    if (!productIds.length) return sendJson(res, 409, { error: "Publish the session products to TikTok Shop and refresh the launch results before syncing to LIVE." });
+    const standardItems = (target.items || []).filter(item => item.launch?.listingType !== "live_auction");
+    const productIds = [...new Set(standardItems.map((item) => String(item.launch?.listingId || "").trim()).filter(Boolean))];
+    if (!productIds.length) return sendJson(res, 409, { error: "Add approved LIVE auctions to the broadcast in TikTok Live Manager." });
     let synced;
     try {
       synced = await getTikTokMarketplace().syncCreatorLiveProducts({ creatorId, productIds });
@@ -65976,6 +66778,9 @@ async function handleApi(req, res) {
           sourceLabel: `${sourcePurchaseOrders.length} linked purchase orders`,
           sourceReconciliation: {
             ...(target.sourceReconciliation || {}),
+            status: "reconciliation_queued",
+            reconciliationQueuedAt: changedAt,
+            reconciliationError: "",
             linkedPurchaseOrders: sourcePurchaseOrders.map((link) => ({ id: link.id, number: link.number, priority: link.priority })),
             sourceAvailableUnits: Number(target.sourceReconciliation?.sourceAvailableUnits || 0) + availableUnits,
             sourceAvailableCost: Number(target.sourceReconciliation?.sourceAvailableCost || 0) + cost.cost,
@@ -66006,21 +66811,30 @@ async function handleApi(req, res) {
       }, { actor, changedAt });
       const next = liveSessionLedger.sessionTotals({
         ...relinked,
-        sourcePurchaseOrders: [{ id: po.id, number: po.poNumber || po.id, label: `Purchase order ${po.poNumber || po.id}`, href: `/purchase-orders/${encodeURIComponent(String(po.id || ""))}`, priority: 0 }]
+        sourcePurchaseOrders: [{ id: po.id, number: po.poNumber || po.id, label: `Purchase order ${po.poNumber || po.id}`, href: `/purchase-orders/${encodeURIComponent(String(po.id || ""))}`, priority: 0 }],
+        sourceReconciliation: {
+          ...(relinked.sourceReconciliation || {}),
+          status: "reconciliation_queued",
+          reconciliationQueuedAt: changedAt,
+          reconciliationError: "",
+          updatedAt: changedAt
+        }
       });
       return {
         sessions: sessions.map((session) => String(session.id || "") === String(target.id || "") ? next : session),
         result: { session: next, added: false }
       };
     });
-    let updated = mutation?.result?.session;
-    let reconciliation = null;
-    if (normalizeLiveInventoryChannel(updated?.channel) === "tiktok_live") {
-      reconciliation = await reconcileTikTokLiveSessionsFromOrders({ accountId: updated.channelAccountId, operation: "source-relink" });
-      const refreshedRows = await postgres.readEntityDocumentCollectionFast("liveSessions");
-      updated = liveSessionRecordForKey(refreshedRows, scope, updated.id) || updated;
+    const updated = mutation?.result?.session;
+    const reconciliationQueued = normalizeLiveInventoryChannel(updated?.channel) === "tiktok_live";
+    if (reconciliationQueued) {
+      queueTikTokLiveSessionReconciliation({
+        accountId: updated.channelAccountId,
+        sessionId: updated.id,
+        operation: "source-relink",
+        queuedAt: changedAt
+      });
     }
-    const related = await liveSessionOrderFeed(updated, { limit: 100, readLimit: 5000 });
     void recordUserActivity(req, authUser, {
       eventType: "live_session",
       action: mutation?.result?.added ? "Added live session source purchase order" : "Changed live session source purchase order",
@@ -66030,16 +66844,17 @@ async function handleApi(req, res) {
         purchaseOrderId: po.id,
         purchaseOrderNumber: po.poNumber || po.id,
         reservedUnits: Number(updated?.reservedUnits || 0),
-        linkedOrders: Number(reconciliation?.linkedOrders || 0)
+        reconciliationQueued
       }
     });
-    return sendJson(res, 200, {
+    return sendJson(res, reconciliationQueued ? 202 : 200, {
       session: updated,
-      orderFeed: related.orders,
-      orderFeedTotal: related.total,
+      reconciliationQueued,
       message: mutation?.result?.added
-        ? `${po.poNumber || po.id} was added to ${updated?.sessionNumber || "the live session"}. Matching TikTok orders will use its received inventory after earlier linked POs.`
-        : `${updated?.sessionNumber || "Live session"} now uses ${po.poNumber || po.id}. Inventory was re-reserved from that PO and TikTok orders were reconciled by UPC, MPN, then supplier SKU.`
+        ? `${po.poNumber || po.id} was added to ${updated?.sessionNumber || "the live session"}. Existing TikTok orders are being matched in the background; new imports will use its received inventory after earlier linked POs.`
+        : reconciliationQueued
+          ? `${updated?.sessionNumber || "Live session"} now uses ${po.poNumber || po.id}. The PO link is saved and TikTok orders are being matched in the background by UPC, MPN, then supplier SKU.`
+          : `${updated?.sessionNumber || "Live session"} now uses ${po.poNumber || po.id}. Inventory was re-reserved from that PO.`
     });
   }
 
@@ -66048,6 +66863,17 @@ async function handleApi(req, res) {
     const scope = liveSessionScope(req);
     if (!scope.legacy) return sendJson(res, 409, { error: "Live inventory operations remain available only for LINQ while company isolation is completed." });
     const key = decodeURIComponent(parts[2]);
+    let verifiedCategoryAccount = "";
+    let verifiedCategories = new Map();
+    if (Array.isArray(body.items) && body.items.some(edit => sourceTextValue(edit?.tiktokLaunchCategoryId))) {
+      const target = liveSessionRecordForKey(await postgres.readEntityDocumentCollectionFast("liveSessions"), scope, parts[2]);
+      if (!target) return notFound(res);
+      verifiedCategoryAccount = String(body.channelAccountId ?? target.channelAccountId ?? "");
+      if (!verifiedCategoryAccount) return sendJson(res, 400, { error: "Select a TikTok shop before choosing a category." });
+      const taxonomy = await resolveWithin(getTikTokMarketplace().categoryTaxonomyContext(verifiedCategoryAccount), 8_000, null);
+      if (!taxonomy) return sendJson(res, 503, { error: "TikTok categories are temporarily unavailable. Try again before saving." });
+      verifiedCategories = tiktokCategoryIndex(taxonomy.categories).byId;
+    }
     const mutation = await postgres.mutateLiveSessionsAtomically((sessions) => {
       const canonicalKey = canonicalLiveSessionReference(key).toLowerCase();
       const target = liveSessionRowsForScope(sessions, scope).find((session) => String(session.id || "").toLowerCase() === key.toLowerCase()
@@ -66088,21 +66914,36 @@ async function handleApi(req, res) {
           removedItems.push(item);
           return [];
         }
-        if (locked && (edit.launchTitle !== undefined || edit.launchImage !== undefined)) {
+        if (locked && (edit.launchTitle !== undefined || edit.launchImage !== undefined || edit.salePrice !== undefined || edit.tiktokLaunchCategoryId !== undefined)) {
           throw Object.assign(new Error(`${item.sku || item.id} cannot be changed after it has entered the marketplace launch workflow.`), { statusCode: 409 });
         }
-        const launchTitle = edit.launchTitle === undefined ? String(item.launchTitle || "") : String(edit.launchTitle || "").trim().slice(0, 255);
+        const launchTitle = edit.launchTitle === undefined ? String(item.launchTitle || item.title || "").trim().slice(0, 255) : String(edit.launchTitle || "").trim().slice(0, 255);
         if (!launchTitle) throw Object.assign(new Error(`Enter a launch title for ${item.sku || item.id}.`), { statusCode: 400 });
         const launchImage = edit.launchImage === undefined ? String(item.launchImage || "") : normalizeLiveSessionLaunchImage(edit.launchImage);
+        const salePrice = edit.salePrice === undefined ? item.salePrice : Number(edit.salePrice);
+        if (edit.salePrice !== undefined && (!Number.isFinite(salePrice) || salePrice < 0.01 || Math.round(salePrice * 100) / 100 !== salePrice)) {
+          throw Object.assign(new Error(`Enter a positive ${channel === "tiktok_live" ? "starting bid" : "listing price"} with up to two decimal places.`), { statusCode: 400 });
+        }
+        const tiktokLaunchCategoryId = edit.tiktokLaunchCategoryId === undefined
+          ? sourceTextValue(item.tiktokLaunchCategoryId) : sourceTextValue(edit.tiktokLaunchCategoryId);
+        if (edit.tiktokLaunchCategoryId !== undefined && (channel !== "tiktok_live" || (tiktokLaunchCategoryId &&
+          (accountId !== verifiedCategoryAccount || !verifiedCategories.has(tiktokLaunchCategoryId))))) {
+          throw Object.assign(new Error("Choose an available TikTok category for the selected shop."), { statusCode: 400 });
+        }
         return [{
           ...item,
           launchTitle,
           launchImage,
+          salePrice,
+          tiktokLaunchCategoryId,
           launch: {
             ...(item.launch || {}),
             status: "not_reviewed",
             title: launchTitle,
             imageDataUrl: launchImage,
+            categoryId: "",
+            categoryName: "",
+            imageSource: "",
             blockers: [],
             sessionBlockers: [],
             productBlockers: [],
@@ -69516,8 +70357,7 @@ async function handleApi(req, res) {
     }
     if (invalidatedRates) await postgres.writeStateDocuments({ fulfillmentLabelBatches: fulfillmentState.batches.slice(0, 1000) });
     invalidateFulfillmentConsoleSnapshot(affectedOrderIds);
-    const projectionUpdated = await drainFulfillmentConsoleProjectionPatches();
-    return sendJson(res, 200, { order, route, package: order.package, shipmentGroupPackage: order.shipmentGroupPackage || null, affectedOrderIds, productDefault, warning: productDefaultWarning, projectionUpdated, message: body.markReady === true ? "Order is ready to ship. A pick list is optional." : shipmentGroupId ? `Final package saved for all ${affectedOrderIds.length} orders in shipment group ${shipmentGroupId}.` : productDefault ? `Package details saved as the default for ${productDefault.sku}. Readiness is updated.` : productDefaultWarning || "Package details saved. Readiness is updated." });
+    return sendJson(res, 200, { order, route, package: order.package, shipmentGroupPackage: order.shipmentGroupPackage || null, affectedOrderIds, productDefault, warning: productDefaultWarning, projectionUpdated: false, projectionPending: true, message: body.markReady === true ? "Order is ready to ship. A pick list is optional." : shipmentGroupId ? `Final package saved for all ${affectedOrderIds.length} orders in shipment group ${shipmentGroupId}.` : productDefault ? `Package details saved as the default for ${productDefault.sku}. Readiness is updated.` : productDefaultWarning || "Package details saved. Readiness is updated." });
   }
 
   if (req.method === "POST" && parts[0] === "api" && parts[1] === "fulfillment" && parts[2] === "exceptions" && parts[3] && parts[4] === "resolve" && postgres.isPostgresEnabled()) {
@@ -70610,7 +71450,7 @@ async function handleApi(req, res) {
   }
 
   if (req.method === "GET" && parts[0] === "api" && parts[1] === "orders" && parts[2] && parts[2] !== "tracking-lookup" && !parts[3] && postgres.isPostgresEnabled()) {
-    const requestedCacheKey = `dataplus:order-detail:v10:${parts[2]}:`;
+    const requestedCacheKey = `dataplus:order-detail:v11:${parts[2]}:`;
     const cached = await redisCache.getJson(requestedCacheKey);
     if (cached) return sendJson(res, 200, { ...cached, cached: true });
     const [order, warehouses, fulfillmentOperationsSettings] = await Promise.all([
@@ -70627,8 +71467,8 @@ async function handleApi(req, res) {
     ]);
     const normalizedFulfillmentSettings = normalizeFulfillmentSettings(fulfillmentOperationsSettings || {});
     const defaultShipFromWarehouseId = fulfillmentDefaultShipFromWarehouseId({ warehouses: warehouses || [], fulfillmentOperationsSettings: normalizedFulfillmentSettings }, {});
-    const payload = { order: enrichedOrder, warehouses: warehouses || [], settings, fulfillmentSettings: { ...normalizedFulfillmentSettings, defaultShipFromWarehouseId }, customerSummary, relatedReturns };
-    const cacheKey = `dataplus:order-detail:v10:${order.id}:`;
+    const payload = { order: orderWithReturnQuantities(enrichedOrder, relatedReturns), warehouses: warehouses || [], settings, fulfillmentSettings: { ...normalizedFulfillmentSettings, defaultShipFromWarehouseId }, customerSummary, relatedReturns };
+    const cacheKey = `dataplus:order-detail:v11:${order.id}:`;
     await Promise.all([
       redisCache.setJson(cacheKey, payload, 300),
       requestedCacheKey === cacheKey ? Promise.resolve() : redisCache.setJson(requestedCacheKey, payload, 60)
@@ -71385,12 +72225,11 @@ async function handleApi(req, res) {
     }
     const affectedOrderIds = [...existingMembers, ...groupOrders].map((candidate) => candidate.id);
     invalidateFulfillmentConsoleSnapshot(affectedOrderIds);
-    const projectionUpdated = await drainFulfillmentConsoleProjectionPatches();
     const primaryRouteIds = (Array.isArray(primaryOrder.fulfillmentRoutes) ? primaryOrder.fulfillmentRoutes : [])
       .filter((route) => String(route.type || "warehouse").toLowerCase() === "warehouse" && !["shipped", "fulfilled", "delivered", "canceled", "cancelled"].includes(String(route.status || "").toLowerCase()))
       .map((route) => String(route.id || "").trim())
       .filter(Boolean);
-    return sendJson(res, 200, { groupId, primaryOrderId, primaryRouteIds, orders: groupOrders, packageAssessment, cartonizationPreview, projectionUpdated, message: `${groupOrders.length} orders grouped for one shipment. ${cartonizationPreview.reason || "Review the final carton before buying the label."}` });
+    return sendJson(res, 200, { groupId, primaryOrderId, primaryRouteIds, orders: groupOrders, packageAssessment, cartonizationPreview, projectionUpdated: false, projectionPending: true, message: `${groupOrders.length} orders grouped for one shipment. ${cartonizationPreview.reason || "Review the final carton before buying the label."}` });
   }
 
   if (req.method === "POST" && parts[0] === "api" && parts[1] === "orders" && parts[2] && parts[3] === "shipment-group" && parts[4] === "apply-shipment" && postgres.isPostgresEnabled()) {
@@ -71441,7 +72280,7 @@ async function handleApi(req, res) {
       if (Number(stock.qty || 0) < demand) return sendJson(res, 409, { error: `Insufficient ${sku} stock at ${warehouse.name} for this combined shipment.` });
     }
     const actor = authUser?.name || authUser?.username || body.user || "System";
-    const totalCost = Math.max(0, Number(masterShipment.shippingCost || masterOrder.shippingCost || 0));
+    const totalCost = Math.max(0, Number(masterShipment.shipmentGroupTotalShippingCost ?? masterShipment.shippingCost ?? masterOrder.shippingCost ?? 0));
     const now = new Date().toISOString();
     const totalCostCents = Math.round(totalCost * 100);
     const baseCostCents = Math.floor(totalCostCents / allGroupOrders.length);
@@ -71472,7 +72311,7 @@ async function handleApi(req, res) {
       }
       const costAllocation = allocationFor(childOrder);
       const sharedShipment = {
-        id: crypto.randomUUID(), reference: `${String(childOrder.orderNumber || childOrder.id).replace(/^#/, "")}-SG`, status: "fulfilled", provider: masterShipment.provider || "shared_shipment", labelProvider: masterShipment.labelProvider || masterShipment.provider || "Shared shipment", purchaseOrigin: masterShipment.purchaseOrigin || "unknown", carrier: masterShipment.carrier || masterShipment.carrierName || "Carrier", carrierName: masterShipment.carrierName || masterShipment.carrier || "Carrier", service: masterShipment.service || "", trackingNumber: masterShipment.trackingNumber, trackingUrl: masterShipment.trackingUrl || trackingUrlForCarrier(masterShipment.carrierName || masterShipment.carrier, masterShipment.trackingNumber), shipDate: masterShipment.shipDate || now.slice(0, 10), fulfilledAt: now, warehouseId: warehouse.id, warehouseName: warehouse.name, shippingCost: costAllocation, package: masterShipment.package || {}, packages: masterShipment.packages || [], lines: fulfillmentLines.map((line) => ({ ...line, qtyAllocated: line.qtyFulfilled })), shipmentGroupId: groupId, masterOrderId: masterOrder.id, masterShipmentId: masterShipment.id, sharedLabel: true, channelSync: { status: "pending", channel: orderSourceChannelName(childOrder, "Channel"), updatedAt: now, message: `Shared shipment ${groupId} recorded in DataPlus. Send the tracking to this channel after review.` }, createdAt: now
+        id: crypto.randomUUID(), reference: `${String(childOrder.orderNumber || childOrder.id).replace(/^#/, "")}-SG`, status: "fulfilled", provider: masterShipment.provider || "shared_shipment", labelProvider: masterShipment.labelProvider || masterShipment.provider || "Shared shipment", purchaseOrigin: masterShipment.purchaseOrigin || "unknown", carrier: masterShipment.carrier || masterShipment.carrierName || "Carrier", carrierName: masterShipment.carrierName || masterShipment.carrier || "Carrier", service: masterShipment.service || "", trackingNumber: masterShipment.trackingNumber, trackingUrl: masterShipment.trackingUrl || trackingUrlForCarrier(masterShipment.carrierName || masterShipment.carrier, masterShipment.trackingNumber), shipDate: masterShipment.shipDate || now.slice(0, 10), fulfilledAt: now, warehouseId: warehouse.id, warehouseName: warehouse.name, shippingCost: costAllocation, shipmentGroupTotalShippingCost: totalCost, shippingCostAllocationMethod: "equal_order_split", shippingCostAllocationCount: allGroupOrders.length, shippingCostAllocationIndex: Math.max(0, allGroupOrders.findIndex((candidate) => candidate.id === childOrder.id)), package: masterShipment.package || {}, packages: masterShipment.packages || [], lines: fulfillmentLines.map((line) => ({ ...line, qtyAllocated: line.qtyFulfilled })), shipmentGroupId: groupId, groupOrderIds: allGroupOrders.map((entry) => entry.id), masterOrderId: masterOrder.id, masterShipmentId: masterShipment.id, sharedLabel: true, sharedLabelMaster: false, channelSync: { status: "pending", channel: orderSourceChannelName(childOrder, "Channel"), updatedAt: now, message: `Shared shipment ${groupId} recorded in DataPlus. Send the tracking to this channel after review.` }, createdAt: now
       };
       childOrder.fulfillmentLines = fulfillmentLines;
       childOrder.shipments = [sharedShipment, ...(Array.isArray(childOrder.shipments) ? childOrder.shipments : [])];
@@ -71496,8 +72335,13 @@ async function handleApi(req, res) {
     }
     const masterAllocation = allocationFor(masterOrder);
     masterShipment.shippingCost = masterAllocation;
+    masterShipment.shipmentGroupTotalShippingCost = totalCost;
+    masterShipment.shippingCostAllocationMethod = "equal_order_split";
+    masterShipment.shippingCostAllocationCount = allGroupOrders.length;
+    masterShipment.shippingCostAllocationIndex = Math.max(0, allGroupOrders.findIndex((candidate) => candidate.id === masterOrder.id));
     masterShipment.shipmentGroupId = groupId;
     masterShipment.sharedLabel = true;
+    masterShipment.sharedLabelMaster = true;
     masterShipment.groupOrderIds = allGroupOrders.map((entry) => entry.id);
     masterOrder.shippingCost = masterAllocation;
     masterOrder.updatedAt = now;
@@ -72212,6 +73056,70 @@ async function handleApi(req, res) {
     await postgres.saveOrder(order);
     clearOrderApiCache(order.id);
     return sendJson(res, 201, { order, notification, message: "Customer notification queued." });
+  }
+
+  if (req.method === "GET" && parts[0] === "api" && parts[1] === "purchase-orders" && parts[2] && parts[3] === "orders" && parts[4] && parts[5] === "reassignment-options" && postgres.isPostgresEnabled()) {
+    const [po, order] = await Promise.all([
+      postgres.readPurchaseOrderByKey(parts[2]),
+      postgres.readOrderByKey(parts[4])
+    ]);
+    if (!po || !order) return notFound(res);
+    const [state, openPurchaseOrders] = await Promise.all([
+      postgres.readStateFields(["vendors", "warehouses"], { fallbackToLegacy: false }),
+      postgres.listPurchaseOrders({ statuses: OPEN_PURCHASE_ORDER_STATUSES, limit: 500 })
+    ]);
+    const db = {
+      ...state,
+      orders: [order],
+      purchaseOrders: [...new Map([po, ...(openPurchaseOrders || [])].map((row) => [String(row.id || ""), row])).values()]
+    };
+    return sendJson(res, 200, { preview: purchaseOrderOrderReassignmentOptions(db, po, order) });
+  }
+
+  if (req.method === "POST" && parts[0] === "api" && parts[1] === "purchase-orders" && parts[2] && parts[3] === "orders" && parts[4] && parts[5] === "reassign" && postgres.isPostgresEnabled()) {
+    const body = await parseBody(req);
+    const actor = String(authUser?.name || authUser?.username || authUser?.email || body.user || "Buyer");
+    const actorIdentity = authUser?.id || authUser?.username || authUser?.email || actor;
+    const replay = await replayCompletedPurchaseOrderCreation(req, body, "reassign-po-order", actorIdentity, actor);
+    if (replay) return sendJson(res, 200, replay);
+    const [po, order] = await Promise.all([
+      postgres.readPurchaseOrderByKey(parts[2]),
+      postgres.readOrderByKey(parts[4])
+    ]);
+    if (!po || !order) return notFound(res);
+    try {
+      const [state, openPurchaseOrders] = await Promise.all([
+        postgres.readStateFields(["vendors", "warehouses", "purchaseRequirements", "sequence"], { fallbackToLegacy: false }),
+        postgres.listPurchaseOrders({ statuses: OPEN_PURCHASE_ORDER_STATUSES, limit: 500 })
+      ]);
+      const db = {
+        ...state,
+        orders: [order],
+        purchaseRequirements: Array.isArray(state.purchaseRequirements) ? state.purchaseRequirements : [],
+        purchaseOrders: [...new Map([po, ...(openPurchaseOrders || [])].map((row) => [String(row.id || ""), row])).values()]
+      };
+      const mode = String(body.mode || "").toLowerCase();
+      if (["new_vendor_po", "dropship"].includes(mode)) await reservePurchaseOrderNumbers(db, 1);
+      const result = reassignPurchaseOrderCustomerOrder(db, po, order, { ...body, mode, user: actor });
+      const destination = result.purchaseOrders[0] || null;
+      const message = mode === "unlink_only"
+        ? `Order ${order.orderNumber || order.id} was unlinked from ${po.poNumber}.`
+        : mode === "dropship"
+          ? `Order ${order.orderNumber || order.id} moved to dropship PO ${destination?.poNumber || ""}.`
+          : `Order ${order.orderNumber || order.id} moved to ${destination?.poNumber || "a new purchase order"}.`;
+      const response = { ...result, destinationPurchaseOrder: destination, message };
+      const purchaseOrders = [...new Map([po, ...result.purchaseOrders].map((row) => [String(row.id || ""), row])).values()];
+      const saved = await saveIdempotentPurchaseOrderMutation(req, body, "reassign-po-order", actorIdentity, actor, {
+        purchaseOrders,
+        orders: [order],
+        state: { purchaseRequirements: db.purchaseRequirements || [], sequence: db.sequence || {} }
+      }, response);
+      clearOrderApiCache(order.id);
+      await redisCache.deleteByPrefix("dataplus:purchasing:");
+      return sendJson(res, ["new_vendor_po", "dropship"].includes(mode) && !saved.replayed ? 201 : 200, { ...saved.response, replayed: saved.replayed });
+    } catch (error) {
+      return sendJson(res, Number(error.statusCode || 400), { error: error instanceof Error ? error.message : String(error) });
+    }
   }
 
   if (req.method === "POST" && parts[0] === "api" && parts[1] === "purchase-orders" && parts[2] && parts[3] === "link-orders" && postgres.isPostgresEnabled()) {
@@ -74976,24 +75884,15 @@ async function handleApi(req, res) {
     );
     if (!warehouse) return sendJson(res, 400, { error: "Warehouse is required." });
     const orderItems = orderLineItems(order);
-    const items = (Array.isArray(body.items) ? body.items : orderItems)
-      .map((item, index) => {
-        const fallback = orderItems[index] || orderItems.find((line) => String(line.sku || "").toLowerCase() === String(item.sku || "").toLowerCase()) || {};
-        return {
-          sku: String(item.sku || fallback.sku || "").trim(),
-          title: String(item.title || fallback.title || fallback.sku || "").trim(),
-          qty: Number(item.qty || item.qtySelected || 0),
-          price: Number(item.price ?? fallback.price ?? 0),
-          cost: Number(item.cost ?? fallback.cost ?? 0),
-          lineIndex: Number(item.lineIndex || index)
-        };
-      })
-      .filter((item) => item.sku && item.qty > 0);
+    const existingReturns = await postgres.readOrderReturns(order);
+    const returnRequest = prepareOrderReturnRequest(order, Array.isArray(body.items) ? body.items : orderItems, existingReturns);
+    if (returnRequest.error) return sendJson(res, 400, { error: returnRequest.error });
+    const items = returnRequest.items;
     if (!items.length) return sendJson(res, 400, { error: "Select at least one returned line item." });
     const attachmentError = validateReturnAttachments(body.attachments || []);
     if (attachmentError) return sendJson(res, 400, { error: attachmentError });
     const attachments = (Array.isArray(body.attachments) ? body.attachments : []).map((file) => normalizeReturnAttachment(file, actingUser));
-    const returnAmount = Number(body.amount || order.total || 0);
+    const returnAmount = Number(returnRequest.amount || 0);
     const policyFields = returnPolicyFields(body, returnAmount, readSystemSettingsStore(db.systemSettings || {}));
     const record = {
       id: crypto.randomUUID(),
@@ -80236,13 +81135,17 @@ async function handleApi(req, res) {
     return sendJson(res, 200, { article: normalizeKnowledgeArticle(article), state: publicState(db, { lite: true }) });
   }
 
-  if (req.method === "GET" && /^\/api\/categories\/taxonomy\/(shopify|ebay|google)\/tree$/.test(url.pathname)) {
+  if (req.method === "GET" && /^\/api\/categories\/taxonomy\/(shopify|ebay|google|tiktok)\/tree$/.test(url.pathname)) {
     const channel = url.pathname.split('/')[4];
-    const index = channel === 'ebay' ? await readEbayTaxonomyIndex({}, String(url.searchParams.get('marketplaceId') || 'EBAY_US').toUpperCase()) : readShopifyTaxonomyIndex();
+    const index = channel === 'ebay'
+      ? await readEbayTaxonomyIndex({}, String(url.searchParams.get('marketplaceId') || 'EBAY_US').toUpperCase())
+      : channel === 'tiktok'
+        ? await getTikTokMarketplace().categoryTaxonomyContext(url.searchParams.get('accountId') || '')
+        : readShopifyTaxonomyIndex();
     if (!index?.categories?.length) return sendJson(res, 409, { error: 'No cached taxonomy is available. Refresh the taxonomy in channel settings.' });
     const { categoryTree, treePage } = require('./lib/category-tree');
     const rows = channel === 'google' ? [...new Map(index.categories.filter(row => row.googleCategory?.id).map(row => [row.googleCategory.id, row.googleCategory])).values()] : index.categories;
-    const tree = categoryTree(rows, channel, { version: index.categoryTreeVersion || index.version || '', taxonomyVersion: index.categoryTreeId || index.version || '', updatedAt: index.syncedAt || index.generatedAt || '', source: channel === 'google' ? 'Cached Google references from Shopify taxonomy (not the full Google tree)' : 'Cached taxonomy' });
+    const tree = categoryTree(rows, channel, { version: index.categoryTreeVersion || index.version || '', taxonomyVersion: index.categoryTreeId || index.version || '', updatedAt: index.syncedAt || index.generatedAt || '', source: channel === 'google' ? 'Cached Google references from Shopify taxonomy (not the full Google tree)' : index.source || 'Cached taxonomy' });
     return sendJson(res, 200, treePage(tree, Object.fromEntries(url.searchParams)));
   }
 
@@ -80272,6 +81175,84 @@ async function handleApi(req, res) {
         message: "The local eBay taxonomy index could not be searched. Refresh the cached taxonomy and try again."
       });
     }
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/channel-taxonomies/tiktok/categories") {
+    try {
+      return sendJson(res, 200, await searchTikTokTaxonomy(url.searchParams.get("q") || "", url.searchParams.get("limit") || 12, url.searchParams.get("accountId") || ""));
+    } catch (error) {
+      return sendJson(res, error.statusCode || 502, { error: error.message || "TikTok taxonomy is temporarily unavailable." });
+    }
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/categories/tiktok-mapping-coverage" && postgres.isPostgresEnabled()) {
+    if (!userCan(authUser, "catalog.categories", "map")) return sendJson(res, 403, { error: "Catalog category mapping access is required." });
+    const body = await parseBody(req);
+    const marketplace = getTikTokMarketplace();
+    const [taxonomy, stored, summary] = await Promise.all([
+      resolveWithin(marketplace.categoryTaxonomyContext(sourceTextValue(body.accountId), { refresh: body.refresh === true }), 12_000, null),
+      tiktokCategorySettings(),
+      postgres.readCategorySummaryIndex("main")
+    ]);
+    if (!taxonomy) return sendJson(res, 503, { error: "The connected TikTok shop did not return a category tree." });
+    const index = tiktokCategoryIndex(taxonomy.categories);
+    const ids = new Set(taxonomy.categories.map(row => row.categoryId));
+    const missingParents = taxonomy.categories.filter(row => row.parentCategoryId && row.parentCategoryId !== "0" && !ids.has(row.parentCategoryId)).length;
+    const byName = new Map();
+    for (const row of [...(summary?.rows || []), ...stored]) {
+      const name = formatCategoryName(row.name);
+      if (/[a-z0-9]/i.test(name)) byName.set(name.toLowerCase(), { ...row, name });
+    }
+    const counts = { mapped: 0, invalid: 0, protected: 0, matched: 0, needsReview: 0 };
+    const proposals = [];
+    for (const row of byName.values()) {
+      const mapping = normalizeChannelCategoryMapping(row.mappings?.tiktok || {});
+      if (mapping.categoryId) {
+        counts[index.byId.has(mapping.categoryId) ? "mapped" : "invalid"]++;
+        continue;
+      }
+      if (categoryMappingIsLocked(mapping) || ["blocked", "denied"].includes(mapping.status)) {
+        counts.protected++;
+        continue;
+      }
+      const match = index.match(row.name);
+      if (!match) { counts.needsReview++; continue; }
+      counts.matched++;
+      proposals.push({ name: row.name, categoryId: match.categoryId, categoryPath: match.fullName });
+    }
+    const selections = new Map((Array.isArray(body.proposals) ? body.proposals : []).slice(0, 100)
+      .map(row => [formatCategoryName(row?.name).toLowerCase(), sourceTextValue(row?.categoryId)]));
+    let applied = 0;
+    if (selections.size) {
+      if (taxonomy.refreshWarning || missingParents || body.syncedAt !== taxonomy.syncedAt || body.accountId !== taxonomy.accountId) {
+        return sendJson(res, 409, { error: "The shop taxonomy changed or could not be refreshed. Review the current matches before saving." });
+      }
+      const db = { categorySettings: stored };
+      const actor = String(authUser?.username || authUser?.id || "DataPlus user");
+      for (const proposal of proposals) {
+        if (selections.get(proposal.name.toLowerCase()) !== proposal.categoryId) continue;
+        const category = findOrCreateCategorySetting(db, proposal.name);
+        const current = normalizeChannelCategoryMapping(category.mappings?.tiktok || {});
+        category.mappings.tiktok = withCategoryMappingHistory(current, {
+          ...current, categoryId: proposal.categoryId, categoryPath: proposal.categoryPath,
+          taxonomyVersion: taxonomy.categoryTreeVersion, categoryTreeVersion: taxonomy.categoryTreeVersion,
+          status: "mapped", confidence: 1, confidenceLevel: "high", matchSource: "tiktok-exact-taxonomy",
+          reviewedBy: actor, reviewedAt: new Date().toISOString()
+        }, "manual-update", actor);
+        category.updatedBy = actor;
+        category.updatedAt = category.mappings.tiktok.reviewedAt;
+        await persistCategoryWorkflowDb(db, { category });
+        applied++;
+      }
+      if (applied) clearCategoryResponseCache({ rebuild: false });
+    }
+    return sendJson(res, 200, {
+      accountId: taxonomy.accountId, accountName: taxonomy.accountName, syncedAt: taxonomy.syncedAt,
+      refreshWarning: taxonomy.refreshWarning, version: taxonomy.categoryTreeVersion,
+      taxonomyCount: taxonomy.categories.length, availableLeaves: index.byId.size,
+      missingParents,
+      ...counts, applied, proposals: proposals.slice(0, 100)
+    });
   }
 
   if (req.method === "POST" && url.pathname === "/api/catalog/datawarehouse-inventory/reclassify") {
@@ -80573,7 +81554,7 @@ async function handleApi(req, res) {
     return sendJson(res, 200, publicCategories(db, url.searchParams.get("q") || "", scope));
   }
 
-  if (req.method === "POST" && parts[0] === "api" && parts[1] === "categories" && parts[2] && parts[3] === "mappings" && ["shopify", "ebay"].includes(parts[4]) && parts[5] === "lock") {
+  if (req.method === "POST" && parts[0] === "api" && parts[1] === "categories" && parts[2] && parts[3] === "mappings" && ["shopify", "ebay", "tiktok"].includes(parts[4]) && parts[5] === "lock") {
     const body = await parseBody(req);
     const scope = body.scope || url.searchParams.get("scope") || "main";
     const { db, source } = await readCategoryReviewContext(decodeURIComponent(parts[2]), scope);
@@ -80611,7 +81592,7 @@ async function handleApi(req, res) {
     clearCategoryResponseCache({ rebuild: false });
     return sendJson(res, 200, {
       mapping: category.mappings[channel],
-      message: locked ? `${channel === "shopify" ? "Shopify" : "eBay"} category mapping locked.` : `${channel === "shopify" ? "Shopify" : "eBay"} category mapping unlocked for editing.`
+      message: locked ? `${channel === "shopify" ? "Shopify" : channel === "tiktok" ? "TikTok" : "eBay"} category mapping locked.` : `${channel === "shopify" ? "Shopify" : channel === "tiktok" ? "TikTok" : "eBay"} category mapping unlocked for editing.`
     });
   }
 
@@ -84232,6 +85213,14 @@ async function handleApi(req, res) {
         warning: error instanceof Error ? error.message : "eBay taxonomy is temporarily unavailable.",
         message: "The local eBay taxonomy index could not be searched. Refresh the cached taxonomy and try again."
       });
+    }
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/channel-taxonomies/tiktok/categories") {
+    try {
+      return sendJson(res, 200, await searchTikTokTaxonomy(url.searchParams.get("q") || "", url.searchParams.get("limit") || 12, url.searchParams.get("accountId") || ""));
+    } catch (error) {
+      return sendJson(res, error.statusCode || 502, { error: error.message || "TikTok taxonomy is temporarily unavailable." });
     }
   }
 
@@ -87932,24 +88921,15 @@ async function handleApi(req, res) {
     );
     if (!warehouse) return sendJson(res, 400, { error: "Warehouse is required." });
     const orderItems = Array.isArray(order.items) && order.items.length ? order.items : [{ sku: order.sku, title: order.title, qty: order.qty || 1, price: order.total || 0 }];
-    const items = (Array.isArray(body.items) ? body.items : orderItems)
-      .map((item, index) => {
-        const fallback = orderItems[index] || orderItems.find((line) => String(line.sku || "").toLowerCase() === String(item.sku || "").toLowerCase()) || {};
-        return {
-          sku: String(item.sku || fallback.sku || "").trim(),
-          title: String(item.title || fallback.title || fallback.sku || "").trim(),
-          qty: Number(item.qty || item.qtySelected || 0),
-          price: Number(item.price ?? fallback.price ?? 0),
-          cost: Number(item.cost ?? fallback.cost ?? 0),
-          lineIndex: Number(item.lineIndex || index)
-        };
-      })
-      .filter((item) => item.sku && item.qty > 0);
+    const existingReturns = (db.returns || []).filter((record) => String(record.orderId || "") === String(order.id || "") || (record.orderNumber && String(record.orderNumber) === String(order.orderNumber || "")));
+    const returnRequest = prepareOrderReturnRequest(order, Array.isArray(body.items) ? body.items : orderItems, existingReturns);
+    if (returnRequest.error) return sendJson(res, 400, { error: returnRequest.error });
+    const items = returnRequest.items;
     if (!items.length) return sendJson(res, 400, { error: "Select at least one returned line item." });
     const attachmentError = validateReturnAttachments(body.attachments || []);
     if (attachmentError) return sendJson(res, 400, { error: attachmentError });
     const attachments = (Array.isArray(body.attachments) ? body.attachments : []).map((file) => normalizeReturnAttachment(file, actingUser));
-    const returnAmount = Number(body.amount || order.total || 0);
+    const returnAmount = Number(returnRequest.amount || 0);
     const policyFields = returnPolicyFields(body, returnAmount, readSystemSettingsStore(db.systemSettings || {}));
     const record = {
       id: crypto.randomUUID(),
@@ -89978,6 +90958,8 @@ module.exports = {
     repairStalePurchaseDemandLinks,
     reopenPurchaseRequirementsForPurchaseOrder,
     linkCustomerOrdersToPurchaseOrder,
+    purchaseOrderOrderReassignmentOptions,
+    reassignPurchaseOrderCustomerOrder,
     activePurchaseDemandDismissal,
     movePurchaseOrderLineToDropship,
   splitPurchaseOrderIntoDropshipPos,
@@ -90087,7 +91069,9 @@ module.exports = {
   linkPurchasedShipmentToGroup,
   drainFulfillmentConsoleProjectionPatches,
   activeFulfillmentLabelPurchaseBatchIds,
+  fulfillmentRateMemoryBudget,
   temuLabelRecoveryRowEligible,
+  temuLabelRecoveryDelayMs,
   createFulfillmentRecoveryBatch,
   recoverTemuFulfillmentBatch,
   recoverExistingTemuLabelsForOrders,

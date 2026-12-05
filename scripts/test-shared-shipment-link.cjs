@@ -37,7 +37,7 @@ async function main() {
       trackingNumber: "879601127269",
       carrierName: "FedEx",
       service: "Ground",
-      shippingCost: 12,
+      shippingCost: 5,
       warehouseId: "warehouse-1",
       documents: [],
     };
@@ -46,9 +46,16 @@ async function main() {
     assert.equal(result.groupId, "SG-TEST");
     assert.equal(result.linked.length, 1);
     assert.deepEqual(shipment.groupOrderIds, ["master", "child"]);
+    assert.equal(shipment.shipmentGroupTotalShippingCost, 5);
+    assert.equal(shipment.shippingCost, 2.5);
+    assert.equal(shipment.shippingCostAllocationMethod, "equal_order_split");
+    assert.equal(shipment.shippingCostAllocationCount, 2);
     assert.equal(child.trackingNumber, "879601127269");
     assert.equal(child.shipments[0].masterOrderId, "master");
     assert.equal(child.shipments[0].sharedLabel, true);
+    assert.equal(child.shipments[0].shipmentGroupTotalShippingCost, 5);
+    assert.equal(child.shipments[0].shippingCost, 2.5);
+    assert.equal(child.shipments[0].shippingCostAllocationIndex, 1);
     assert.equal(saved.length, 1);
   } finally {
     postgres.readOrderByKey = originalReadOrderByKey;

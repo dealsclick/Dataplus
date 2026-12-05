@@ -49,7 +49,9 @@ const result = buildTikTokLiveAuctionCsv({
   items: [
     { id: 'item-1', productId: 'product-1', sku: 'BUS-1', title: 'Catalog title', launchTitle: 'Reviewed title', remainingQty: 2, salePrice: 1 },
     { id: 'item-2', productId: 'product-1', sku: 'BUS-1', title: 'Catalog title', remainingQty: 3, salePrice: 3.1 },
-    { id: 'item-3', productId: 'product-2', sku: 'BUS-2', title: 'Missing package data', remainingQty: 1, salePrice: 1 }
+    { id: 'item-3', productId: 'product-2', sku: 'BUS-2', title: 'Missing package data', remainingQty: 1, salePrice: 1 },
+    { id: 'item-4', productId: 'product-3', sku: 'BUS-3', title: 'Missing product photo', remainingQty: 1, salePrice: 1,
+      tiktokLaunchCategoryId: 'combo-kit', launch: { categoryId: 'combo-kit', categoryName: 'Tools & Hardware > Combo Kits' } }
   ],
   products: [
     {
@@ -57,12 +59,15 @@ const result = buildTikTokLiveAuctionCsv({
       defaultImage: 'https://example.com/product.jpg', tiktokWarehouseId: 'warehouse-1',
       tiktokCategory: { categoryId: 'category-1', categoryPath: ['Tools & Hardware', 'Hand Tools'] }
     },
-    { id: 'product-2', sku: 'BUS-2', packageWeight: 0 }
+    { id: 'product-2', sku: 'BUS-2', packageWeight: 0 },
+    { id: 'product-3', sku: 'BUS-3', packageWeight: 3, packageLength: 7, packageWidth: 5, packageHeight: 5,
+      tiktokWarehouseId: 'warehouse-1', tiktokCategory: { categoryId: 'category-1', categoryPath: ['Tools & Hardware', 'Hand Tools'] } }
   ],
-  warehouses: [{ id: 'warehouse-1', name: 'U.S Pickup Warehouse' }]
+  warehouses: [{ id: 'warehouse-1', name: 'U.S Pickup Warehouse' }],
+  defaults: { publicBaseUrl: 'https://dataplusapp.duckdns.org' }
 });
 
-assert.equal(result.productCount, 1);
+assert.equal(result.productCount, 2);
 assert.equal(result.skippedCount, 1);
 assert.equal(result.rows[0][0], 'Reviewed title');
 assert.equal(result.rows[0][1], 'Tools & Hardware - Hand Tools (ID: category-1)');
@@ -73,6 +78,8 @@ assert.equal(result.rows[0][6], '11');
 assert.equal(result.rows[0][7], '13');
 assert.equal(result.rows[0][8], '26');
 assert.equal(result.rows[0][9], '4');
+assert.equal(result.rows[1][1], 'Tools & Hardware - Combo Kits (ID: combo-kit)');
+assert.equal(result.rows[1][13], 'https://dataplusapp.duckdns.org/tiktok/generic-tools-product.png');
 assert.match(result.csv, /"product_name","category","compliance_prop_104355"/);
 assert.match(result.csv, /"Reviewed title","Tools & Hardware - Hand Tools \(ID: category-1\)"/);
 assert.deepEqual(result.rejected[0], {

@@ -35,6 +35,7 @@ import { cn } from "@/lib/utils"
 import { api, dateLabel, moneyLabel, numberLabel } from "../lib/client-api"
 import { readWorkspaceCache, writeWorkspaceCache } from "../lib/workspace-cache"
 import { matchesSearch, normalizePastedSearch } from "../lib/multi-search"
+import { sharedShipmentCostDetails } from "../lib/shared-shipment-cost"
 import { BulkSearchActions } from "./bulk-search-csv-button"
 import { TrackingCameraLookup } from "./tracking-camera-lookup"
 import { OutboundAuditWorkspace } from "./outbound-audit-workspace"
@@ -312,6 +313,23 @@ function matchesFulfillmentSalesType(row: Record<string, any>, salesType: string
   if (salesType === "ebay_live") return isEbayLive
   if (salesType === "tiktok_live") return isTikTokLive
   return !isEbayLive && !isTikTokLive
+}
+
+function fulfillmentLiveSessionDate(row: Record<string, any>) {
+  const explicit = String(row.liveSessionDate || "").slice(0, 10)
+  if (/^\d{4}-\d{2}-\d{2}$/.test(explicit)) return explicit
+  const values = Array.isArray(row.liveSessionDates) ? row.liveSessionDates : []
+  return values.map((value) => String(value || "").slice(0, 10)).find((value) => /^\d{4}-\d{2}-\d{2}$/.test(value)) || ""
+}
+
+function matchesFulfillmentLiveSessionDate(row: Record<string, any>, filter: string) {
+  return filter === "all" || fulfillmentLiveSessionDate(row) === filter
+}
+
+function fulfillmentLiveSessionDateLabel(value: string) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value)
+    ? new Date(`${value}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })
+    : value
 }
 
 function FulfillmentChannelIdentity({ row }: { row: Record<string, any> }) {
@@ -779,6 +797,14 @@ function FulfillmentShipmentGroupChildRow({
   const ownerNumber = String(sharedRateRow.orderNumber || sharedRateRow.orderId || "master order")
   const readiness = (sharedRateRow.labelReadiness || {}) as Record<string, any>
   const isPrimary = fulfillmentOrderKey(row) === primaryOrderId
+  const memberIds = Array.isArray(sharedRateRow.shipmentGroupOrderIds) && sharedRateRow.shipmentGroupOrderIds.length > 1
+    ? sharedRateRow.shipmentGroupOrderIds
+    : row.shipmentGroupOrderIds
+  const sharedCost = sharedShipmentCostDetails({
+    orderId: fulfillmentOrderKey(row),
+    memberIds,
+    totalCost: rate?.amount,
+  })
   const suppliers = [...new Set(orderRows.map((entry) => String(entry.supplierName || "Internal stock")))]
   const supplies = [...new Set(orderRows.map((entry) => String(entry.supplyLabel || "No PO")))]
   return <TableRow className="bg-muted/20 align-top hover:bg-muted/40">
@@ -791,7 +817,7 @@ function FulfillmentShipmentGroupChildRow({
     {showColumn("warehouse") && <TableCell>{String(row.warehouseName || "Unassigned")}</TableCell>}
     {showColumn("supply") && <TableCell><Badge variant="outline">{supplies.length === 1 ? supplies[0] : "Mixed supply"}</Badge></TableCell>}
     {showColumn("readiness") && <TableCell><div className={cn("min-w-40 rounded-md border p-2", suggested ? "border-pink-500/30 bg-pink-500/5" : "border-blue-500/30 bg-blue-500/5")}><p className={cn("text-xs font-medium", suggested ? "text-pink-700 dark:text-pink-300" : "text-blue-700 dark:text-blue-300")}>{suggested ? "Matched for one shipment" : "Included in combined package"}</p><p className="mt-1 text-xs text-muted-foreground">{suggested ? "Save the final carton on the cluster before quoting." : `${String(readiness.weight || 0)} lb · ${String(readiness.length || 0)} × ${String(readiness.width || 0)} × ${String(readiness.height || 0)} in`}</p></div></TableCell>}
-    {showColumn("rate") && <TableCell>{suggested ? <div className="min-w-40 rounded-md border border-amber-500/30 bg-amber-500/5 p-2"><p className="text-sm font-medium text-amber-800 dark:text-amber-300">Group not created</p><p className="mt-1 text-xs text-muted-foreground">Save dimensions first.</p></div> : <div className="min-w-40 rounded-md border border-emerald-500/30 bg-emerald-500/5 p-2">{rate ? <><p className="font-semibold tabular-nums text-emerald-700 dark:text-emerald-300">{moneyLabel(Number(rate.amount || 0))}</p><p className="truncate text-xs text-muted-foreground">{String(rate.carrier || "Carrier")} {String(rate.service || "")}</p><p className="mt-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">Shared from order {ownerNumber}</p></> : <><p className="text-sm font-medium">Shared group rate pending</p><p className="mt-1 text-xs text-muted-foreground">Quote the master row once.</p></>}</div>}</TableCell>}
+    {showColumn("rate") && <TableCell>{suggested ? <div className="min-w-40 rounded-md border border-amber-500/30 bg-amber-500/5 p-2"><p className="text-sm font-medium text-amber-800 dark:text-amber-300">Group not created</p><p className="mt-1 text-xs text-muted-foreground">Save dimensions first.</p></div> : <div className="min-w-40 rounded-md border border-emerald-500/30 bg-emerald-500/5 p-2">{rate ? <><p className="flex items-center gap-1.5 font-semibold tabular-nums text-emerald-700 dark:text-emerald-300"><PackageCheck className="size-3.5" /> {moneyLabel(Number(sharedCost.allocatedCost || 0))}</p><p className="truncate text-xs text-muted-foreground">{String(rate.carrier || "Carrier")} {String(rate.service || "")}</p><p className="mt-1 text-[11px] text-muted-foreground">Package {moneyLabel(Number(sharedCost.totalCost || 0))} / {numberLabel(sharedCost.orderCount)} orders</p><p className="mt-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">Allocated from order {ownerNumber}</p></> : <><p className="text-sm font-medium">Shared group rate pending</p><p className="mt-1 text-xs text-muted-foreground">Quote the master row once.</p></>}</div>}</TableCell>}
     {showColumn("shipBy") && <TableCell><FulfillmentShipBy row={row} /></TableCell>}
     {showColumn("status") && <TableCell><Badge variant={suggested ? "outline" : "secondary"}>{suggested ? "Suggested" : "Grouped"}</Badge><p className="mt-1 text-xs text-muted-foreground">{suggested ? "Final carton required" : "One label with master order"}</p></TableCell>}
     <TableCell className="text-right"><div className="flex justify-end gap-1"><Button size="icon" variant="ghost" title="Quick view" aria-label={`Quick view order ${String(row.orderNumber || row.orderId)}`} onClick={() => onQuickView(orderRows)}><Eye className="size-4" /></Button><Button size="icon" variant="ghost" asChild aria-label={`Open order ${String(row.orderNumber || row.orderId)}`}><a href={`/orders/${encodeURIComponent(String(row.orderId))}`}><ExternalLink className="size-4" /></a></Button></div></TableCell>
@@ -882,7 +908,79 @@ function FulfillmentPackageTableRow({
   </>
 }
 
-export function ShippingBatchesPage() {
+function shippingBatchRows(batch: Record<string, any>) {
+  return Array.isArray(batch.rows) ? batch.rows as Array<Record<string, any>> : []
+}
+
+function ShippingBatchCostCell({ row }: { row: Record<string, any> }) {
+  if (!row.selectedRate) return <>-</>
+  const packageCost = Number(row.shippingCost ?? row.selectedRate.amount ?? 0)
+  const details = sharedShipmentCostDetails({
+    orderId: row.orderId,
+    memberIds: row.shipmentGroupOrderIds,
+    totalCost: packageCost,
+  })
+  if (!details.isShared) return <>{moneyLabel(packageCost)}</>
+  return <div className="grid justify-items-end gap-0.5">
+    <p className="font-semibold tabular-nums">{moneyLabel(packageCost)} package</p>
+    <Tooltip>
+      <TooltipTrigger asChild><span className="inline-flex items-center gap-1 text-xs text-blue-700 dark:text-blue-300"><PackageCheck className="size-3.5" /> {moneyLabel(Number(details.allocatedCost || 0))} / order</span></TooltipTrigger>
+      <TooltipContent>{moneyLabel(packageCost)} package cost divided across {numberLabel(details.orderCount)} orders.</TooltipContent>
+    </Tooltip>
+  </div>
+}
+
+function shippingBatchLabelCount(batch: Record<string, any>) {
+  if (batch.summary?.labelCount !== undefined) return Number(batch.summary.labelCount || 0)
+  return Number(batch.counts?.purchased || 0) + (Array.isArray(batch.additionalLabels) ? batch.additionalLabels.length : 0)
+}
+
+function shippingBatchOrderCount(batch: Record<string, any>) {
+  if (batch.summary?.orderCount !== undefined) return Number(batch.summary.orderCount || 0)
+  return new Set(shippingBatchRows(batch).map((row) => String(row.orderId || row.orderNumber || "").trim()).filter(Boolean)).size
+}
+
+function shippingBatchCost(batch: Record<string, any>) {
+  if (batch.summary?.shippingCost !== undefined) return Number(batch.summary.shippingCost || 0)
+  const primary = shippingBatchRows(batch)
+    .filter((row) => String(row.status || "").toLowerCase() === "purchased")
+    .reduce((total, row) => total + Number(row.shippingCost ?? row.selectedRate?.amount ?? 0), 0)
+  const additional = (Array.isArray(batch.additionalLabels) ? batch.additionalLabels : [])
+    .reduce((total: number, label: Record<string, any>) => total + Number(label.shippingCost || 0), 0)
+  return primary + additional
+}
+
+function shippingBatchCarrierBreakdown(batch: Record<string, any>) {
+  if (Array.isArray(batch.summary?.carrierBreakdown)) return batch.summary.carrierBreakdown as Array<[string, number]>
+  const counts = new Map<string, number>()
+  const add = (carrier: unknown) => {
+    const name = String(carrier || "Unknown").trim() || "Unknown"
+    counts.set(name, Number(counts.get(name) || 0) + 1)
+  }
+  shippingBatchRows(batch)
+    .filter((row) => String(row.status || "").toLowerCase() === "purchased")
+    .forEach((row) => add(row.selectedRate?.carrier))
+  ;(Array.isArray(batch.additionalLabels) ? batch.additionalLabels : []).forEach((label: Record<string, any>) => add(label.carrier))
+  return [...counts.entries()].sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
+}
+
+function shippingBatchHref(batch: Record<string, any>) {
+  return `/fulfillment/batches/${encodeURIComponent(String(batch.batchNumber || batch.id || ""))}`
+}
+
+async function queueLabelPurchase(batchId: string, payload: Record<string, unknown>) {
+  const path = `/api/fulfillment/label-batches/${encodeURIComponent(batchId)}/process-jobs`
+  const request = () => api<{ job: ImportJob; batch?: Record<string, any>; message?: string }>(path, { method: "POST", body: JSON.stringify(payload) })
+  try {
+    return { response: await request(), reconnected: false }
+  } catch (error) {
+    const status = Number((error as Error & { status?: number })?.status || 0)
+    if (status && ![502, 504].includes(status)) throw error
+    return { response: await request(), reconnected: true }
+  }
+}
+
+function ShippingBatchesWorkspace({ batchReference = "" }: { batchReference?: string }) {
   const [data, setData] = useState<Record<string, any>>({ batches: [], printQueue: [], page: 1, pageSize: 25, total: 0, totalPages: 1 })
   const [queryDraft, setQueryDraft] = useState("")
   const [query, setQuery] = useState("")
@@ -899,17 +997,23 @@ export function ShippingBatchesPage() {
   const load = async (quiet = false) => {
     if (!quiet) setLoading(true)
     try {
-      const params = new URLSearchParams({ page: String(page), pageSize: "25" })
-      if (query) params.set("q", query)
-      const result = await api<Record<string, any>>(`/api/fulfillment/shipping-batches?${params.toString()}`)
-      setData(result)
+      let result: Record<string, any>
+      if (batchReference) {
+        result = await api<Record<string, any>>(`/api/fulfillment/shipping-batches/${encodeURIComponent(batchReference)}`)
+        setData({ batches: result.batch ? [result.batch] : [], printQueue: result.printQueue || [], page: 1, pageSize: 1, total: result.batch ? 1 : 0, totalPages: 1 })
+      } else {
+        const params = new URLSearchParams({ page: String(page), pageSize: "25", summary: "1" })
+        if (query) params.set("q", query)
+        result = await api<Record<string, any>>(`/api/fulfillment/shipping-batches?${params.toString()}`)
+        setData(result)
+      }
       if (Number(result.reconciled || 0) > 0) toast.success(`${numberLabel(Number(result.reconciled))} purchased label${Number(result.reconciled) === 1 ? " was" : "s were"} restored to batch history.`)
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Unable to load shipping batches.")
     } finally { if (!quiet) setLoading(false) }
   }
 
-  useEffect(() => { void load() }, [page, query])
+  useEffect(() => { void load() }, [page, query, batchReference])
 
   const runBatchAction = async (batch: Record<string, any>, action: "purchase" | "retry" | "picked") => {
     const id = String(batch.id || "")
@@ -918,8 +1022,8 @@ export function ShippingBatchesPage() {
       if (action === "purchase") {
         const routeIds = [...new Set((batch.rows || []).filter((row: Record<string, any>) => ["rated", "queued"].includes(String(row.status || ""))).flatMap((row: Record<string, any>) => row.routeIds || [row.routeId]).map(String).filter(Boolean))]
         if (!routeIds.length) throw new Error("This batch has no rated labels waiting to be purchased.")
-        const result = await api<{ message?: string }>(`/api/fulfillment/label-batches/${encodeURIComponent(id)}/process-jobs`, { method: "POST", body: JSON.stringify({ routeIds, printRequestId: crypto.randomUUID() }) })
-        toast.success(result.message || `${String(batch.batchNumber || "Batch")} label purchase queued.`)
+        const { response, reconnected } = await queueLabelPurchase(id, { routeIds, printRequestId: crypto.randomUUID() })
+        toast.success(reconnected ? "DataPlus reconnected to the label purchase after the gateway response was interrupted." : response.message || `${String(batch.batchNumber || "Batch")} label purchase queued.`)
       } else if (action === "retry") {
         const result = await api<{ message?: string }>(`/api/fulfillment/label-batches/${encodeURIComponent(id)}/retry-released`, { method: "POST", body: "{}" })
         toast.success(result.message || "Released labels reopened in the same batch.")
@@ -971,10 +1075,32 @@ export function ShippingBatchesPage() {
     } catch (error) { toast.error(error instanceof Error ? error.message : "The PDF downloaded, but its saved status could not be recorded.") }
   }
 
-  return <div className="grid gap-5">
-    <PageHeader eyebrow="Fulfillment / Shipping batches" title="Shipping batches" description="Review label purchases and print history without loading the live fulfillment queues." action={<div className="flex gap-2"><Button variant="outline" asChild><a href="/fulfillment"><ArrowLeft className="size-4" /> Fulfillment</a></Button><Button size="icon" variant="outline" title="Refresh shipping batches" disabled={loading} onClick={() => void load()}>{loading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}</Button></div>} />
+  if (!batchReference) return <div className="grid gap-5">
+    <PageHeader eyebrow="Fulfillment / Shipping batches" title="Shipping batches" description="Search purchased-label batches, compare cost and carrier mix, then open a batch for orders, documents, and print actions." action={<div className="flex gap-2"><Button variant="outline" asChild><a href="/fulfillment"><ArrowLeft className="size-4" /> Fulfillment</a></Button><Button size="icon" variant="outline" title="Refresh shipping batches" disabled={loading} onClick={() => void load()}>{loading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}</Button></div>} />
     <Card>
       <CardHeader className="gap-3 border-b md:flex-row md:items-end md:justify-between"><div><CardTitle>Batch history</CardTitle><CardDescription>{numberLabel(Number(data.total || 0))} purchase batches. Search by batch, order, customer, or SKU.</CardDescription></div><form className="flex w-full flex-wrap gap-2 md:w-auto" onSubmit={(event) => { event.preventDefault(); setPage(1); setQuery(queryDraft.trim()) }}><div className="relative min-w-64 flex-1 md:w-80"><Search className="absolute left-2.5 top-2.5 size-4 text-muted-foreground" /><Input className="pl-9" value={queryDraft} onChange={(event) => setQueryDraft(event.target.value)} onPaste={(event) => normalizePastedSearch(event, queryDraft, setQueryDraft)} placeholder="Batch, order, customer, or SKU" /></div><BulkSearchActions onApply={(value) => { setQueryDraft(value); setPage(1); setQuery(value) }} /><Button type="submit" variant="outline">Search</Button></form></CardHeader>
+      <CardContent className="p-0">
+        {loading && !batches.length ? <div className="grid gap-2 p-4">{Array.from({ length: 6 }, (_, index) => <Skeleton key={index} className="h-14 w-full" />)}</div> : null}
+        {batches.length ? <div className="overflow-x-auto"><Table className="min-w-[980px]"><TableHeader><TableRow><TableHead className="w-52">Batch</TableHead><TableHead className="w-32">Qty</TableHead><TableHead className="w-32 text-right">Label cost</TableHead><TableHead>Carrier breakdown</TableHead><TableHead className="w-40">Print activity</TableHead><TableHead className="w-32">Handling</TableHead><TableHead className="w-40">Created</TableHead><TableHead className="w-14 text-right"><span className="sr-only">Actions</span></TableHead></TableRow></TableHeader><TableBody>{batches.map((batch) => {
+          const job = printQueue.find((entry) => String(entry.batchId || "") === String(batch.id || ""))
+          const carriers = shippingBatchCarrierBreakdown(batch)
+          const labelCount = shippingBatchLabelCount(batch)
+          const orderCount = shippingBatchOrderCount(batch)
+          const printCount = Number(job?.printCount || batch.labelPrintCount || 0)
+          const pdfCount = Number(job?.savedPdfCount || batch.labelPdfSaveCount || 0)
+          const href = shippingBatchHref(batch)
+          return <TableRow key={String(batch.id || batch.batchNumber)} className="group align-middle"><TableCell><div className="flex min-w-0 items-center gap-2"><a href={href} className="truncate font-semibold text-primary hover:underline">{String(batch.batchNumber || batch.id || "Shipping batch")}</a><BatchOrderTypeIndicators {...fulfillmentBatchOrderIndicators(shippingBatchRows(batch))} /></div><div className="mt-1 flex flex-wrap items-center gap-1"><Badge variant={Number(batch.counts?.failed || 0) > 0 ? "destructive" : labelCount > 0 ? "success" : "outline"}>{String(batch.status || "queued").replaceAll("_", " ")}</Badge>{batch.sourceBatchNumber ? <RecoverySourceLabel record={batch} fallback={job} /> : null}</div></TableCell><TableCell><p className="font-semibold tabular-nums">{numberLabel(labelCount)} labels</p><p className="text-xs text-muted-foreground">{numberLabel(orderCount)} orders</p></TableCell><TableCell className="text-right"><p className="font-semibold tabular-nums">{moneyLabel(shippingBatchCost(batch))}</p><p className="text-xs text-muted-foreground">Purchased</p></TableCell><TableCell><div className="flex flex-wrap gap-1">{carriers.slice(0, 3).map(([carrier, count]) => <Badge key={carrier} variant="outline">{carrier} {numberLabel(count)}</Badge>)}{carriers.length > 3 ? <Badge variant="secondary">+{numberLabel(carriers.length - 3)} more</Badge> : null}{!carriers.length ? <span className="text-sm text-muted-foreground">No purchased labels</span> : null}</div></TableCell><TableCell>{String(job?.lastOutputAction || batch.lastOutputAction || "") === "saved_pdf" ? <Badge variant="secondary"><FileDown className="mr-1 size-3" /> Saved PDF</Badge> : printCount > 0 ? <Badge variant="outline"><Printer className="mr-1 size-3" /> Printed</Badge> : <Badge variant="secondary">Not printed</Badge>}<p className="mt-1 text-xs text-muted-foreground">{numberLabel(printCount)} prints · {numberLabel(pdfCount)} saves</p></TableCell><TableCell><Badge variant={String(batch.warehouseStatus || "open") === "closed" ? "success" : "warning"}>{String(batch.warehouseStatus || "open") === "closed" ? "Closed" : "Open"}</Badge>{Number(batch.counts?.failed || 0) > 0 ? <p className="mt-1 text-xs text-destructive">{numberLabel(Number(batch.counts.failed))} failed</p> : null}</TableCell><TableCell><p className="text-sm">{dateLabel(String(batch.createdAt || batch.updatedAt || ""))}</p></TableCell><TableCell className="text-right"><DropdownMenu><DropdownMenuTrigger asChild><Button size="icon" variant="ghost" aria-label={`Actions for ${String(batch.batchNumber || "shipping batch")}`}><MoreHorizontal className="size-4" /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem asChild><a href={href}><ExternalLink className="size-4" /> Open batch</a></DropdownMenuItem><DropdownMenuItem asChild><a href={`/api/fulfillment/label-batches/${encodeURIComponent(String(batch.id))}/products.csv`} download><FileDown className="size-4" /> Products CSV</a></DropdownMenuItem><DropdownMenuItem disabled={!Number(batch.counts?.purchased || 0)} onClick={() => window.open(`/api/fulfillment/label-batches/${encodeURIComponent(String(batch.id))}/pick-sheet`, "_blank", "noopener,noreferrer")}><ListChecks className="size-4" /> Pick sheet</DropdownMenuItem></DropdownMenuContent></DropdownMenu></TableCell></TableRow>
+        })}</TableBody></Table></div> : null}
+        {!loading && !batches.length ? <Empty className="min-h-56"><EmptyHeader><EmptyMedia variant="icon"><Truck className="size-4" /></EmptyMedia><EmptyTitle>No matching shipping batches</EmptyTitle><EmptyDescription>Try another batch number, order, customer, or SKU.</EmptyDescription></EmptyHeader></Empty> : null}
+      </CardContent>
+    </Card>
+    <div className="flex items-center justify-between"><p className="text-sm text-muted-foreground">Page {numberLabel(Number(data.page || page))} of {numberLabel(Number(data.totalPages || 1))}</p><div className="flex gap-2"><Button variant="outline" disabled={page <= 1 || loading} onClick={() => setPage((current) => Math.max(1, current - 1))}>Previous</Button><Button variant="outline" disabled={page >= Number(data.totalPages || 1) || loading} onClick={() => setPage((current) => current + 1)}>Next</Button></div></div>
+  </div>
+
+  return <div className="grid gap-5">
+    <PageHeader eyebrow="Fulfillment / Shipping batches / Batch detail" title={String(batches[0]?.batchNumber || batchReference || "Shipping batch")} description="Review orders, label costs, carrier services, print documents, and warehouse handling for this batch." action={<div className="flex gap-2"><Button variant="outline" asChild><a href="/fulfillment/batches"><ArrowLeft className="size-4" /> All batches</a></Button><Button size="icon" variant="outline" title="Refresh shipping batch" disabled={loading} onClick={() => void load()}>{loading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}</Button></div>} />
+    <Card>
+      <CardHeader className="border-b"><CardTitle>Orders and labels</CardTitle><CardDescription>{batches[0] ? `${numberLabel(shippingBatchLabelCount(batches[0]))} purchased labels across ${numberLabel(shippingBatchOrderCount(batches[0]))} orders · ${moneyLabel(shippingBatchCost(batches[0]))} label cost.` : "Loading batch details..."}</CardDescription></CardHeader>
       <CardContent className="grid gap-4 p-0">
         {batches.map((batch) => {
           const rows = Array.isArray(batch.rows) ? batch.rows as Array<Record<string, any>> : []
@@ -982,17 +1108,26 @@ export function ShippingBatchesPage() {
           const busy = busyId === String(batch.id || "")
           return <section key={String(batch.id)} className="border-b last:border-b-0">
             {batch.sourceBatchNumber ? <div className="px-4 pt-3"><RecoverySourceLabel record={batch} fallback={job} /></div> : null}
-            <div className="flex flex-col gap-3 p-4 lg:flex-row lg:items-center lg:justify-between"><div><div className="flex flex-wrap items-center gap-2">{job ? <button type="button" className="font-semibold hover:underline" onClick={() => openBatchPrintModal(job, batch)}>{String(batch.batchNumber || "Shipping batch")}</button> : <h2 className="font-semibold">{String(batch.batchNumber || "Shipping batch")}</h2>}<Badge variant={Number(batch.counts?.failed || 0) > 0 ? "destructive" : Number(batch.counts?.purchased || 0) > 0 ? "success" : "outline"}>{String(batch.status || "queued").replaceAll("_", " ")}</Badge><Badge variant={String(batch.warehouseStatus || "open") === "closed" ? "success" : "warning"}>{String(batch.warehouseStatus || "open") === "closed" ? "Closed" : "Open"}</Badge>{String(job?.lastOutputAction || batch.lastOutputAction || "") === "saved_pdf" ? <Badge variant="secondary"><FileDown className="mr-1 size-3" /> Saved PDF</Badge> : Number(job?.printCount || batch.labelPrintCount || 0) > 0 ? <Badge variant="outline"><Printer className="mr-1 size-3" /> Printed</Badge> : null}</div><p className="mt-1 text-xs text-muted-foreground">Created {dateLabel(String(batch.createdAt || batch.updatedAt || ""))} · {numberLabel(Number(batch.counts?.purchased || 0))} purchased · {numberLabel(Number(batch.counts?.failed || 0))} failed · {numberLabel(Number(job?.printCount || batch.labelPrintCount || 0))} prints · {numberLabel(Number(job?.savedPdfCount || batch.labelPdfSaveCount || 0))} PDF saves</p></div><div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={!Number(batch.counts?.purchased || 0)} onClick={() => window.open(`/api/fulfillment/label-batches/${encodeURIComponent(String(batch.id))}/pick-sheet`, "_blank", "noopener,noreferrer")}><ListChecks className="size-4" /> Pick sheet</Button><Button size="sm" variant="outline" disabled={busy || !Number(batch.counts?.purchased || 0)} onClick={() => void updateBatchHandlingStatus(String(batch.id || ""), String(batch.warehouseStatus || "open") === "closed" ? "open" : "closed")}>{busy ? <Loader2 className="size-4 animate-spin" /> : String(batch.warehouseStatus || "open") === "closed" ? <RotateCcw className="size-4" /> : <CheckCircle2 className="size-4" />} {String(batch.warehouseStatus || "open") === "closed" ? "Reopen batch" : "Close batch"}</Button>{Number(batch.counts?.failed || 0) > 0 ? <Button size="sm" variant="outline" disabled={busy} onClick={() => void runBatchAction(batch, "retry")}><RotateCcw className="size-4" /> Retry failed</Button> : null}{Number(batch.counts?.rated || 0) + Number(batch.counts?.queued || 0) > 0 ? <Button size="sm" disabled={busy} onClick={() => void runBatchAction(batch, "purchase")}>{busy ? <Loader2 className="size-4 animate-spin" /> : <Truck className="size-4" />} Buy ready labels</Button> : null}{job && Number(job.documentCount || batch.counts?.purchased || 0) > 0 ? <Button size="sm" onClick={() => openBatchPrintModal(job, batch)}><Printer className="size-4" /> {Number(job.printCount || 0) > 0 ? "Open & reprint" : "Open & print"}</Button> : null}</div></div>
-            <div className="overflow-x-auto"><Table><TableHeader><TableRow><TableHead>Order</TableHead><TableHead>Customer</TableHead><TableHead>SKUs</TableHead><TableHead>Label status</TableHead><TableHead>Carrier / service</TableHead><TableHead className="text-right">Cost</TableHead><TableHead className="text-right">Additional parcel</TableHead></TableRow></TableHeader><TableBody>{rows.map((row, index) => <TableRow key={`${String(row.orderId || row.orderNumber)}:${index}`}><TableCell><a className="font-medium text-primary hover:underline" href={`/orders/${encodeURIComponent(String(row.orderId || row.orderNumber || ""))}`}>{String(row.orderNumber || row.orderId)}</a></TableCell><TableCell><p className="max-w-56 truncate" title={String(row.customer || "")}>{String(row.customer || "Customer unavailable")}</p></TableCell><TableCell><div className="flex max-w-80 flex-wrap gap-1">{(row.skus || []).map((sku: string) => <a key={sku} href={`/products/${encodeURIComponent(sku)}`}><Badge variant="outline" className="font-mono hover:bg-muted">{sku}</Badge></a>)}</div></TableCell><TableCell><Badge variant={row.status === "purchased" ? "success" : row.status === "failed" ? "destructive" : row.status === "label_pending" ? "warning" : "outline"}>{row.status === "purchased" ? "Purchased" : String(row.status || "pending").replaceAll("_", " ")}</Badge>{row.error ? <p className="mt-1 max-w-80 text-xs text-destructive">{String(row.error)}</p> : null}</TableCell><TableCell>{row.selectedRate ? <><p className="font-medium">{String(row.selectedRate.carrier || "Carrier")}</p><p className="text-xs text-muted-foreground">{String(row.selectedRate.service || "Service")}</p></> : "-"}</TableCell><TableCell className="text-right tabular-nums">{row.selectedRate ? moneyLabel(Number(row.shippingCost ?? row.selectedRate.amount ?? 0)) : "-"}</TableCell><TableCell className="text-right"><Button size="sm" variant="outline" disabled={row.status !== "purchased"} onClick={() => setAdditionalLabelTarget({ ...row, batchId: batch.id, batchNumber: batch.batchNumber, fulfillmentBatchId: batch.id, fulfillmentBatchNumber: batch.batchNumber })}><Plus className="size-4" /> {Array.isArray(batch.additionalLabels) && batch.additionalLabels.some((label: Record<string, any>) => String(label.rowId || "") === String(row.id || "") || String(label.orderId || "") === String(row.orderId || "")) ? "Open extras" : "Add label"}</Button></TableCell></TableRow>)}{!rows.length ? <TableRow><TableCell colSpan={7} className="h-24 text-center text-muted-foreground">No orders are stored in this batch.</TableCell></TableRow> : null}</TableBody></Table></div>
+            <div className="flex flex-col gap-3 p-4 lg:flex-row lg:items-center lg:justify-between"><div><div className="flex flex-wrap items-center gap-2">{job ? <button type="button" className="font-semibold hover:underline" onClick={() => openBatchPrintModal(job, batch)}>{String(batch.batchNumber || "Shipping batch")}</button> : <h2 className="font-semibold">{String(batch.batchNumber || "Shipping batch")}</h2>}<Badge variant={Number(batch.counts?.failed || 0) > 0 ? "destructive" : Number(batch.counts?.purchased || 0) > 0 ? "success" : "outline"}>{String(batch.status || "queued").replaceAll("_", " ")}</Badge><Badge variant={String(batch.warehouseStatus || "open") === "closed" ? "success" : "warning"}>{String(batch.warehouseStatus || "open") === "closed" ? "Closed" : "Open"}</Badge>{String(job?.lastOutputAction || batch.lastOutputAction || "") === "saved_pdf" ? <Badge variant="secondary"><FileDown className="mr-1 size-3" /> Saved PDF</Badge> : Number(job?.printCount || batch.labelPrintCount || 0) > 0 ? <Badge variant="outline"><Printer className="mr-1 size-3" /> Printed</Badge> : null}</div><p className="mt-1 text-xs text-muted-foreground">Created {dateLabel(String(batch.createdAt || batch.updatedAt || ""))} · {numberLabel(Number(batch.counts?.purchased || 0))} purchased · {numberLabel(Number(batch.counts?.failed || 0))} failed · {numberLabel(Number(job?.printCount || batch.labelPrintCount || 0))} prints · {numberLabel(Number(job?.savedPdfCount || batch.labelPdfSaveCount || 0))} PDF saves</p></div><div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" asChild><a href={`/api/fulfillment/label-batches/${encodeURIComponent(String(batch.id))}/products.csv`} download><FileDown className="size-4" /> Products CSV</a></Button><Button size="sm" variant="outline" disabled={!Number(batch.counts?.purchased || 0)} onClick={() => window.open(`/api/fulfillment/label-batches/${encodeURIComponent(String(batch.id))}/pick-sheet`, "_blank", "noopener,noreferrer")}><ListChecks className="size-4" /> Pick sheet</Button><Button size="sm" variant="outline" disabled={busy || !Number(batch.counts?.purchased || 0)} onClick={() => void updateBatchHandlingStatus(String(batch.id || ""), String(batch.warehouseStatus || "open") === "closed" ? "open" : "closed")}>{busy ? <Loader2 className="size-4 animate-spin" /> : String(batch.warehouseStatus || "open") === "closed" ? <RotateCcw className="size-4" /> : <CheckCircle2 className="size-4" />} {String(batch.warehouseStatus || "open") === "closed" ? "Reopen batch" : "Close batch"}</Button>{Number(batch.counts?.failed || 0) > 0 ? <Button size="sm" variant="outline" disabled={busy} onClick={() => void runBatchAction(batch, "retry")}><RotateCcw className="size-4" /> Retry failed</Button> : null}{Number(batch.counts?.rated || 0) + Number(batch.counts?.queued || 0) > 0 ? <Button size="sm" disabled={busy} onClick={() => void runBatchAction(batch, "purchase")}>{busy ? <Loader2 className="size-4 animate-spin" /> : <Truck className="size-4" />} Buy ready labels</Button> : null}{job && Number(job.documentCount || batch.counts?.purchased || 0) > 0 ? <Button size="sm" onClick={() => openBatchPrintModal(job, batch)}><Printer className="size-4" /> {Number(job.printCount || 0) > 0 ? "Open & reprint" : "Open & print"}</Button> : null}</div></div>
+            <div className="overflow-x-auto"><Table><TableHeader><TableRow><TableHead>Order</TableHead><TableHead>Customer</TableHead><TableHead>SKUs</TableHead><TableHead>Label status</TableHead><TableHead>Carrier / service</TableHead><TableHead className="text-right">Cost</TableHead><TableHead className="text-right">Additional parcel</TableHead></TableRow></TableHeader><TableBody>{rows.map((row, index) => <TableRow key={`${String(row.orderId || row.orderNumber)}:${index}`}><TableCell><a className="font-medium text-primary hover:underline" href={`/orders/${encodeURIComponent(String(row.orderId || row.orderNumber || ""))}`}>{String(row.orderNumber || row.orderId)}</a></TableCell><TableCell><p className="max-w-56 truncate" title={String(row.customer || "")}>{String(row.customer || "Customer unavailable")}</p></TableCell><TableCell><div className="flex max-w-80 flex-wrap gap-1">{(row.skus || []).map((sku: string) => <a key={sku} href={`/products/${encodeURIComponent(sku)}`}><Badge variant="outline" className="font-mono hover:bg-muted">{sku}</Badge></a>)}</div></TableCell><TableCell><Badge variant={row.status === "purchased" ? "success" : row.status === "failed" ? "destructive" : row.status === "label_pending" ? "warning" : "outline"}>{row.status === "purchased" ? "Purchased" : String(row.status || "pending").replaceAll("_", " ")}</Badge>{row.error ? <p className="mt-1 max-w-80 text-xs text-destructive">{String(row.error)}</p> : null}</TableCell><TableCell>{row.selectedRate ? <><p className="font-medium">{String(row.selectedRate.carrier || "Carrier")}</p><p className="text-xs text-muted-foreground">{String(row.selectedRate.service || "Service")}</p></> : "-"}</TableCell><TableCell className="text-right tabular-nums"><ShippingBatchCostCell row={row} /></TableCell><TableCell className="text-right"><Button size="sm" variant="outline" disabled={row.status !== "purchased"} onClick={() => setAdditionalLabelTarget({ ...row, batchId: batch.id, batchNumber: batch.batchNumber, fulfillmentBatchId: batch.id, fulfillmentBatchNumber: batch.batchNumber })}><Plus className="size-4" /> {Array.isArray(batch.additionalLabels) && batch.additionalLabels.some((label: Record<string, any>) => String(label.rowId || "") === String(row.id || "") || String(label.orderId || "")) ? "Open extras" : "Add label"}</Button></TableCell></TableRow>)}{!rows.length ? <TableRow><TableCell colSpan={7} className="h-24 text-center text-muted-foreground">No orders are stored in this batch.</TableCell></TableRow> : null}</TableBody></Table></div>
           </section>
         })}
         {!loading && !batches.length ? <Empty className="min-h-56"><EmptyHeader><EmptyMedia variant="icon"><Truck className="size-4" /></EmptyMedia><EmptyTitle>No matching shipping batches</EmptyTitle><EmptyDescription>Try another batch number, order, customer, or SKU.</EmptyDescription></EmptyHeader></Empty> : null}
       </CardContent>
     </Card>
-    <div className="flex items-center justify-between"><p className="text-sm text-muted-foreground">Page {numberLabel(Number(data.page || page))} of {numberLabel(Number(data.totalPages || 1))}</p><div className="flex gap-2"><Button variant="outline" disabled={page <= 1 || loading} onClick={() => setPage((current) => Math.max(1, current - 1))}>Previous</Button><Button variant="outline" disabled={page >= Number(data.totalPages || 1) || loading} onClick={() => setPage((current) => current + 1)}>Next</Button></div></div>
     <AdditionalParcelLabelDialog target={additionalLabelTarget} open={Boolean(additionalLabelTarget)} onOpenChange={(next) => !next && setAdditionalLabelTarget(null)} onChanged={() => load(true)} />
     <Dialog open={Boolean(printJob)} onOpenChange={(open) => !open && setPrintJob(null)}><DialogContent className="flex h-[92dvh] max-w-5xl flex-col gap-0 overflow-hidden p-0"><DialogHeader className="border-b p-4 pr-12"><DialogTitle>{String(printJob?.printNumber || printJob?.batchNumber || "Print labels")}</DialogTitle><DialogDescription>This packet contains purchased labels only. Printing it does not buy another label or close the warehouse batch.</DialogDescription></DialogHeader><div className="flex flex-wrap items-center justify-between gap-3 border-b bg-muted/20 px-4 py-3"><div><p className="text-sm font-medium">Warehouse batch status</p><p className="text-xs text-muted-foreground">Close only after the physical labels are in hand and this batch has been handled.</p></div><Select value={String(printJobBatch?.warehouseStatus || printJob?.warehouseStatus || "open")} onValueChange={(value) => void updateBatchHandlingStatus(String(printJob?.batchId || ""), value as "open" | "closed")} disabled={!printJob?.batchId || busyId === String(printJob?.batchId || "")}><SelectTrigger className="w-32"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="open">Open</SelectItem><SelectItem value="closed">Closed</SelectItem></SelectContent></Select></div><div className="min-h-0 flex-1 bg-muted/30 p-3">{printJob?.id ? <iframe ref={printFrameRef} src={`/api/fulfillment/print-queue/${encodeURIComponent(String(printJob.id))}/document.pdf`} title="Purchased shipping labels" className="h-full min-h-[420px] w-full rounded-md border bg-white" /> : null}</div><DialogFooter className="border-t p-4"><Button variant="outline" onClick={() => setPrintJob(null)}>Close</Button>{printJob?.id ? <Button variant="outline" asChild><a href={`/api/fulfillment/print-queue/${encodeURIComponent(String(printJob.id))}/document.pdf`} download={`${String(printJob.printNumber || "shipping-labels")}.pdf`} onClick={() => void recordSavedPdf()}><FileDown className="size-4" /> Download PDF</a></Button> : null}<Button disabled={busyId === String(printJob?.id || "")} onClick={() => void printInBrowser()}>{busyId === String(printJob?.id || "") ? <Loader2 className="size-4 animate-spin" /> : <Printer className="size-4" />} Print in browser</Button></DialogFooter></DialogContent></Dialog>
   </div>
+}
+
+export function ShippingBatchesPage() {
+  return <ShippingBatchesWorkspace />
+}
+
+export function ShippingBatchDetailPage() {
+  const match = window.location.pathname.match(/^\/fulfillment\/batches\/([^/]+)\/?$/)
+  const reference = match?.[1] ? decodeURIComponent(match[1]) : ""
+  return <ShippingBatchesWorkspace batchReference={reference} />
 }
 
 function FulfillmentQueuePager(props: { total: number; shown: number; page: number; pageCount: number; pageSize: number; onPage: (page: number) => void; onPageSize: (pageSize: number) => void }) {
@@ -1039,6 +1174,7 @@ export function FulfillmentPage() {
   const [allocationFilter, setAllocationFilter] = useState("all")
   const [deadlineFilter, setDeadlineFilter] = useState("all")
   const [salesTypeFilter, setSalesTypeFilter] = useState("all")
+  const [liveSessionDateFilter, setLiveSessionDateFilter] = useState("all")
   const [consolidationFilter, setConsolidationFilter] = useState("all")
   const [selectedSkuFilters, setSelectedSkuFilters] = useState<Set<string>>(new Set())
   const [selectedRouteIds, setSelectedRouteIds] = useState<Set<string>>(new Set())
@@ -1223,6 +1359,10 @@ export function FulfillmentPage() {
   const purchasedChannelOptions = fulfillmentFacets.channel || fulfillmentCountedFilterOptions(purchasedLabelQueue, (row) => [String(row.channel || "Unassigned")])
   const purchasedLabelSourceOptions = fulfillmentFacets.labelSource || fulfillmentCountedFilterOptions(purchasedLabelQueue, (row) => [fulfillmentFilterValue(row.labelSource) === "dataplus" ? "DataPlus" : "Marketplace"])
   const purchasedChannelSyncOptions = fulfillmentFacets.channelSync || fulfillmentCountedFilterOptions(purchasedLabelQueue, (row) => [{ confirmed: "Confirmed", failed: "Failed", pending: "Pending" }[fulfillmentChannelSyncState(row)] || "Pending"])
+  const liveSessionDateOptions = fulfillmentFacets.liveSessionDate || fulfillmentCountedFilterOptions(
+    [...rows, ...purchasedLabelQueue],
+    (row) => fulfillmentLiveSessionDate(row) ? [fulfillmentLiveSessionDate(row)] : []
+  )
   const purchasedPrintStatusCounts = new Map((fulfillmentFacets.printStatus || []).map((option) => [option.value, option.count]))
   const purchasedFiltersActive = [purchasedLabelFilter, purchasedCarrierFilter, purchasedSupplierFilter, purchasedSkuFilter, purchasedChannelFilter, purchasedLabelSourceFilter, purchasedChannelSyncFilter].some((value) => value !== "all")
   const clearPurchasedLabelFilters = () => {
@@ -1236,7 +1376,7 @@ export function FulfillmentPage() {
   }
   const unprintedPurchasedLabelCount = Number(consoleCounts.unprintedPurchasedLabels ?? purchasedLabelQueue.filter((row) => !fulfillmentShipmentPrinted(row)).length)
   const displayedPurchasedLabels = purchasedLabelQueue.filter((row) => {
-    if (!matchesFulfillmentSalesType(row, salesTypeFilter) || !matchesFulfillmentDeadlineFilter(row, deadlineFilter) || !matchesFulfillmentSearch(row, query)) return false
+    if (!matchesFulfillmentSalesType(row, salesTypeFilter) || !matchesFulfillmentLiveSessionDate(row, liveSessionDateFilter) || !matchesFulfillmentDeadlineFilter(row, deadlineFilter) || !matchesFulfillmentSearch(row, query)) return false
     const printed = fulfillmentShipmentPrinted(row)
     if (purchasedLabelFilter === "printed" && !printed) return false
     if (purchasedLabelFilter === "unprinted" && printed) return false
@@ -1312,15 +1452,15 @@ export function FulfillmentPage() {
   }, [batchPickerBatches, batchPickerPrintQueue, shipments])
   const filteredBatchPickerEntries = batchPickerEntries.filter((job) => job.searchText.includes(printBatchSearch.trim().toLowerCase()))
   const shippedQueue = activeShipments.filter((row) => ["in_transit", "delivered"].includes(String(row.trackingStatus || "").toLowerCase()))
-  const displayedShippedQueue = shippedQueue.filter((row) => matchesFulfillmentSalesType(row, salesTypeFilter) && matchesFulfillmentDeadlineFilter(row, deadlineFilter) && matchesFulfillmentSearch(row, query))
+  const displayedShippedQueue = shippedQueue.filter((row) => matchesFulfillmentSalesType(row, salesTypeFilter) && matchesFulfillmentLiveSessionDate(row, liveSessionDateFilter) && matchesFulfillmentDeadlineFilter(row, deadlineFilter) && matchesFulfillmentSearch(row, query))
   const doNotShipQueue = Array.isArray(data.doNotShip) ? data.doNotShip as Array<Record<string, any>> : []
   const displayedDoNotShipQueue = doNotShipQueue.filter((row) => {
-    if (!matchesFulfillmentSalesType(row, salesTypeFilter) || !matchesFulfillmentDeadlineFilter(row, deadlineFilter)) return false
+    if (!matchesFulfillmentSalesType(row, salesTypeFilter) || !matchesFulfillmentLiveSessionDate(row, liveSessionDateFilter) || !matchesFulfillmentDeadlineFilter(row, deadlineFilter)) return false
     if (doNotShipFilter !== "all" && String(row.kind || "") !== doNotShipFilter) return false
     return matchesFulfillmentSearch(row, query)
   })
   const exceptions = Array.isArray(data.exceptions) ? data.exceptions as Array<Record<string, any>> : []
-  const displayedExceptions = exceptions.filter((row) => matchesFulfillmentSalesType(row, salesTypeFilter) && matchesFulfillmentDeadlineFilter(row, deadlineFilter) && matchesFulfillmentSearch(row, query))
+  const displayedExceptions = exceptions.filter((row) => matchesFulfillmentSalesType(row, salesTypeFilter) && matchesFulfillmentLiveSessionDate(row, liveSessionDateFilter) && matchesFulfillmentDeadlineFilter(row, deadlineFilter) && matchesFulfillmentSearch(row, query))
   const trackingRefresh = data.trackingRefresh && typeof data.trackingRefresh === "object" ? data.trackingRefresh as Record<string, any> : null
   const trackingFailureCount = Number(consoleCounts.trackingFailures ?? exceptions.filter((row) => row.type === "tracking").length)
   const carrierScanActive = ["queued", "running"].includes(String(carrierScanJob?.status || "").toLowerCase())
@@ -1345,6 +1485,7 @@ export function FulfillmentPage() {
         params.set("q", query)
         params.set("deadline", deadlineFilter)
         params.set("salesType", salesTypeFilter)
+        if (salesTypeFilter === "tiktok_live" && liveSessionDateFilter !== "all") params.set("liveSessionDate", liveSessionDateFilter)
         if (["ready", "all-shipments"].includes(requestedView)) {
           params.set("status", status)
           params.set("allocation", allocationFilter)
@@ -1371,7 +1512,7 @@ export function FulfillmentPage() {
       const defaultReadyFilters = status === "all" && allocationFilter === "all" && consolidationFilter === "all" && workSort === "order_date_asc" && hiddenChannels.size === 0 && selectedSkuFilters.size === 0
       const defaultPurchasedFilters = !purchasedFiltersActive
       const defaultDoNotShipFilters = doNotShipFilter === "all"
-      const cacheable = workPage === 1 && !query.trim() && deadlineFilter === "all" && salesTypeFilter === "all"
+      const cacheable = workPage === 1 && !query.trim() && deadlineFilter === "all" && salesTypeFilter === "all" && liveSessionDateFilter === "all"
         && (!["ready", "all-shipments"].includes(requestedView) || defaultReadyFilters)
         && (requestedView !== "purchased-labels" || defaultPurchasedFilters)
         && (requestedView !== "do-not-ship" || defaultDoNotShipFilters)
@@ -1610,7 +1751,7 @@ export function FulfillmentPage() {
     const cachedView = readWorkspaceCache<Record<string, any>>(`fulfillment:console:${tab}`)
     if (cachedView && workPage === 1) setData((current) => ({ ...current, ...cachedView }))
     void load(false, Boolean(cachedView && workPage === 1), tab)
-  }, [tab, workPage, workPageSize, status, query, workSort, allocationFilter, consolidationFilter, deadlineFilter, salesTypeFilter, hiddenChannels, selectedSkuFilters, purchasedLabelFilter, purchasedCarrierFilter, purchasedSupplierFilter, purchasedSkuFilter, purchasedChannelFilter, purchasedLabelSourceFilter, purchasedChannelSyncFilter, doNotShipFilter])
+  }, [tab, workPage, workPageSize, status, query, workSort, allocationFilter, consolidationFilter, deadlineFilter, salesTypeFilter, liveSessionDateFilter, hiddenChannels, selectedSkuFilters, purchasedLabelFilter, purchasedCarrierFilter, purchasedSupplierFilter, purchasedSkuFilter, purchasedChannelFilter, purchasedLabelSourceFilter, purchasedChannelSyncFilter, doNotShipFilter])
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") void fulfillmentLoadRef.current(false, true)
@@ -1874,6 +2015,7 @@ export function FulfillmentPage() {
   const baseFilteredWork = rows.filter((row) =>
     matchesFulfillmentStage(row, status) &&
     matchesFulfillmentSalesType(row, salesTypeFilter) &&
+    matchesFulfillmentLiveSessionDate(row, liveSessionDateFilter) &&
     !hiddenChannels.has(String(row.channel || "Unassigned").trim() || "Unassigned") &&
     (allocationFilter === "all" || String(row.allocationStatus || "unallocated") === allocationFilter) &&
     (consolidationFilter === "all" || (consolidationFilter === "candidates" ? Number(row.shipmentConsolidation?.candidateCount || 0) > 0 : Boolean(row.shipmentGroupId))) &&
@@ -1943,7 +2085,7 @@ export function FulfillmentPage() {
   const skuFilterGroups: FulfillmentSkuGroup[] = (fulfillmentFacets.sku || []).length
     ? fulfillmentFacets.sku.map((option) => ({ sku: option.label, image: "", title: option.label, brand: "", supplier: "", routeIds: [], orderCount: option.count, allocatedOrderCount: 0 }))
     : skuGroups
-  useEffect(() => { setWorkPage(1) }, [tab, status, query, workPageSize, workSort, allocationFilter, consolidationFilter, deadlineFilter, salesTypeFilter, hiddenChannels, selectedSkuFilters, purchasedLabelFilter, purchasedCarrierFilter, purchasedSupplierFilter, purchasedSkuFilter, purchasedChannelFilter, purchasedLabelSourceFilter, purchasedChannelSyncFilter, doNotShipFilter])
+  useEffect(() => { setWorkPage(1) }, [tab, status, query, workPageSize, workSort, allocationFilter, consolidationFilter, deadlineFilter, salesTypeFilter, liveSessionDateFilter, hiddenChannels, selectedSkuFilters, purchasedLabelFilter, purchasedCarrierFilter, purchasedSupplierFilter, purchasedSkuFilter, purchasedChannelFilter, purchasedLabelSourceFilter, purchasedChannelSyncFilter, doNotShipFilter])
   useEffect(() => { if (workPage > activeQueuePageCount) setWorkPage(activeQueuePageCount) }, [workPage, activeQueuePageCount])
   const readinessFor = (row: Record<string, unknown>) => (row.labelReadiness || {}) as Record<string, unknown>
   const showWorkColumn = (id: string) => visibleWorkColumns.has(id)
@@ -2019,13 +2161,13 @@ export function FulfillmentPage() {
       setLabelPurchaseProgress({ active: true, total: routeIds.length, purchased: 0, failed: 0, pending: 0, batchNumber: String(batch?.batchNumber || ""), message: "Queueing carrier label purchase" })
       try {
         const printRequestId = crypto.randomUUID()
-        const queued = await api<{ job: ImportJob; batch?: Record<string, any>; message?: string }>(`/api/fulfillment/label-batches/${encodeURIComponent(batchId)}/process-jobs`, { method: "POST", body: JSON.stringify({ routeIds, printRequestId, adminPin, confirmOverLimit }) })
+        const { response: queued, reconnected } = await queueLabelPurchase(batchId, { routeIds, printRequestId, adminPin, confirmOverLimit })
         const jobId = String(queued.job?.id || "")
         if (!jobId) throw new Error("The background label-purchase job was not created.")
         window.localStorage.setItem("dataplus:fulfillment-label-purchase-job", jobId)
         setLabelPurchaseJobId(jobId)
         setLabelPurchaseProgress((current) => current ? { ...current, total: Number(queued.batch?.counts?.total || current.total), message: queued.message || "Shipping-label purchase queued" } : current)
-        toast.success(`${String(batch?.batchNumber || "Shipping batch")} started. You can leave this page while labels are purchased.`)
+        toast.success(reconnected ? `${String(batch?.batchNumber || "Shipping batch")} is still running. DataPlus reconnected after the gateway response was interrupted.` : `${String(batch?.batchNumber || "Shipping batch")} started. You can leave this page while labels are purchased.`)
       } catch (error) {
         const payload = (error as Error & { payload?: Record<string, unknown> })?.payload
         if (payload?.requiresAdminPin === true) {
@@ -2367,13 +2509,13 @@ export function FulfillmentPage() {
       setBatchRecoveryOpen(false)
       setLabelPurchaseProgress((current) => current ? { ...current, batchNumber: String(created.batch?.batchNumber || ""), message: "Queueing carrier label purchase" } : current)
       const printRequestId = crypto.randomUUID()
-      const queued = await api<{ job: ImportJob; batch?: Record<string, any>; message?: string }>(`/api/fulfillment/label-batches/${encodeURIComponent(batchId)}/process-jobs`, { method: "POST", body: JSON.stringify({ routeIds: purchaseRouteIds, printRequestId, adminPin, confirmOverLimit }) })
+      const { response: queued, reconnected } = await queueLabelPurchase(batchId, { routeIds: purchaseRouteIds, printRequestId, adminPin, confirmOverLimit })
       const jobId = String(queued.job?.id || "")
       if (!jobId) throw new Error("The background label-purchase job was not created.")
       window.localStorage.setItem("dataplus:fulfillment-label-purchase-job", jobId)
       setLabelPurchaseJobId(jobId)
       setLabelPurchaseProgress((current) => current ? { ...current, total: Number(queued.batch?.counts?.total || current.total), message: queued.message || "Shipping-label purchase queued" } : current)
-      toast.success(`${created.batch?.batchNumber || "Shipping batch"} started. You can leave this page while labels are purchased.`)
+      toast.success(reconnected ? `${created.batch?.batchNumber || "Shipping batch"} is still running. DataPlus reconnected after the gateway response was interrupted.` : `${created.batch?.batchNumber || "Shipping batch"} started. You can leave this page while labels are purchased.`)
     } catch (error) {
       consolidationPurchaseInlineRef.current = false
       setLabelPurchaseProgress((current) => current ? { ...current, active: false, message: "Label purchase stopped" } : current)
@@ -2881,7 +3023,7 @@ export function FulfillmentPage() {
         return groups
       }, new Map<string, Array<Record<string, any>>>() ).values()]
       const responses = await Promise.all(targetsByPackageOwner.map(async (packageRows: Array<Record<string, any>>) => {
-        const saved = [] as Array<{ warning?: string; affectedOrderIds?: string[]; groupId?: string; primaryOrderId?: string; groupOrderIds?: string[]; projectionUpdated?: boolean }>
+        const saved = [] as Array<{ warning?: string; affectedOrderIds?: string[]; groupId?: string; primaryOrderId?: string; groupOrderIds?: string[]; projectionUpdated?: boolean; projectionPending?: boolean }>
         const shipmentGroupId = String(packageRows[0]?.shipmentGroupId || "").trim()
         const suggestedCluster = !shipmentGroupId && packageRows.some((row) => Boolean(fulfillmentSuggestedClusterKey(row)))
         if (suggestedCluster) {
@@ -2898,7 +3040,7 @@ export function FulfillmentPage() {
             ...(candidateResult.candidates || []).map((candidate) => String(candidate.id || candidate.orderId || "").trim()),
           ].filter(Boolean))]
           if (!candidateOrderIds.length) throw new Error(`${String(owner.orderNumber || owner.orderId)} no longer has matching orders to combine.`)
-          const result = await api<{ groupId?: string; primaryOrderId?: string; orders?: Array<Record<string, any>>; projectionUpdated?: boolean }>(`/api/orders/${encodeURIComponent(String(owner.orderId || ""))}/shipment-group`, {
+          const result = await api<{ groupId?: string; primaryOrderId?: string; orders?: Array<Record<string, any>>; projectionUpdated?: boolean; projectionPending?: boolean }>(`/api/orders/${encodeURIComponent(String(owner.orderId || ""))}/shipment-group`, {
             method: "POST",
             body: JSON.stringify({ orderIds: candidateOrderIds, ...packageValues, user: "Luis" }),
           })
@@ -2909,12 +3051,13 @@ export function FulfillmentPage() {
             primaryOrderId: String(result.primaryOrderId || owner.orderId || ""),
             groupOrderIds,
             projectionUpdated: result.projectionUpdated,
+            projectionPending: result.projectionPending,
           })
           return saved
         }
         const rowsToSave = shipmentGroupId ? packageRows.slice(0, 1) : packageRows
         for (const row of rowsToSave) {
-          saved.push(await api<{ warning?: string; affectedOrderIds?: string[]; projectionUpdated?: boolean }>(`/api/orders/${encodeURIComponent(String(row.orderId))}/fulfillment-package`, {
+          saved.push(await api<{ warning?: string; affectedOrderIds?: string[]; projectionUpdated?: boolean; projectionPending?: boolean }>(`/api/orders/${encodeURIComponent(String(row.orderId))}/fulfillment-package`, {
             method: "PATCH",
             body: JSON.stringify({ routeId: row.id, ...packageValues, warehouseId: row.warehouseId, warehouseName: row.warehouseName, shipAlone: allowsIndividualOptions ? packageShipAlone : undefined, saveAsProductDefault: allowsIndividualOptions && savePackageAsDefault, saveShipAloneAsProductDefault: allowsIndividualOptions && saveShipAloneAsDefault, catalogSku: row.catalogSku || row.sku || "", user: "Luis" }),
           }))
@@ -2923,6 +3066,7 @@ export function FulfillmentPage() {
       }))
       const warning = responses.flat().map((response) => String(response.warning || "").trim()).find(Boolean)
       const projectionUpdated = responses.flat().every((response) => response.projectionUpdated !== false)
+      const projectionPending = responses.flat().some((response) => response.projectionPending === true)
       const affectedOrderIds = new Set(responses.flat().flatMap((response) => response.affectedOrderIds || []).map(String))
       const createdGroupByOrderId = new Map<string, { groupId: string; primaryOrderId: string; groupOrderIds: string[] }>()
       for (const response of responses.flat()) {
@@ -2958,7 +3102,7 @@ export function FulfillmentPage() {
       setRateReviewOverrides({})
       const packageSummary = `${packageValues.packageWeight} lb · ${packageValues.packageLength} × ${packageValues.packageWidth} × ${packageValues.packageHeight} in`
       if (warning) toast.warning(warning)
-      else if (!projectionUpdated) toast.warning(`Package saved as ${packageSummary}. The live queue is still catching up; the saved measurements will remain visible.`)
+      else if (!projectionUpdated && !projectionPending) toast.warning(`Package saved as ${packageSummary}. The live queue is still catching up; the saved measurements will remain visible.`)
       else toast.success(createdGroupByOrderId.size ? `${packageSummary} saved. ${new Set([...createdGroupByOrderId.values()].map((group) => group.groupId)).size} combined shipment${new Set([...createdGroupByOrderId.values()].map((group) => group.groupId)).size === 1 ? " is" : "s are"} ready for one shared quote.` : `${packageSummary} saved for ${targetsByPackageOwner.length} shipment${targetsByPackageOwner.length === 1 ? "" : "s"}. Ready to request rates.`)
       setPackageRow(null)
       setPackageRouteIds([])
@@ -3196,10 +3340,24 @@ export function FulfillmentPage() {
         {["ready", "all-shipments", "do-not-ship", "purchased-labels", "shipments", "exceptions"].includes(tab) && <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-md border bg-card px-3 py-2">
           <div><p className="text-sm font-medium">Queue filters</p><p className="text-xs text-muted-foreground">Filter every fulfillment queue by order type and shipping urgency.</p></div>
           <div className="flex w-full flex-wrap gap-2 sm:w-auto">
-            <Select value={salesTypeFilter} onValueChange={setSalesTypeFilter}>
+            <Select value={salesTypeFilter} onValueChange={(value) => {
+              setSalesTypeFilter(value)
+              if (value !== "tiktok_live") setLiveSessionDateFilter("all")
+              setSelectedSkuFilters(new Set())
+              setPurchasedSkuFilter("all")
+            }}>
               <SelectTrigger className="h-8 w-full sm:w-44"><Filter className="size-4" /><SelectValue /></SelectTrigger>
               <SelectContent><SelectItem value="all">All orders</SelectItem><SelectItem value="ebay_live">eBay Live orders</SelectItem><SelectItem value="tiktok_live">TikTok LIVE orders</SelectItem><SelectItem value="standard">Standard orders</SelectItem></SelectContent>
             </Select>
+            {salesTypeFilter === "tiktok_live" ? <Select value={liveSessionDateFilter} onValueChange={(value) => {
+              setLiveSessionDateFilter(value)
+              setSelectedSkuFilters(new Set())
+              setPurchasedSkuFilter("all")
+              setSelectedRouteIds(new Set())
+            }}>
+              <SelectTrigger aria-label="Filter TikTok LIVE labels by session date" className="h-8 w-full sm:w-60"><CalendarDays className="size-4" /><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All TikTok LIVE dates</SelectItem>{[...liveSessionDateOptions].sort((left, right) => right.value.localeCompare(left.value)).map((option) => <SelectItem key={option.value} value={option.value}>{fulfillmentLiveSessionDateLabel(option.label)} ({numberLabel(option.count)})</SelectItem>)}</SelectContent>
+            </Select> : null}
             <Select value={deadlineFilter} onValueChange={setDeadlineFilter}>
               <SelectTrigger className="h-8 w-full sm:w-64"><Clock3 className="size-4" /><SelectValue /></SelectTrigger>
               <SelectContent><SelectItem value="all">All ship deadlines</SelectItem><SelectItem value="at_risk">Late or verge of late shipment</SelectItem><SelectItem value="late">Late orders</SelectItem><SelectItem value="due_soon">Verge of late shipment</SelectItem><SelectItem value="on_time">On time</SelectItem></SelectContent>

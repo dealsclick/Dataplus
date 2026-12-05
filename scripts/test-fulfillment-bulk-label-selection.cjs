@@ -17,7 +17,7 @@ assert.match(appSource, /const purchaseRouteIds = inlineShipmentGroup \? inlineR
 assert.match(appSource, /onClick=\{\(\) => setBatchOpen\(true\)\}[\s\S]*Buy \$\{selectedPurchaseEligiblePackages\.length\}/, "the bulk button must open a confirmation summary before purchasing");
 assert.match(appSource, /Ready to buy[\s\S]*Skipped[\s\S]*selectedPurchaseSkippedCount/, "the purchase summary must show eligible and skipped counts");
 assert.match(appSource, /labelPurchaseProgress\?\.total \|\| selectedPurchaseEligiblePackages\.length/, "idle purchase progress must use the eligible label count");
-assert.match(appSource, /disabled=\{busy \|\| rateRefreshProgress\.active \|\| !selectedRatesCurrent \|\| !selectedPurchaseEligibleRows\.length\}/, "bulk purchase must stay disabled until the latest rate refresh completes for the current selection");
+assert.match(appSource, /disabled=\{!labelPurchaseEnabled \|\| busy \|\| rateRefreshProgress\.active \|\| !selectedRatesCurrent \|\| !selectedPurchaseEligibleRows\.length\}/, "bulk purchase must stay disabled until the latest rate refresh completes for the current selection");
 assert.match(appSource, /Refresh rates before buying/, "the disabled bulk purchase control must explain the required next step");
 assert.match(appSource, /Get latest rates for \$\{selectedRateReadyPackages\.length\}/, "the purchase dialog must offer the same latest-rate step for a single shipment");
 assert.doesNotMatch(appSource, /ratedRows\.length !== selectedRows\.length/, "an ineligible row must not block every selected label");
@@ -35,8 +35,8 @@ assert.match(appSource, /consolidationPrimaryRouteIdsRef\.current[\s\S]*reviewsB
 assert.match(appSource, /const targets = packageTargetRows\.filter/, "bulk package saves must use the records captured when the editor opened");
 assert.doesNotMatch(appSource, /purchasedFromShipmentGroup && printJobs\.length[\s\S]*setConsolidationOrder\(null\)/, "the shipment-group dialog must stay open after purchase so its print action remains available");
 
-assert.match(serverSource, /activeFulfillmentLabelBatchAssignments\(state\.batches\)/, "the server must exclude routes already assigned to an active label batch");
-assert.match(serverSource, /primaryOrderId: order\.id, primaryRouteIds/, "shipment-group creation must return only the primary combined package routes");
+assert.match(serverSource, /const activeBatchRouteIds = new Set\(\(state\.activeRouteIds \|\| \[\]\)\.map\(String\)\)/, "the server must exclude routes already assigned to an active label batch");
+assert.match(serverSource, /primaryOrderId, primaryRouteIds/, "shipment-group creation must return only the primary combined package routes");
 assert.match(serverSource, /rows = rows\.filter\(\(row\) => row\.status === "rated"\)/, "the server must retain only rated rows when creating a purchase batch");
 assert.match(serverSource, /routeIds: eligibleRouteIds/, "the purchase worker must receive only routes still eligible in the saved batch");
 

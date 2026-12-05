@@ -27,8 +27,15 @@ assert.doesNotMatch(rateMutation, /listOrders\(\{ limit: 5000/);
 const labelBatch = section('url.pathname === "/api/fulfillment/label-batches"', 'parts[2] === "label-batches" && parts[3] && parts[4] === "rows"');
 assert.match(labelBatch, /readOrdersByFulfillmentRouteIds\(routeIds\)/);
 assert.match(labelBatch, /readFulfillmentPurchaseOrdersForOrders\(orders\)/);
+assert.match(labelBatch, /readFulfillmentLabelBatchCreationState\(requestedBatchNumber, routeIds\)/);
 assert.doesNotMatch(labelBatch, /listOrders\(\{ limit: 5000/);
 assert.doesNotMatch(labelBatch, /listPurchaseOrders\(\{ limit: 5000/);
+
+const labelBatchCreationState = section("async function readFulfillmentLabelBatchCreationState", "async function readFulfillmentSnapshotOperationsState");
+assert.match(labelBatchCreationState, /readActiveFulfillmentLabelBatchRouteIds\(routeIds\)/);
+assert.doesNotMatch(labelBatchCreationState, /listFulfillmentLabelBatchProjectionRows/);
+assert.match(database, /async function readActiveFulfillmentLabelBatchRouteIds/);
+assert.match(database, /batch_rows\.route_ids && \$1::text\[\]/);
 
 const manifestRoute = section('url.pathname === "/api/fulfillment/manifests"', 'parts[0] === "api" && parts[1] === "fulfillment" && parts[2] === "manifests"');
 assert.match(manifestRoute, /listManifestShipments\(\{ carrier, shipDate \}\)/);

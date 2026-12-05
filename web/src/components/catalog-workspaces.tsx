@@ -459,11 +459,11 @@ function CategoryRequirementsDataTable({ channel, attributes, mappings, onChange
   return <div className="rounded-md border"><div className="flex flex-wrap items-center justify-between gap-3 border-b p-3"><div><p className="text-sm font-medium capitalize">{channel} requirements</p><p className="text-xs text-muted-foreground">{numberLabel(attributes.length)} taxonomy fields. Values are saved only when you save this channel.</p></div><div className="relative"><Search className="absolute left-2.5 top-2.5 size-4 text-muted-foreground" /><Input className="h-9 w-56 pl-9" value={globalFilter} onChange={(event) => setGlobalFilter(event.target.value)} placeholder="Filter requirements" /></div></div><div className="overflow-x-auto"><Table><TableHeader>{table.getHeaderGroups().map((group) => <TableRow key={group.id}>{group.headers.map((header) => <TableHead key={header.id}>{header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())}</TableHead>)}</TableRow>)}</TableHeader><TableBody>{table.getRowModel().rows.map((row) => <TableRow key={row.id}>{row.getVisibleCells().map((cell) => <TableCell key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</TableCell>)}</TableRow>)}{!table.getRowModel().rows.length && <TableRow><TableCell colSpan={4} className="py-8 text-center text-sm text-muted-foreground">{attributes.length ? "No requirements match this filter." : `This ${channel} taxonomy has no channel-specific attributes.`}</TableCell></TableRow>}</TableBody></Table></div></div>
 }
 
-function CategoryMappingLockControl({ channel, mapping, busy, onChange }: { channel: "shopify" | "ebay"; mapping: CategoryChannelMapping; busy: boolean; onChange: (locked: boolean) => Promise<boolean> }) {
+function CategoryMappingLockControl({ channel, mapping, busy, onChange }: { channel: "shopify" | "ebay" | "tiktok"; mapping: CategoryChannelMapping; busy: boolean; onChange: (locked: boolean) => Promise<boolean> }) {
   const [unlockOpen, setUnlockOpen] = useState(false)
   const locked = mapping.locked === true
   const hasMapping = Boolean(mapping.categoryId || mapping.categoryPath)
-  const channelLabel = channel === "shopify" ? "Shopify / Google" : "eBay"
+  const channelLabel = channel === "shopify" ? "Shopify / Google" : channel === "tiktok" ? "TikTok" : "eBay"
   return <div className={cn("flex flex-wrap items-center justify-between gap-3 rounded-md border p-3", locked ? "border-emerald-500/30 bg-emerald-500/5" : "border-amber-500/30 bg-amber-500/5")}>
     <div className="flex min-w-0 items-start gap-3">
       <div className={cn("grid size-9 shrink-0 place-items-center rounded-md", locked ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" : "bg-amber-500/15 text-amber-700 dark:text-amber-300")}>{locked ? <LockKeyhole className="size-4" /> : <UnlockKeyhole className="size-4" />}</div>
@@ -628,14 +628,17 @@ export function CategoriesWorkspace({ categoryId = "", standalone = false, initi
   const [saving, setSaving] = useState(false)
   const [editing, setEditing] = useState(false)
   const [rebuilding, setRebuilding] = useState(false)
-  const [profileTab, setProfileTab] = useState(new URLSearchParams(window.location.search).get("channel") === "walmart" ? "walmart" : "overview")
+  const requestedProfileTab = new URLSearchParams(window.location.search).get("channel") || ""
+  const [profileTab, setProfileTab] = useState(["shopify", "ebay", "walmart", "tiktok"].includes(requestedProfileTab) ? requestedProfileTab : "overview")
   const [shopifyQuery, setShopifyQuery] = useState("")
   const [shopifyResults, setShopifyResults] = useState<CategoryChannelMapping[]>([])
   const [ebayQuery, setEbayQuery] = useState("")
   const [ebayResults, setEbayResults] = useState<CategoryChannelMapping[]>([])
+  const [tiktokQuery, setTiktokQuery] = useState("")
+  const [tiktokResults, setTiktokResults] = useState<CategoryChannelMapping[]>([])
   const [ebaySearchMessage, setEbaySearchMessage] = useState("")
   const [ebaySearchWarning, setEbaySearchWarning] = useState("")
-  const [taxonomyLoading, setTaxonomyLoading] = useState<"shopify" | "ebay" | "">("")
+  const [taxonomyLoading, setTaxonomyLoading] = useState<"shopify" | "ebay" | "tiktok" | "">("")
   const [channelRequirements, setChannelRequirements] = useState<Record<string, CategoryAttribute[]>>({})
   const [requirementsLoading, setRequirementsLoading] = useState<Record<string, boolean>>({})
   const [ebayAutoMapOpen, setEbayAutoMapOpen] = useState(false)
@@ -767,7 +770,7 @@ export function CategoriesWorkspace({ categoryId = "", standalone = false, initi
     setProfile((current) => current ? { ...current, ...update } : current)
   }
 
-  function applySavedMapping(channel: "shopify" | "ebay", nextMapping: CategoryChannelMapping) {
+  function applySavedMapping(channel: "shopify" | "ebay" | "tiktok", nextMapping: CategoryChannelMapping) {
     setProfile((current) => current ? {
       ...current,
       mappings: { ...(current.mappings || {}), [channel]: { ...nextMapping } },
@@ -883,10 +886,10 @@ export function CategoriesWorkspace({ categoryId = "", standalone = false, initi
     return save({ status: profile.status, owner: profile.owner, notes: profile.notes })
   }
 
-  async function saveChannel(channel: "shopify" | "ebay", refresh = true) {
+  async function saveChannel(channel: "shopify" | "ebay" | "tiktok", refresh = true) {
     if (!profile) return false
     const saved = await save({ channel, mapping: profile.mappings?.[channel] || {}, smartCollection: channel === "shopify" ? profile.smartCollection : undefined })
-    if (saved && refresh && profile.mappings?.[channel]?.categoryId) openCategoryRefresh(channel)
+    if (saved && refresh && channel !== "tiktok" && profile.mappings?.[channel]?.categoryId) openCategoryRefresh(channel)
     return saved
   }
 
@@ -894,17 +897,18 @@ export function CategoriesWorkspace({ categoryId = "", standalone = false, initi
     if (selected) setProfile(categoryProfileFrom(selected))
     setShopifyResults([])
     setEbayResults([])
+    setTiktokResults([])
     setEditing(false)
   }
 
   async function saveActiveSection() {
-    const saved = profileTab === "shopify" || profileTab === "ebay"
+    const saved = profileTab === "shopify" || profileTab === "ebay" || profileTab === "tiktok"
       ? await saveChannel(profileTab)
       : await saveOverview()
     if (saved) setEditing(false)
   }
 
-  async function setMappingLock(channel: "shopify" | "ebay", locked: boolean) {
+  async function setMappingLock(channel: "shopify" | "ebay" | "tiktok", locked: boolean) {
     if (!profile?.id && !profile?.categoryId) return false
     setSaving(true)
     try {
@@ -1087,8 +1091,8 @@ export function CategoriesWorkspace({ categoryId = "", standalone = false, initi
     if (failed) toast.error(`${numberLabel(failed)} category refresh jobs could not be queued.`)
   }
 
-  async function searchTaxonomy(channel: "shopify" | "ebay") {
-    const value = channel === "shopify" ? shopifyQuery : ebayQuery
+  async function searchTaxonomy(channel: "shopify" | "ebay" | "tiktok") {
+    const value = channel === "shopify" ? shopifyQuery : channel === "ebay" ? ebayQuery : tiktokQuery
     if (!value.trim()) return
     setTaxonomyLoading(channel)
     if (channel === "ebay") {
@@ -1097,7 +1101,9 @@ export function CategoriesWorkspace({ categoryId = "", standalone = false, initi
     }
     try {
       const result = await api<{ categories?: CategoryChannelMapping[]; message?: string; warning?: string }>(`/api/channel-taxonomies/${channel}/categories?q=${encodeURIComponent(value)}&limit=12${channel === "ebay" ? "&live=0" : ""}`)
-      channel === "shopify" ? setShopifyResults(result.categories || []) : setEbayResults(result.categories || [])
+      if (channel === "shopify") setShopifyResults(result.categories || [])
+      else if (channel === "ebay") setEbayResults(result.categories || [])
+      else setTiktokResults(result.categories || [])
       if (channel === "ebay") {
         setEbaySearchMessage(result.message || "")
         setEbaySearchWarning(result.warning || "")
@@ -1272,13 +1278,13 @@ export function CategoriesWorkspace({ categoryId = "", standalone = false, initi
     <div className={standalone ? "grid gap-5" : "grid gap-5 xl:grid-cols-[minmax(280px,0.72fr)_minmax(0,1.8fr)]"}>
       {!standalone && <Card className="h-fit xl:sticky xl:top-4"><CardHeader className="gap-3 border-b pb-4"><div><CardTitle className="text-sm">Main category index</CardTitle><CardDescription>{numberLabel(categories.length)} categories. Search changes the list only; it never changes catalog data.</CardDescription></div><div className="relative"><Search className="absolute left-2.5 top-2.5 size-4 text-muted-foreground" /><Input className="pl-9" placeholder="Search categories" value={query} onChange={(event) => setQuery(event.target.value)} /></div></CardHeader><CardContent className="max-h-[calc(100vh-20rem)] overflow-y-auto p-2">{loading ? <div className="grid gap-2 p-2"><Skeleton className="h-16" /><Skeleton className="h-16" /><Skeleton className="h-16" /></div> : visibleCategories.map((category) => { const id = category.id || category.categoryId || ""; const active = id === selectedId; return <button key={id} onClick={() => setSelectedId(id)} className={`grid w-full gap-1 rounded-md px-3 py-3 text-left transition-colors ${active ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`}><div className="flex items-start justify-between gap-2"><span className="line-clamp-2 text-sm font-medium">{category.name}</span><Badge variant={active ? "secondary" : "outline"} className="shrink-0 text-[10px]">{numberLabel(category.productCount)}</Badge></div><div className={`flex items-center gap-2 text-xs ${active ? "text-primary-foreground/75" : "text-muted-foreground"}`}><span>{category.status?.replace(/_/g, " ")}</span><span>{numberLabel(category.mappingCount)} channel maps</span></div></button>})}{!loading && !visibleCategories.length && <p className="p-6 text-center text-sm text-muted-foreground">No categories match this search.</p>}</CardContent></Card>}
       <Card>{!profile ? <CardContent className="p-10 text-center text-sm text-muted-foreground">{loading ? "Loading category profile..." : "This category was not found."}</CardContent> : <><CardHeader className="gap-4 border-b"><div className="flex flex-wrap items-start justify-between gap-3"><div><div className="mb-2 flex flex-wrap items-center gap-2"><Badge>{profile.status?.replace(/_/g, " ") || "Needs review"}</Badge>{profile.lifecycle && <Badge variant="outline">{profile.lifecycle}</Badge>}<Badge variant="outline">{numberLabel(profile.productCount)} products</Badge>{(profileTab === "shopify" || profileTab === "ebay") && <Badge variant={mapping(profileTab).locked ? "secondary" : "outline"}>{mapping(profileTab).locked ? <LockKeyhole className="mr-1 size-3" /> : <UnlockKeyhole className="mr-1 size-3" />}{mapping(profileTab).locked ? `${profileTab} locked` : `${profileTab} unlocked`}</Badge>}{editing && <Badge className="bg-blue-600 text-white hover:bg-blue-600">Editing</Badge>}</div><CardTitle className="text-lg">{profile.name}</CardTitle><CardDescription className="mt-1">Main category and product type authority. Products inherit this profile, then each channel receives its mapped taxonomy and requirements.</CardDescription></div><div className="flex flex-wrap gap-2">{!standalone && <Button variant="outline" size="sm" asChild><a href={`/categories/${encodeURIComponent(profile.id || profile.categoryId || "")}`}>Open full profile</a></Button>}{["shopify", "ebay", "walmart"].includes(profileTab) ? null : editing ? <><Button variant="outline" size="sm" onClick={cancelEditing} disabled={saving}>Cancel</Button><Button size="sm" onClick={() => void saveActiveSection()} disabled={saving}>{saving ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />} Save changes</Button></> : <Button size="sm" onClick={() => setEditing(true)}><Pencil className="size-4" /> Edit category</Button>}</div></div>{!["shopify", "ebay", "walmart"].includes(profileTab) && <div className="grid gap-2 sm:grid-cols-3"><div className="rounded-md border p-3"><p className="text-xs text-muted-foreground">Active products</p><p className="mt-1 text-lg font-semibold">{numberLabel(profile.activeProductCount)}</p></div><div className="rounded-md border p-3"><p className="text-xs text-muted-foreground">In stock</p><p className="mt-1 text-lg font-semibold">{numberLabel(profile.stockProductCount)}</p></div><div className="rounded-md border p-3"><p className="text-xs text-muted-foreground">Vendor paths mapped</p><p className="mt-1 text-lg font-semibold">{numberLabel(profile.sourceMappingCount)}</p></div></div>}</CardHeader>
-        <CardContent className="p-0"><Tabs value={standalone ? profileTab : "overview"} onValueChange={setProfileTab}><div className={standalone ? "overflow-x-auto border-b px-4" : "hidden"}><TabsList className="h-12 min-w-max bg-transparent p-0"><TabsTrigger value="overview" className="text-xs">Overview</TabsTrigger><TabsTrigger value="shopify" className="gap-2 text-xs">Shopify<MappingIndicator channel="Shopify" mapped={Boolean(selected?.mappings?.shopify?.categoryId)} /></TabsTrigger><TabsTrigger value="ebay" className="gap-2 text-xs">eBay<MappingIndicator channel="eBay" mapped={Boolean(selected?.mappings?.ebay?.categoryId)} /></TabsTrigger>{categoryScope === "main" && <TabsTrigger value="walmart" className="gap-2 text-xs">Walmart<MappingIndicator channel="Walmart" mapped={Boolean(selected?.mappings?.walmart?.categoryId)} /></TabsTrigger>}<TabsTrigger value="attributes" className="text-xs">Attributes</TabsTrigger><TabsTrigger value="defaults" className="text-xs">Defaults</TabsTrigger><TabsTrigger value="collection" className="text-xs">Collection</TabsTrigger><TabsTrigger value="lifecycle" className="text-xs">Lifecycle</TabsTrigger></TabsList></div>
+        <CardContent className="p-0"><Tabs value={standalone ? profileTab : "overview"} onValueChange={setProfileTab}><div className={standalone ? "overflow-x-auto border-b px-4" : "hidden"}><TabsList className="h-12 min-w-max bg-transparent p-0"><TabsTrigger value="overview" className="text-xs">Overview</TabsTrigger><TabsTrigger value="shopify" className="gap-2 text-xs">Shopify<MappingIndicator channel="Shopify" mapped={Boolean(selected?.mappings?.shopify?.categoryId)} /></TabsTrigger><TabsTrigger value="ebay" className="gap-2 text-xs">eBay<MappingIndicator channel="eBay" mapped={Boolean(selected?.mappings?.ebay?.categoryId)} /></TabsTrigger><TabsTrigger value="tiktok" className="gap-2 text-xs">TikTok<MappingIndicator channel="TikTok" mapped={Boolean(selected?.mappings?.tiktok?.categoryId)} /></TabsTrigger>{categoryScope === "main" && <TabsTrigger value="walmart" className="gap-2 text-xs">Walmart<MappingIndicator channel="Walmart" mapped={Boolean(selected?.mappings?.walmart?.categoryId)} /></TabsTrigger>}<TabsTrigger value="attributes" className="text-xs">Attributes</TabsTrigger><TabsTrigger value="defaults" className="text-xs">Defaults</TabsTrigger><TabsTrigger value="collection" className="text-xs">Collection</TabsTrigger><TabsTrigger value="lifecycle" className="text-xs">Lifecycle</TabsTrigger></TabsList></div>
           <TabsContent value="overview" className="m-0 p-5"><CategoryMappingOverview mappings={selected?.mappings} /><div className="grid gap-5 lg:grid-cols-2"><section className="grid gap-4"><div className="grid gap-2"><Label>Status</Label><Select disabled={!editing} value={profile.status || "needs_review"} onValueChange={(value) => updateProfile({ status: value })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="needs_review">Needs review</SelectItem><SelectItem value="mapped">Mapped</SelectItem><SelectItem value="approved">Approved</SelectItem><SelectItem value="inactive">Inactive</SelectItem></SelectContent></Select></div><div className="grid gap-2"><Label>Category owner</Label><Input disabled={!editing} value={profile.owner || ""} onChange={(event) => updateProfile({ owner: event.target.value })} placeholder="Responsible team member" /></div><div className="grid gap-2"><Label>Internal notes</Label><Textarea disabled={!editing} value={profile.notes || ""} onChange={(event) => updateProfile({ notes: event.target.value })} placeholder="Why this category is configured this way" /></div>{!editing && <p className="text-xs text-muted-foreground">Select Edit category to change the status, owner, or notes.</p>}</section><section className="grid content-start gap-4 rounded-md border p-4"><div><p className="text-sm font-medium">Product type model</p><p className="mt-1 text-xs text-muted-foreground">This main category is the product type. There is no second editable product-type list to drift from the catalog hierarchy.</p></div><div className="rounded-md bg-muted/50 p-3"><p className="text-xs text-muted-foreground">Shopify product type</p><p className="mt-1 text-sm font-medium">{profile.smartCollection?.productType || profile.name}</p></div><div><p className="mb-2 text-xs text-muted-foreground">Mapped channels</p><div className="flex flex-wrap gap-2">{mappedChannels.length ? mappedChannels.map((channel) => <Badge key={channel} variant="outline">{channel}</Badge>) : <span className="text-sm text-muted-foreground">No channel taxonomies mapped yet.</span>}</div></div><div><p className="mb-2 text-xs text-muted-foreground">Required marketplace attributes</p><div className="flex flex-wrap gap-2">{required.length ? required.slice(0, 10).map((name) => <Badge key={name} variant="secondary">{name}</Badge>) : <span className="text-sm text-muted-foreground">Requirements will appear after mapping and synchronization.</span>}</div></div></section></div></TabsContent>
           <TabsContent value="walmart" className="m-0 min-w-0 p-4"><WalmartCategoryMapping key={profile.name} category={profile.name || ""} onSaved={() => void load()} /></TabsContent>
-          {(["shopify", "ebay"] as const).map(channel => {
+          {(["shopify", "ebay", "tiktok"] as const).map(channel => {
             const current = mapping(channel)
-            const results = channel === "shopify" ? shopifyResults : ebayResults
-            const label = channel === "shopify" ? "Shopify" : "eBay"
+            const results = channel === "shopify" ? shopifyResults : channel === "ebay" ? ebayResults : tiktokResults
+            const label = channel === "shopify" ? "Shopify" : channel === "ebay" ? "eBay" : "TikTok"
             const dirty = JSON.stringify(current) !== JSON.stringify(selected?.mappings?.[channel] || {})
             const taxonomyChanged = current.categoryId !== selected?.mappings?.[channel]?.categoryId
             return <TabsContent key={channel} value={channel} className="m-0 min-w-0 p-4">
@@ -1289,32 +1295,34 @@ export function CategoriesWorkspace({ categoryId = "", standalone = false, initi
                   setChannelRequirements(value => ({ ...value, [channel]: [] }))
                   updateMapping(channel, { categoryId: row.id, categoryPath: row.path, taxonomyVersion: row.taxonomyVersion || "", ...(channel === "shopify" ? { categoryHandle: row.categoryHandle || "", googleCategory: row.googleCategory || null, attributes: [] } : {}) })
                 }}
-                review={<PendingCategorySuggestionCard profile={profile} channel={channel} onApplied={next => { applySavedMapping(channel, next); openCategoryRefresh(channel) }} />}
+                review={channel === "tiktok" ? <p role="status" className="text-xs text-muted-foreground">Map this DataPlus product type to an available TikTok leaf category. Automatic launch recommendations also save valid product-type mappings here.</p> : <PendingCategorySuggestionCard profile={profile} channel={channel} onApplied={next => { applySavedMapping(channel, next); openCategoryRefresh(channel) }} />}
                 dirty={dirty} locked={current.locked} busy={saving} searching={taxonomyLoading === channel}
-                query={channel === "shopify" ? shopifyQuery : ebayQuery} onQuery={channel === "shopify" ? setShopifyQuery : setEbayQuery} onSearch={() => void searchTaxonomy(channel)}
+                query={channel === "shopify" ? shopifyQuery : channel === "ebay" ? ebayQuery : tiktokQuery} onQuery={channel === "shopify" ? setShopifyQuery : channel === "ebay" ? setEbayQuery : setTiktokQuery} onSearch={() => void searchTaxonomy(channel)}
                 results={results.map(result => ({ id: result.categoryId || result.id || "", path: result.categoryPath || result.fullName || result.name || "" }))}
                 onSelect={id => {
                   const result = results.find(row => (row.categoryId || row.id) === id)
                   if (!result) return
                   setChannelRequirements(value => ({ ...value, [channel]: [] }))
                   updateMapping(channel, { categoryId: id, categoryPath: result.categoryPath || result.fullName || result.name || id, taxonomyVersion: result.taxonomyVersion || "", ...(channel === "shopify" ? { categoryHandle: result.categoryHandle || result.handle || "", googleCategory: result.googleCategory || null, attributes: result.attributes || [] } : {}) })
-                  if (channel === "shopify") setShopifyResults([]); else setEbayResults([])
+                  if (channel === "shopify") setShopifyResults([]); else if (channel === "ebay") setEbayResults([]); else setTiktokResults([])
                 }}
                 onDiscard={() => setProfile(value => value ? { ...value, mappings: { ...value.mappings, [channel]: { ...(selected?.mappings?.[channel] || {}) } } } : value)}
-                onSave={() => void saveChannel(channel, false)} onSaveAndUpdate={() => void saveChannel(channel, true)}
+                onSave={() => void saveChannel(channel, false)} onSaveAndUpdate={channel === "tiktok" ? undefined : () => void saveChannel(channel, true)}
                 lastRefresh={current.lastRefreshAt ? dateLabel(current.lastRefreshAt) : undefined}
-                notice={current.locked ? <p className="text-xs text-muted-foreground">Protected mapping. Unlock under Protection & review before selecting a replacement.</p> : channel === "ebay" && (ebaySearchMessage || ebaySearchWarning) ? <p role="status" className="text-xs text-amber-800 dark:text-amber-200">{ebaySearchMessage || ebaySearchWarning}</p> : undefined}>
+                notice={current.locked ? <p className="text-xs text-muted-foreground">Protected mapping. Unlock under Protection & review before selecting a replacement.</p> : channel === "ebay" && (ebaySearchMessage || ebaySearchWarning) ? <p role="status" className="text-xs text-amber-800 dark:text-amber-200">{ebaySearchMessage || ebaySearchWarning}</p> : channel === "tiktok" ? <p role="status" className="text-xs text-muted-foreground">TikTok categories are cached locally for fast browsing and refreshed from the connected shop. Launch still asks TikTok for a current recommendation before creating a product.</p> : undefined}>
                 {channel === "shopify" && <section className="grid gap-4 sm:grid-cols-2">
                   <div className="grid gap-2"><Label>Collection handle</Label><Input value={current.collectionHandle || ""} onChange={event => updateMapping(channel, { collectionHandle: event.target.value })} /></div>
                   <div className="grid min-w-0 gap-2"><Label>Google category reference</Label><p className="text-xs [overflow-wrap:anywhere]">{current.googleCategory?.breadcrumb || current.googleCategory?.fullName || "Not mapped"}</p><ChannelCategoryPicker key={`google:${profile.name}`} channel="Google" localCategory={profile.name || ""} selectedId={current.googleCategory?.id} savedId={selected?.mappings?.shopify?.googleCategory?.id} disabled={saving} readOnly={current.locked} onUnlock={() => setMappingLock("shopify", false)} onSelect={row => updateMapping(channel, { googleCategory: { id: row.id, breadcrumb: row.path, fullName: row.path } })} /></div>
                 </section>}
-                <section className="min-w-0">
+                {channel !== "tiktok" ? <section className="min-w-0">
                   <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><h4 className="text-sm font-semibold">Category requirements</h4><Button variant="outline" size="sm" onClick={() => void loadChannelRequirements(channel)} disabled={requirementsLoading[channel] || !current.categoryId || taxonomyChanged}><RefreshCw className={requirementsLoading[channel] ? "size-4 animate-spin" : "size-4"} /> Refresh requirements</Button></div>
                   {taxonomyChanged ? <p className="py-4 text-xs text-muted-foreground">Requirements available after saving the selected category.</p> : !current.categoryId ? <p className="py-4 text-xs text-muted-foreground">No category selected.</p> : requirementsLoading[channel] ? <Skeleton className="h-24" /> : <div className="min-w-0 overflow-x-auto"><CategoryRequirementsDataTable channel={channel} attributes={channelRequirements[channel] || current.attributes || []} mappings={current.attributeMappings || []} onChange={next => updateMapping(channel, { attributeMappings: next })} /></div>}
-                </section>
+                </section> : <Alert><Database className="size-4" /><AlertTitle>TikTok category source</AlertTitle><AlertDescription>The connected shop's US v2 category tree is stored locally for fast mapping. TikTok category recommendations are checked again during launch so retired or restricted categories are not reused silently.</AlertDescription></Alert>}
                 <details className="min-w-0 border-t pt-3"><summary className="cursor-pointer text-xs font-medium">Protection & review</summary><div className="mt-3 grid min-w-0 gap-3">
                   <CategoryMappingLockControl channel={channel} mapping={current} busy={saving} onChange={locked => setMappingLock(channel, locked)} />
-                  <DavidCategoryReviewCard profile={profile} channel={channel} scope={categoryScope} onApplied={next => { applySavedMapping(channel, next); openCategoryRefresh(channel) }} />
+                  {channel === "tiktok"
+                    ? <p className="text-xs text-muted-foreground">TikTok launch recommendations verify the saved category against the connected shop before publishing.</p>
+                    : <DavidCategoryReviewCard profile={profile} channel={channel} scope={categoryScope} onApplied={next => { applySavedMapping(channel, next); openCategoryRefresh(channel) }} />}
                 </div></details>
               </CategoryMappingWorkspace>
             </TabsContent>

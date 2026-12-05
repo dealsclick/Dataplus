@@ -5582,6 +5582,40 @@ async function listFulfillmentLabelBatchProjectionRows() {
   return result.rows.map((row) => row.data).filter(Boolean);
 }
 
+async function readActiveFulfillmentLabelBatchRouteIds(routeIds = []) {
+  const client = getPool();
+  if (!client) return [];
+  await initRelationalSchema();
+  const ids = [...new Set((Array.isArray(routeIds) ? routeIds : [routeIds])
+    .map((value) => String(value || "").trim())
+    .filter(Boolean))];
+  if (!ids.length) return [];
+  const result = await client.query(`
+    select distinct assigned.route_id
+    from fulfillment_label_batch_rows batch_rows
+    join fulfillment_label_batches batches on batches.batch_id = batch_rows.batch_id
+    cross join lateral unnest(
+      case
+        when cardinality(batch_rows.route_ids) > 0 then batch_rows.route_ids
+        when batch_rows.route_id is not null then array[batch_rows.route_id]
+        else array[]::text[]
+      end
+    ) assigned(route_id)
+    where (batch_rows.route_ids && $1::text[] or batch_rows.route_id = any($1::text[]))
+      and assigned.route_id = any($1::text[])
+      and lower(coalesce(batches.phase, 'rates')) = 'purchase'
+      and lower(coalesce(batches.status, '')) <> all($2::text[])
+      and lower(coalesce(batch_rows.status, 'queued')) = any($3::text[])
+      and batch_rows.released_at is null
+      and coalesce(batch_rows.row_payload->>'releasedAt', '') = ''
+  `, [
+    ids,
+    ["failed", "canceled", "cancelled", "voided"],
+    ["queued", "rated", "processing", "label_pending", "purchased"]
+  ]);
+  return result.rows.map((row) => String(row.route_id || "")).filter(Boolean);
+}
+
 async function readFulfillmentBatchesByOrderIds(orderIds = []) {
   const client = getPool();
   if (!client) return [];
@@ -5703,6 +5737,132 @@ async function listFulfillmentShippingBatches(options = {}) {
   return { batches: await hydrateFulfillmentBatches(client, rows.rows), total: Number(count.rows[0]?.total || 0), page, pageSize };
 }
 
+async function listFulfillmentShippingBatchSummaries(options = {}) {
+  const client = getPool();
+  if (!client) return { batches: [], total: 0, page: 1, pageSize: 25 };
+  await initRelationalSchema();
+  const page = Math.max(1, Number(options.page || 1));
+  const pageSize = Math.min(100, Math.max(10, Number(options.pageSize || 25)));
+  const query = String(options.query || "").trim().toLowerCase();
+  const terms = parseSearchTerms(query);
+  const params = [];
+  const bind = (value) => { params.push(value); return `$${params.length}`; };
+  const filters = [`(
+    coalesce(batches.phase, 'rates') = 'purchase'
+    or exists (
+      select 1
+      from fulfillment_label_batch_rows batch_rows
+      where batch_rows.batch_id = batches.batch_id
+        and coalesce(batch_rows.status, '') = any(array['purchased','label_pending','processing','failed'])
+    )
+  )`];
+  if (terms.length > 1) {
+    const termsParam = bind(terms);
+    filters.push(`exists (
+      select 1 from unnest(${termsParam}::text[]) as search_term(value)
+      where lower(coalesce(batches.batch_number, '')) = search_term.value
+        or exists (
+          select 1
+          from fulfillment_label_batch_rows search_row
+          where search_row.batch_id = batches.batch_id
+            and (
+              lower(coalesce(search_row.order_number, '')) = search_term.value
+              or lower(coalesce(search_row.order_id, '')) = search_term.value
+              or lower(coalesce(search_row.customer, '')) = search_term.value
+              or exists (select 1 from unnest(search_row.skus) sku(value) where lower(sku.value) = search_term.value)
+            )
+        )
+    )`);
+  } else if (query) {
+    const queryParam = bind(`%${query}%`);
+    filters.push(`(
+      lower(coalesce(batches.batch_number, '')) like ${queryParam}
+      or exists (
+        select 1
+        from fulfillment_label_batch_rows search_row
+        where search_row.batch_id = batches.batch_id
+          and (
+            lower(coalesce(search_row.order_number, '')) like ${queryParam}
+            or lower(coalesce(search_row.order_id, '')) like ${queryParam}
+            or lower(coalesce(search_row.customer, '')) like ${queryParam}
+            or exists (select 1 from unnest(search_row.skus) sku(value) where lower(sku.value) like ${queryParam})
+          )
+      )
+    )`);
+  }
+  const where = filters.join(" and ");
+  const countParams = [...params];
+  const limitParam = bind(pageSize);
+  const offsetParam = bind((page - 1) * pageSize);
+  const [rows, count] = await Promise.all([
+    client.query(`
+      select batches.*,
+        count(batch_rows.row_key)::int as row_count,
+        count(batch_rows.row_key) filter (where lower(coalesce(batch_rows.status, '')) = 'purchased')::int as purchased_count,
+        count(batch_rows.row_key) filter (where lower(coalesce(batch_rows.status, '')) = 'failed')::int as failed_count,
+        count(batch_rows.row_key) filter (where lower(coalesce(batch_rows.status, '')) = 'rated')::int as rated_count,
+        count(batch_rows.row_key) filter (where lower(coalesce(batch_rows.status, '')) = 'queued')::int as queued_count,
+        count(distinct coalesce(nullif(batch_rows.order_id, ''), nullif(batch_rows.order_number, '')))
+          filter (where coalesce(nullif(batch_rows.order_id, ''), nullif(batch_rows.order_number, '')) is not null)::int as order_count,
+        coalesce(sum(batch_rows.shipping_cost) filter (where lower(coalesce(batch_rows.status, '')) = 'purchased'), 0)::numeric as shipping_cost
+      from fulfillment_label_batches batches
+      left join fulfillment_label_batch_rows batch_rows on batch_rows.batch_id = batches.batch_id
+      where ${where}
+      group by batches.batch_id
+      order by batches.created_at desc, batches.batch_id desc
+      limit ${limitParam} offset ${offsetParam}
+    `, params),
+    client.query(`select count(*)::int as total from fulfillment_label_batches batches where ${where}`, countParams)
+  ]);
+  const ids = rows.rows.map((row) => String(row.batch_id || "")).filter(Boolean);
+  const carrierRows = ids.length ? await client.query(`
+    select batch_id,
+      coalesce(nullif(row_payload#>>'{selectedRate,carrier}', ''), 'Unknown') as carrier,
+      count(*)::int as label_count
+    from fulfillment_label_batch_rows
+    where batch_id = any($1::text[])
+      and lower(coalesce(status, '')) = 'purchased'
+    group by batch_id, coalesce(nullif(row_payload#>>'{selectedRate,carrier}', ''), 'Unknown')
+    order by batch_id, label_count desc, carrier
+  `, [ids]) : { rows: [] };
+  const carriersByBatch = new Map();
+  for (const row of carrierRows.rows) {
+    if (!carriersByBatch.has(row.batch_id)) carriersByBatch.set(row.batch_id, []);
+    carriersByBatch.get(row.batch_id).push([row.carrier, Number(row.label_count || 0)]);
+  }
+  const batches = rows.rows.map((row) => {
+    const batch = fulfillmentBatchFromStorage(row);
+    const additionalLabels = Array.isArray(batch.additionalLabels) ? batch.additionalLabels : [];
+    const additionalCost = additionalLabels.reduce((sum, label) => sum + Number(label?.shippingCost || 0), 0);
+    const carrierBreakdown = [...(carriersByBatch.get(row.batch_id) || [])];
+    for (const label of additionalLabels) {
+      const carrier = String(label?.carrier || "Unknown").trim() || "Unknown";
+      const current = carrierBreakdown.find((entry) => entry[0] === carrier);
+      if (current) current[1] += 1;
+      else carrierBreakdown.push([carrier, 1]);
+    }
+    carrierBreakdown.sort((left, right) => right[1] - left[1] || String(left[0]).localeCompare(String(right[0])));
+    return {
+      ...batch,
+      rows: [],
+      counts: {
+        total: Number(row.row_count || 0),
+        purchased: Number(row.purchased_count || 0),
+        failed: Number(row.failed_count || 0),
+        rated: Number(row.rated_count || 0),
+        queued: Number(row.queued_count || 0)
+      },
+      summary: {
+        labelCount: Number(row.purchased_count || 0) + additionalLabels.length,
+        orderCount: Number(row.order_count || 0),
+        shippingCost: Number(row.shipping_cost || 0) + additionalCost,
+        carrierBreakdown
+      }
+    };
+  });
+  return { batches, total: Number(count.rows[0]?.total || 0), page, pageSize };
+}
+
 async function readFulfillmentConsoleProjectionPage(viewKey, options = {}) {
   const client = getPool();
   if (!client) return null;
@@ -5733,6 +5893,9 @@ async function readFulfillmentConsoleProjectionPage(viewKey, options = {}) {
     const tiktokLiveExpression = `(lower(coalesce(data->>'isTikTokLive', 'false')) = 'true' or lower(coalesce(data->>'salesOrigin', '')) = 'tiktok_live')`;
     if (options.salesType === "tiktok_live") filters.push(tiktokLiveExpression);
     else filters.push(options.salesType === "ebay_live" ? ebayLiveExpression : `not (${ebayLiveExpression} or ${tiktokLiveExpression})`);
+  }
+  if (options.liveSessionDate && options.liveSessionDate !== "all") {
+    filters.push(`coalesce(data->>'liveSessionDate', '') = ${bind(String(options.liveSessionDate).slice(0, 10))}`);
   }
   if (options.allocation && options.allocation !== "all") filters.push(`coalesce(data->>'allocationStatus', 'unallocated') = ${bind(String(options.allocation))}`);
   if (options.consolidation === "candidates") filters.push(`coalesce(nullif(data->'shipmentConsolidation'->>'candidateCount', '')::int, 0) > 0`);
@@ -5853,17 +6016,33 @@ async function readFulfillmentConsoleProjectionFacets(viewKey, options = {}) {
   if (!client) return {};
   await initRelationalSchema();
   const normalizedView = String(viewKey || "");
+  const params = [String(options.revisionId || ""), normalizedView];
+  const baseFilters = [`revision_id = $1`, `view_key = $2`];
+  if (options.salesType && options.salesType !== "all") {
+    const ebayLiveExpression = `(lower(coalesce(data->>'isEbayLive', 'false')) = 'true' or lower(coalesce(data->>'salesOrigin', '')) = 'ebay_live')`;
+    const tiktokLiveExpression = `(lower(coalesce(data->>'isTikTokLive', 'false')) = 'true' or lower(coalesce(data->>'salesOrigin', '')) = 'tiktok_live')`;
+    if (options.salesType === "tiktok_live") baseFilters.push(tiktokLiveExpression);
+    else baseFilters.push(options.salesType === "ebay_live" ? ebayLiveExpression : `not (${ebayLiveExpression} or ${tiktokLiveExpression})`);
+  }
+  let dateFilter = "true";
+  if (options.liveSessionDate && options.liveSessionDate !== "all") {
+    params.push(String(options.liveSessionDate).slice(0, 10));
+    dateFilter = `coalesce(data->>'liveSessionDate', '') = $${params.length}`;
+  }
   if (["ready", "all-shipments"].includes(normalizedView)) {
     const result = await client.query(`
       with source_rows as (
-        select data from fulfillment_console_projection_rows where revision_id = $1 and view_key = $2
+        select data from fulfillment_console_projection_rows where ${baseFilters.join(" and ")}
+      ), scoped_rows as (
+        select data from source_rows where ${dateFilter}
       ), facet_values as (
-        select 'channel'::text as facet, coalesce(nullif(data->>'channel', ''), 'Unassigned') as label from source_rows
-        union all select 'sku', coalesce(nullif(data->>'sku', ''), nullif(data->>'catalogSku', ''), 'Missing SKU') from source_rows
+        select 'channel'::text as facet, coalesce(nullif(data->>'channel', ''), 'Unassigned') as label from scoped_rows
+        union all select 'sku', coalesce(nullif(data->>'sku', ''), nullif(data->>'catalogSku', ''), 'Missing SKU') from scoped_rows
+        union all select 'liveSessionDate', data->>'liveSessionDate' from source_rows where coalesce(data->>'liveSessionDate', '') <> ''
       )
       select facet, lower(label) as value, label, count(*)::int as count
       from facet_values group by facet, lower(label), label order by facet, count desc, lower(label)
-    `, [String(options.revisionId || ""), normalizedView]);
+    `, params);
     return result.rows.reduce((facets, row) => {
       if (!facets[row.facet]) facets[row.facet] = [];
       facets[row.facet].push({ value: row.value, label: row.label, count: Number(row.count || 0) });
@@ -5875,22 +6054,25 @@ async function readFulfillmentConsoleProjectionFacets(viewKey, options = {}) {
     with source_rows as (
       select data
       from fulfillment_console_projection_rows
-      where revision_id = $1 and view_key = $2
+      where ${baseFilters.join(" and ")}
+    ), scoped_rows as (
+      select data from source_rows where ${dateFilter}
     ), facet_values as (
-      select 'carrier'::text as facet, coalesce(nullif(data->>'carrierName', ''), nullif(data->>'carrier', ''), 'Unknown carrier') as label from source_rows
-      union all select 'supplier', supplier.value from source_rows cross join lateral jsonb_array_elements_text(case when jsonb_typeof(data->'supplierNames') = 'array' then data->'supplierNames' else jsonb_build_array(coalesce(nullif(data->>'supplierName', ''), nullif(data->>'supplier', ''))) end) supplier(value) where supplier.value <> ''
-      union all select 'sku', sku.value from source_rows cross join lateral jsonb_array_elements_text(case when jsonb_typeof(data->'skus') = 'array' then data->'skus' else jsonb_build_array(coalesce(data->>'sku', '')) end) sku(value) where sku.value <> ''
-      union all select 'channel', coalesce(nullif(data->>'channel', ''), 'Unassigned') from source_rows
-      union all select 'labelSource', case when lower(coalesce(data->>'labelSource', '')) = 'dataplus' then 'DataPlus' else 'Marketplace' end from source_rows
-      union all select 'channelSync', case when lower(coalesce(data->'channelSync'->>'status', '')) in ('sent', 'synced', 'already_synced') then 'Confirmed' when lower(coalesce(data->'channelSync'->>'status', '')) in ('failed', 'disabled', 'not_supported') then 'Failed' else 'Pending' end from source_rows
-      union all select 'printStatus', case when coalesce(nullif(data->>'labelPrintCount', '')::numeric, 0) > 0 or coalesce(data->>'labelPrintedAt', '') <> '' then 'Printed' else 'Not printed' end from source_rows
+      select 'carrier'::text as facet, coalesce(nullif(data->>'carrierName', ''), nullif(data->>'carrier', ''), 'Unknown carrier') as label from scoped_rows
+      union all select 'supplier', supplier.value from scoped_rows cross join lateral jsonb_array_elements_text(case when jsonb_typeof(data->'supplierNames') = 'array' then data->'supplierNames' else jsonb_build_array(coalesce(nullif(data->>'supplierName', ''), nullif(data->>'supplier', ''))) end) supplier(value) where supplier.value <> ''
+      union all select 'sku', sku.value from scoped_rows cross join lateral jsonb_array_elements_text(case when jsonb_typeof(data->'skus') = 'array' then data->'skus' else jsonb_build_array(coalesce(data->>'sku', '')) end) sku(value) where sku.value <> ''
+      union all select 'channel', coalesce(nullif(data->>'channel', ''), 'Unassigned') from scoped_rows
+      union all select 'labelSource', case when lower(coalesce(data->>'labelSource', '')) = 'dataplus' then 'DataPlus' else 'Marketplace' end from scoped_rows
+      union all select 'channelSync', case when lower(coalesce(data->'channelSync'->>'status', '')) in ('sent', 'synced', 'already_synced') then 'Confirmed' when lower(coalesce(data->'channelSync'->>'status', '')) in ('failed', 'disabled', 'not_supported') then 'Failed' else 'Pending' end from scoped_rows
+      union all select 'printStatus', case when coalesce(nullif(data->>'labelPrintCount', '')::numeric, 0) > 0 or coalesce(data->>'labelPrintedAt', '') <> '' then 'Printed' else 'Not printed' end from scoped_rows
+      union all select 'liveSessionDate', data->>'liveSessionDate' from source_rows where coalesce(data->>'liveSessionDate', '') <> ''
     )
     select facet, lower(label) as value, label, count(*)::int as count
     from facet_values
     where nullif(trim(label), '') is not null
     group by facet, lower(label), label
     order by facet, count desc, lower(label)
-  `, [String(options.revisionId || ""), String(viewKey || "")]);
+  `, params);
   return result.rows.reduce((facets, row) => {
     if (!facets[row.facet]) facets[row.facet] = [];
     facets[row.facet].push({ value: row.value, label: row.label, count: Number(row.count || 0) });
@@ -13519,23 +13701,16 @@ async function readOpenPurchaseRequirementOrders(orderIds = []) {
     "done", "fulfilled", "refunded", "returned", "shipped", "void", "voided"
   ];
   const result = await client.query(`
+    with nonterminal_orders as materialized (
+      select order_id, raw
+      from order_records
+      where order_id = any($1::text[])
+        and not (lower(coalesce(status, '')) = any($2::text[]))
+    )
     select order_id
-    from order_records
-    where order_id = any($1::text[])
-      and lower(coalesce(raw->>'historicalBackfill', 'false')) <> 'true'
+    from nonterminal_orders
+    where lower(coalesce(raw->>'historicalBackfill', 'false')) <> 'true'
       and lower(coalesce(raw->>'excludedFromOperationalQueues', 'false')) <> 'true'
-      and (
-        lower(coalesce(raw->'shipmentCorrection'->>'active', 'false')) = 'true'
-        or not (
-          lower(coalesce(status, '')) = any($2::text[])
-          or lower(coalesce(raw->>'status', '')) = any($2::text[])
-          or lower(coalesce(raw->>'operationalStatus', raw->>'workflowStatus', '')) = any($2::text[])
-          or lower(coalesce(raw->>'fulfillmentStatus', '')) = any($2::text[])
-          or lower(coalesce(raw->'external'->>'orderFulfillmentStatus', '')) = any($2::text[])
-          or lower(coalesce(raw->'external'->>'fulfillmentStatus', '')) = any($2::text[])
-          or lower(coalesce(raw->'external'->>'shippingStatus', '')) = any($2::text[])
-        )
-      )
   `, [ids, terminalStatuses]);
   return readOrdersByIds(result.rows.map((row) => row.order_id));
 }
@@ -13850,6 +14025,7 @@ async function listFulfillmentLabelBatchRecoveryCandidates(options = {}) {
   await initRelationalSchema();
   const statuses = [...new Set((options.statuses || []).map((value) => String(value || "").trim().toLowerCase()).filter(Boolean))];
   const includeIncompletePackets = options.includeIncompletePackets === true;
+  const preferRecent = options.preferRecent === true;
   const limit = Math.max(1, Math.min(250, Number(options.limit || 100)));
   if (!statuses.length && !includeIncompletePackets) return [];
   const result = await client.query(`
@@ -13874,9 +14050,12 @@ async function listFulfillmentLabelBatchRecoveryCandidates(options = {}) {
           )
         )
       )
-    order by batches.updated_at, batches.batch_id
+    order by
+      case when $4::boolean then batches.updated_at end desc nulls last,
+      case when not $4::boolean then batches.updated_at end asc nulls last,
+      batches.batch_id
     limit $3
-  `, [statuses, includeIncompletePackets, limit]);
+  `, [statuses, includeIncompletePackets, limit, preferRecent]);
   return hydrateFulfillmentBatches(client, result.rows);
 }
 
@@ -15431,18 +15610,21 @@ async function findPurchaseOrderByExternalReference(vendorId, reference) {
 async function searchUniversal(query, options = {}) {
   const client = getPool();
   const value = nullableString(query);
-  if (!client || !value) return { products: [], orders: [], purchaseOrders: [] };
+  if (!client || !value) return { products: [], orders: [], purchaseOrders: [], batches: [] };
   await initRelationalSchema();
 
   const limit = Math.max(1, Math.min(12, Number(options.limit || 6)));
   const normalized = value.toLowerCase();
+  const compactSearch = normalized.replace(/[^a-z0-9]+/g, "");
+  const compactBatchNumber = compactSearch.replace(/^batch/, "");
+  const normalizedBatchSearch = /^\d+$/.test(compactBatchNumber) ? `batch${compactBatchNumber}` : compactSearch;
   if (/^[a-z0-9][a-z0-9._#\/-]*$/i.test(value)) {
     const [quickProducts, quickOperations] = await Promise.all([
       quickSearchProducts(value, { limit }),
       quickSearchOperations(value, { limit })
     ]);
-    if (quickProducts.length || quickOperations.orders.length || quickOperations.purchaseOrders.length) {
-      return { products: quickProducts, orders: quickOperations.orders, purchaseOrders: quickOperations.purchaseOrders };
+    if (quickProducts.length || quickOperations.orders.length || quickOperations.purchaseOrders.length || quickOperations.batches.length) {
+      return { products: quickProducts, orders: quickOperations.orders, purchaseOrders: quickOperations.purchaseOrders, batches: quickOperations.batches };
     }
   }
   const contains = `%${normalized}%`;
@@ -15495,7 +15677,7 @@ async function searchUniversal(query, options = {}) {
     productRows.push(...fuzzyProduct.rows);
   }
 
-  const [orders, purchaseOrders] = await Promise.all([
+  const [orders, purchaseOrders, batches] = await Promise.all([
     client.query(`
       select o.order_id, o.order_number, o.internal_order_number, o.marketplace_order_id,
         o.buyer, o.buyer_email, o.tracking_number, o.status, o.source, o.channel_source,
@@ -15547,10 +15729,23 @@ async function searchUniversal(query, options = {}) {
       order by case when lower(coalesce(po.po_number, '')) = $3 then 0 else 1 end,
         coalesce(po.created_at, po.updated_at) desc
       limit $4
-    `, [startsWith, contains, normalized, limit])
+    `, [startsWith, contains, normalized, limit]),
+    client.query(`
+      select b.batch_id, b.batch_number, b.status, b.phase, b.warehouse_status,
+        b.created_at, b.updated_at,
+        (select count(*)::int from fulfillment_label_batch_rows r where r.batch_id = b.batch_id) as label_count
+      from fulfillment_label_batches b
+      where lower(coalesce(b.batch_number, '')) like $1
+        or lower(coalesce(b.batch_id, '')) like $1
+        or regexp_replace(lower(coalesce(b.batch_number, b.batch_id, '')), '[^a-z0-9]+', '', 'g') like $3
+      order by case when lower(coalesce(b.batch_number, '')) = $2
+          or regexp_replace(lower(coalesce(b.batch_number, b.batch_id, '')), '[^a-z0-9]+', '', 'g') = $4 then 0 else 1 end,
+        coalesce(b.created_at, b.updated_at) desc
+      limit $5
+    `, [startsWith, normalized, `${normalizedBatchSearch}%`, normalizedBatchSearch, limit])
   ]);
 
-  return { products: productRows, orders: orders.rows, purchaseOrders: purchaseOrders.rows };
+  return { products: productRows, orders: orders.rows, purchaseOrders: purchaseOrders.rows, batches: batches.rows };
 }
 
 async function quickSearchProducts(query, options = {}) {
@@ -15643,7 +15838,7 @@ async function quickSearchProducts(query, options = {}) {
 async function quickSearchOperations(query, options = {}) {
   const client = getPool();
   const value = nullableString(query);
-  if (!client || !value) return { orders: [], purchaseOrders: [], audits: [] };
+  if (!client || !value) return { orders: [], purchaseOrders: [], audits: [], batches: [] };
   await initRelationalSchema();
 
   const limit = Math.max(1, Math.min(20, Number(options.limit || 10)));
@@ -15656,7 +15851,10 @@ async function quickSearchOperations(query, options = {}) {
   const auditCompact = compact.replace(/^audit/, "a");
   const normalizedAuditCompact = /^\d+$/.test(auditCompact) ? `a${auditCompact}` : auditCompact;
   const auditStartsWith = /^a\d+$/.test(normalizedAuditCompact) ? `${normalizedAuditCompact}%` : "__no_warehouse_audit_match__%";
-  const [orders, purchaseOrders, audits] = await Promise.all([
+  const batchNumber = compact.replace(/^batch/, "");
+  const normalizedBatchCompact = /^\d+$/.test(batchNumber) ? `batch${batchNumber}` : compact;
+  const batchStartsWith = normalizedBatchCompact ? `${normalizedBatchCompact}%` : "__no_shipping_batch_match__%";
+  const [orders, purchaseOrders, audits, batches] = await Promise.all([
     client.query(`
       select o.order_id, o.order_number, o.internal_order_number, o.marketplace_order_id,
         o.buyer, o.status, o.source, o.channel_source,
@@ -15731,9 +15929,20 @@ async function quickSearchOperations(query, options = {}) {
       ) = $2 then 0 else 1 end,
         coalesce(a.updated_at, a.created_at) desc
       limit $3
-    `, [auditStartsWith, normalizedAuditCompact, limit])
+    `, [auditStartsWith, normalizedAuditCompact, limit]),
+    client.query(`
+      select b.batch_id, b.batch_number, b.status, b.phase, b.warehouse_status,
+        b.created_at, b.updated_at,
+        (select count(*)::int from fulfillment_label_batch_rows r where r.batch_id = b.batch_id) as label_count,
+        'Shipping batch' as match_label
+      from fulfillment_label_batches b
+      where regexp_replace(lower(coalesce(b.batch_number, b.batch_id, '')), '[^a-z0-9]+', '', 'g') like $1
+      order by case when regexp_replace(lower(coalesce(b.batch_number, b.batch_id, '')), '[^a-z0-9]+', '', 'g') = $2 then 0 else 1 end,
+        coalesce(b.created_at, b.updated_at) desc
+      limit $3
+    `, [batchStartsWith, normalizedBatchCompact, limit])
   ]);
-  return { orders: orders.rows, purchaseOrders: purchaseOrders.rows, audits: audits.rows };
+  return { orders: orders.rows, purchaseOrders: purchaseOrders.rows, audits: audits.rows, batches: batches.rows };
 }
 
 function normalizedPurchaseOrderLookupNumber(value) {
@@ -19044,6 +19253,10 @@ async function readProductsByKeys(keys = [], options = {}) {
         from product_aliases
         where lower(alias_sku) = any($1)
           and active = true
+        union
+        select product_id
+        from product_supplier_links
+        where lower(source_sku) = any($1)
         union
         select product_id
         from product_shadow_skus
@@ -23973,6 +24186,8 @@ module.exports = {
   readFulfillmentBatchByExceptionId,
   readFulfillmentPrintJobsForOrders,
   listFulfillmentShippingBatches,
+  listFulfillmentShippingBatchSummaries,
+  readActiveFulfillmentLabelBatchRouteIds,
   readFulfillmentConsoleProjectionPage,
   readFulfillmentConsoleProjectionFacets,
   readOrderIdsUpdatedSince,
