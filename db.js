@@ -1520,6 +1520,28 @@ async function initRelationalSchema() {
     create index if not exists outbound_audit_evidence_company_idx
       on outbound_audit_evidence (tenant_id, company_id, captured_at desc);
 
+    create table if not exists audit_range_exports (
+      export_id uuid primary key,
+      tenant_id text not null,
+      company_id text not null,
+      token_hash text not null unique,
+      date_from date not null,
+      date_to date not null,
+      created_by text not null,
+      created_at timestamptz not null default now(),
+      expires_at timestamptz not null,
+      audit_count integer not null,
+      payload jsonb not null
+    );
+    create index if not exists audit_range_exports_expiry_idx on audit_range_exports (expires_at);
+
+    create table if not exists audit_range_export_assets (
+      token_hash text primary key,
+      export_id uuid not null references audit_range_exports(export_id) on delete cascade,
+      locator jsonb not null
+    );
+    create index if not exists audit_range_export_assets_export_idx on audit_range_export_assets (export_id);
+
     create table if not exists order_shipment_financials (
       order_id text not null,
       shipment_id text not null,

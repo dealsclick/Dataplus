@@ -26,6 +26,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
 import { BinLabelDialog } from "./bin-label-dialog"
+import { AuditRangeExportDialog } from "./audit-range-export-dialog"
 import { isInstalledWarehouseApp, WarehouseMobile } from "./warehouse-mobile"
 import { OutboundAuditWorkspace } from "./outbound-audit-workspace"
 import { ReturnReceiving } from "./return-receiving"
@@ -729,7 +730,7 @@ function ReceivingScopeGuide() {
   </div>
 }
 
-function WarehouseWorkspace({ warehouses = [] }: { warehouses?: Array<Record<string, unknown>> }) {
+function WarehouseWorkspace({ warehouses = [], canShareAuditExports = false }: { warehouses?: Array<Record<string, unknown>>; canShareAuditExports?: boolean }) {
   const path = window.location.pathname.replace(/\/+$/, "")
   if (path.startsWith("/warehouse/audits/")) return <WarehouseAuditDetailPage />
   const warehouseDetailMatch = path.match(/^\/warehouse\/warehouses\/([^/]+)$/)
@@ -739,7 +740,7 @@ function WarehouseWorkspace({ warehouses = [] }: { warehouses?: Array<Record<str
     setTab(next)
     window.history.replaceState({}, "", next === "outbound" ? "/warehouse/outbound" : next === "audits" ? "/warehouse/audits" : next === "bins" ? "/warehouse/bins" : next === "receiving" ? "/warehouse/receiving" : "/warehouse/warehouses")
   }
-  return <div className="grid min-w-0 gap-5"><PageHeader eyebrow="Warehouse operations" title="Warehouse" description="See every location, receive inventory, verify outbound packages, manage counts, and keep an auditable record of physical-stock changes." /><Tabs className="min-w-0" value={tab} onValueChange={selectTab}><div className="overflow-x-auto rounded-md border bg-card p-1"><TabsList className="h-auto min-w-max justify-start bg-transparent p-0"><TabsTrigger value="warehouses">Warehouses</TabsTrigger><TabsTrigger value="receiving">Receiving</TabsTrigger><TabsTrigger value="outbound">Outbound</TabsTrigger><TabsTrigger value="audits">Warehouse audits</TabsTrigger><TabsTrigger value="bins">Bins</TabsTrigger></TabsList></div><TabsContent value="warehouses" className="mt-4 min-w-0"><WarehouseRegister /></TabsContent><TabsContent value="receiving" className="mt-4 grid min-w-0 gap-4"><div><h2 className="text-lg font-semibold">Inbound receiving</h2><p className="text-sm text-muted-foreground">Use this workspace only for a DataPlus purchase order or a transfer between physical warehouses.</p></div><InboundReceivingLauncher /><ReceivingScopeGuide /></TabsContent><TabsContent value="outbound" className="mt-4 min-w-0"><OutboundAuditWorkspace warehouses={warehouses} /></TabsContent><TabsContent value="audits" className="mt-4 grid min-w-0 gap-4"><WarehouseAuditHistory /><WarehouseAuditPanel createOnly /></TabsContent><TabsContent value="bins" className="mt-4 min-w-0"><WarehouseBinManager /></TabsContent></Tabs></div>
+  return <div className="grid min-w-0 gap-5"><PageHeader eyebrow="Warehouse operations" title="Warehouse" description="See every location, receive inventory, verify outbound packages, manage counts, and keep an auditable record of physical-stock changes." action={canShareAuditExports && ["outbound", "audits", "receiving"].includes(tab) ? <AuditRangeExportDialog /> : undefined} /><Tabs className="min-w-0" value={tab} onValueChange={selectTab}><div className="overflow-x-auto rounded-md border bg-card p-1"><TabsList className="h-auto min-w-max justify-start bg-transparent p-0"><TabsTrigger value="warehouses">Warehouses</TabsTrigger><TabsTrigger value="receiving">Receiving</TabsTrigger><TabsTrigger value="outbound">Outbound</TabsTrigger><TabsTrigger value="audits">Warehouse audits</TabsTrigger><TabsTrigger value="bins">Bins</TabsTrigger></TabsList></div><TabsContent value="warehouses" className="mt-4 min-w-0"><WarehouseRegister /></TabsContent><TabsContent value="receiving" className="mt-4 grid min-w-0 gap-4"><div><h2 className="text-lg font-semibold">Inbound receiving</h2><p className="text-sm text-muted-foreground">Use this workspace only for a DataPlus purchase order or a transfer between physical warehouses.</p></div><InboundReceivingLauncher /><ReceivingScopeGuide /></TabsContent><TabsContent value="outbound" className="mt-4 min-w-0"><OutboundAuditWorkspace warehouses={warehouses} /></TabsContent><TabsContent value="audits" className="mt-4 grid min-w-0 gap-4"><WarehouseAuditHistory /><WarehouseAuditPanel createOnly /></TabsContent><TabsContent value="bins" className="mt-4 min-w-0"><WarehouseBinManager /></TabsContent></Tabs></div>
 }
 
 function WarehouseAuditDetailPage() {

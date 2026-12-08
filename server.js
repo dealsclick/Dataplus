@@ -125,6 +125,9 @@ const { createChannelFeeStore } = require("./lib/channel-fee-store");
 const { importTemuSettlementReport } = require("./lib/temu-settlement-report");
 const { createShippingDisputeStore } = require("./lib/shipping-disputes");
 const { createOutboundAuditStore, publicEvidence } = require("./lib/outbound-audit-store");
+const { createAuditRangeExportStore, rangeCsv, PUBLIC_PATH: PUBLIC_AUDIT_EXPORT_PATH, publicHeaders: publicAuditExportHeaders } = require("./lib/audit-range-export");
+const auditExportScope = { tenantId: LEGACY_TENANT, companyId: LEGACY_COMPANY };
+const auditRangeExportStore = createAuditRangeExportStore(() => postgres.getPool(), () => postgres.initRelationalSchema(), auditExportScope);
 const { createOutboundPackingOperatorStore } = require("./lib/outbound-packing-operator-store");
 const ebayOperations = require("./lib/ebay-operations");
 const upsRating = require("./lib/ups-rating");
@@ -48508,6 +48511,71 @@ function outboundEvidenceFilePath(record = {}) {
   return filePath;
 }
 
+async function servePublicAuditExport(req, res, pathname) {
+  for (const [name, value] of Object.entries(publicAuditExportHeaders)) res.setHeader(name, value);
+  if (!postgres.isPostgresEnabled() || !["GET", "HEAD"].includes(req.method)) return notFound(res);
+  const parts = pathname.slice(PUBLIC_AUDIT_EXPORT_PATH.length + 1).split("/");
+  if (parts.length !== 2) return notFound(res);
+  const [key, file] = parts;
+  const head = req.method === "HEAD";
+  if (file === "audits.csv" || file === "audits.json") {
+    const payload = await auditRangeExportStore.report(key);
+    if (!payload) return notFound(res);
+    const csv = file === "audits.csv";
+    res.writeHead(200, {
+      "Content-Type": csv ? "text/csv; charset=utf-8" : "application/json; charset=utf-8",
+      "Content-Disposition": `attachment; filename="audits-${payload.from}-to-${payload.to}.${csv ? "csv" : "json"}"`,
+    });
+    return res.end(head ? undefined : csv ? rangeCsv(payload) : JSON.stringify(payload));
+  }
+  if (key !== "image") return notFound(res);
+  const asset = await auditRangeExportStore.asset(file);
+  if (!asset) return notFound(res);
+  if (asset.kind === "warehouse") {
+    const result = await postgres.getPool().query(`select mime_type, encoded_content from warehouse_audit_media
+      where audit_id=$1 and line_id=$2 and media_key=$3 and updated_at=$4::timestamptz`,
+    [asset.auditId, asset.recordId, asset.fileId, asset.version]);
+    const row = result.rows[0];
+    if (!row?.encoded_content || !/^image\/(?:jpeg|png|webp|gif|heic|heif|avif)$/i.test(row.mime_type)) return notFound(res);
+    const bytes = Buffer.from(row.encoded_content, "base64");
+    res.writeHead(200, { "Content-Type": row.mime_type, "Content-Length": bytes.length });
+    return res.end(head ? undefined : bytes);
+  }
+  let filePath;
+  let contentType;
+  if (asset.kind === "outbound") {
+    const evidence = await outboundAuditStore.readEvidence(auditExportScope, asset.auditId, asset.recordId, asset.fileId);
+    if (evidence?.status !== "ready" || String(evidence.sha256 || "") !== asset.version) return notFound(res);
+    filePath = outboundEvidenceFilePath(evidence);
+    contentType = "image/jpeg";
+  } else if (asset.kind === "attachment") {
+    const result = await postgres.getPool().query(`select document->>'mimeType' as mime_type
+      from warehouse_audits a cross join lateral jsonb_array_elements(coalesce(a.audit_payload->'receivingDocuments','[]'::jsonb)) document
+      where a.audit_id=$1 and document->>'id'=$2 and document->>'storageKey'=$3 limit 1`,
+    [asset.auditId, asset.fileId, asset.version]);
+    contentType = result.rows[0]?.mime_type;
+    if (!/^(?:image\/(?:jpeg|png|webp|gif|heic|heif|avif)|application\/pdf)$/i.test(contentType || "")) return notFound(res);
+    if (!/^[\da-f-]+\.(?:jpe?g|png|webp|gif|heic|heif|avif|pdf)$/i.test(asset.version)) return notFound(res);
+    filePath = path.join(WAREHOUSE_AUDIT_ATTACHMENT_DIR, asset.version);
+  } else {
+    return notFound(res);
+  }
+  const handle = await fs.promises.open(filePath, "r").catch((err) => {
+    if (err.code === "ENOENT") return null;
+    throw err;
+  });
+  if (!handle) return notFound(res);
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) return notFound(res);
+    res.writeHead(200, { "Content-Type": contentType, "Content-Length": info.size });
+    if (head) return res.end();
+    await require("node:stream/promises").pipeline(handle.createReadStream({ autoClose: false }), res);
+  } finally {
+    await handle.close();
+  }
+}
+
 async function writeOutboundEvidenceFile(req, filePath) {
   const declaredBytes = Number(req.headers["content-length"] || 0);
   if (declaredBytes > OUTBOUND_EVIDENCE_MAX_BYTES) {
@@ -60288,6 +60356,7 @@ async function handleApi(req, res) {
 
   if (await loteriaHttp.handle(req, res, url)) return;
   if (await weddingPredictionsHttp.handle(req, res, url)) return;
+  if (url.pathname.startsWith(`${PUBLIC_AUDIT_EXPORT_PATH}/`)) return servePublicAuditExport(req, res, url.pathname);
 
   if (req.method === "GET" && url.pathname === "/api/webhooks/ebay") {
     const challengeCode = String(url.searchParams.get("challenge_code") || "").trim();
@@ -60678,6 +60747,29 @@ async function handleApi(req, res) {
       else await companyStore.legacyAccess(authUser, companySelection(req));
     }
     catch (error) { return sendJson(res, error.statusCode || 503, { error: error.statusCode ? error.message : "Company access could not be verified.", companyWorkspace: "/organization" }); }
+  }
+
+  const auditExportManage = url.pathname.match(/^\/api\/warehouse\/audit-range-exports(?:\/([\da-f-]+))?$/i);
+  if (auditExportManage) {
+    if (!userCan(authUser, "warehouse", "admin")) return sendJson(res, 403, { error: "Warehouse administrator access is required to share audit records." });
+    res.setHeader("Cache-Control", "private, no-store");
+    const scope = notificationScope(req);
+    if (!auditExportManage[1] && req.method === "GET") return sendJson(res, 200, { exports: await auditRangeExportStore.list(scope) });
+    if (!auditExportManage[1] && req.method === "POST") {
+      const input = await parseBody(req);
+      if (input?.confirmPublic !== true) return sendJson(res, 400, { error: "Confirm that anyone with the link may view the export and its photos." });
+      const origin = new URL(configuredPublicAppUrl(req)).origin;
+      const output = await auditRangeExportStore.create(scope, input, { origin, actor: authUser.name || authUser.username || authUser.id, settings: authSettings });
+      void recordUserActivity(req, authUser, { eventType: "export", action: "Created public audit export", entityType: "audit_range_export", entityId: output.id, metadata: { from: output.from, to: output.to, auditCount: output.auditCount } });
+      return sendJson(res, 201, { export: output });
+    }
+    if (auditExportManage[1] && req.method === "DELETE") {
+      const id = auditExportManage[1];
+      if (!await auditRangeExportStore.revoke(scope, id)) return notFound(res);
+      void recordUserActivity(req, authUser, { eventType: "export", action: "Revoked public audit export", entityType: "audit_range_export", entityId: id });
+      return sendJson(res, 200, { revoked: true });
+    }
+    return sendJson(res, 405, { error: "Audit export action not supported." });
   }
 
   if (url.pathname === "/api/activity" && req.method === "POST") {
@@ -90667,7 +90759,8 @@ function startServer() {
           slow: elapsedMs >= SYSTEM_PERFORMANCE_SLOW_TOTAL_MS || payloadBytes >= SYSTEM_PERFORMANCE_LARGE_PAYLOAD_BYTES || Number(res.statusCode || 0) >= 500
         });
       }
-      if (elapsedMs >= 1_000 && route.startsWith("/api/")) console.warn(`[slow-api] ${req.method || "GET"} ${route} ${res.statusCode} ${elapsedMs}ms`);
+      const loggedRoute = route.startsWith(`${PUBLIC_AUDIT_EXPORT_PATH}/`) ? PUBLIC_AUDIT_EXPORT_PATH : route;
+      if (elapsedMs >= 1_000 && loggedRoute.startsWith("/api/")) console.warn(`[slow-api] ${req.method || "GET"} ${loggedRoute} ${res.statusCode} ${elapsedMs}ms`);
     });
     if (req.url.startsWith("/auth/temu/start")) {
       handleTemuStart(req, res).catch((error) => {

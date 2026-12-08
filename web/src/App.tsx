@@ -3265,7 +3265,7 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
                 {view === "shipping-disputes" && <ShippingDisputes isSuperuser={authUser.isSuperuser === true} />}
                 {view === "sales-reports" && <SalesReportsPage />}
                 {view === "shipping-reports" && <ShippingReportsPage />}
-                {view === "warehouse" && <WarehouseWorkspace warehouses={state.warehouses || []} />}
+                {view === "warehouse" && <WarehouseWorkspace warehouses={state.warehouses || []} canShareAuditExports={userCan(authUser, "warehouse", "admin")} />}
                 {view === "live-sessions" && <LiveSessionsRoute warehouses={state.warehouses || []} operatorName={authUser.name || authUser.username || "Warehouse user"} />}
                 {view === "fulfillment" && (/^\/fulfillment\/batches\/[^/]+\/?$/.test(window.location.pathname) ? <ShippingBatchDetailPage /> : window.location.pathname.replace(/\/+$/, "") === "/fulfillment/batches" ? <ShippingBatchesPage /> : <FulfillmentPage />)}
                 {view === "purchasing" && <PurchasingRouter operatorName={authUser.name || authUser.username || "Buyer"} />}
