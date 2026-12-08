@@ -177,6 +177,47 @@ const completedExpectedLine = reconcileWarehouseAuditPurchaseOrderCatalog({
 assert.equal(completedExpectedLine.purchaseOrderExpectedLines.length, 1, "Completed receipt audits retain the PO expectation recorded at receiving time.");
 assert.equal(completedExpectedLine.purchaseOrderExpectedLines[0].expectedQty, 20);
 
+const recoveredCompletedExpectedLine = reconcileWarehouseAuditPurchaseOrderCatalog({
+  id: "completed-audit-with-stripped-expectation",
+  reason: "purchase_order_receipt",
+  status: "completed",
+  linkedPurchaseOrderNumber: "PO#143696",
+  supplierName: "True Value",
+  purchaseOrderExpectedLines: [],
+  lines: [{
+    id: "completed-scan-with-assignment",
+    sku: "BUS210787TRV",
+    barcode: "045242167234",
+    selectedSupplierSku: "210787",
+    receivingPurchaseOrderLineId: "po-line-received",
+    receivingPurchaseOrderLineIndex: 0,
+    countedQty: 30
+  }, {
+    id: "completed-scan-same-line-second-bin",
+    sku: "BUS210787TRV",
+    barcode: "045242167234",
+    receivingPurchaseOrderLineId: "po-line-received",
+    receivingPurchaseOrderLineIndex: 0,
+    countedQty: 1,
+    locationBin: "B-2"
+  }],
+  unknownBarcodes: []
+}, [{
+  id: "po-line-received",
+  lineIndex: 0,
+  sku: "BUS210787TRV",
+  title: "21PC BLK Oxide Bit Set",
+  sourceItemNumber: "210787",
+  upc: "45242167234",
+  qty: 30,
+  receivedQty: 30,
+  resolutionStatus: "resolved"
+}]);
+assert.equal(recoveredCompletedExpectedLine.purchaseOrderExpectedLines.length, 1, "completed audits recover expected rows previously stripped after posting");
+assert.equal(recoveredCompletedExpectedLine.purchaseOrderExpectedLines[0].expectedQty, 30);
+assert.equal(recoveredCompletedExpectedLine.purchaseOrderExpectedLines[0].supplierSku, "210787");
+assert.equal(recoveredCompletedExpectedLine.purchaseOrderExpectedLines[0].recoveredFromCompletedScan, true);
+
 const shortenedUpcScans = reconcileWarehouseAuditPurchaseOrderCatalog({
   id: "audit-211",
   reason: "purchase_order_receipt",

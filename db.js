@@ -3251,11 +3251,57 @@ function reconcileWarehouseAuditPurchaseOrderCatalog(audit = {}, purchaseOrderLi
   if (!audit || typeof audit !== "object" || !["purchase_order_receipt", "po_recount"].includes(String(audit.reason || ""))) return audit;
   const currentLines = Array.isArray(purchaseOrderLines) ? purchaseOrderLines : [];
   const expectedLines = Array.isArray(audit.purchaseOrderExpectedLines) ? audit.purchaseOrderExpectedLines : [];
-  if (!currentLines.length || !expectedLines.length) return audit;
+  const auditLines = Array.isArray(audit.lines) ? audit.lines : [];
+  if (!currentLines.length || (!expectedLines.length && !auditLines.length)) return audit;
 
   const activeReceiptAudit = String(audit.reason || "") === "purchase_order_receipt"
     && !["completed", "closed", "posted"].includes(String(audit.status || "").toLowerCase());
-  const expectedSnapshots = expectedLines.map((expected) => ({ ...expected })).filter((expected) => {
+  const completedReceiptAudit = String(audit.reason || "") === "purchase_order_receipt" && !activeReceiptAudit;
+  const recoveredExpectedAssignments = new Set();
+  const recoveredExpectedLines = completedReceiptAudit ? auditLines.flatMap((line) => {
+    const assignedId = nullableString(line.receivingPurchaseOrderLineId || line.purchaseOrderLineId);
+    const assignedIndex = Number(line.receivingPurchaseOrderLineIndex ?? line.purchaseOrderLineIndex);
+    const assignmentKey = assignedId || (Number.isInteger(assignedIndex) && assignedIndex >= 0 ? `index:${assignedIndex}` : "");
+    const alreadyExpected = expectedLines.some((expected) => {
+      const expectedId = nullableString(expected.id || expected.lineId);
+      return (assignedId && expectedId && assignedId === expectedId)
+        || (Number.isInteger(assignedIndex) && assignedIndex >= 0 && assignedIndex === Number(expected.lineIndex));
+    });
+    if (alreadyExpected || !assignmentKey || recoveredExpectedAssignments.has(assignmentKey)) return [];
+    const current = currentLines.find((candidate) => assignedId && nullableString(candidate.id || candidate.lineId) === assignedId)
+      || (Number.isInteger(assignedIndex) && assignedIndex >= 0 ? currentLines[assignedIndex] : null);
+    if (!current) return [];
+    recoveredExpectedAssignments.add(assignmentKey);
+    const lineIndex = Number.isInteger(assignedIndex) && assignedIndex >= 0 ? assignedIndex : currentLines.indexOf(current);
+    const orderedQty = Math.max(0,
+      Number(current.qty ?? current.quantity ?? line.countedQty ?? 0)
+      - Number(current.reSourcedQty || 0)
+      - Number(current.canceledQty || 0)
+      - Number(current.shortClosedQty || 0));
+    const rawUnitCost = current.estimatedUnitCost ?? current.unitCost ?? current.cost ?? line.selectedSupplierCost;
+    return [{
+      id: nullableString(current.id || current.lineId) || assignedId || `${nullableString(audit.id) || "audit"}:${lineIndex}`,
+      lineIndex,
+      sku: nullableString(current.sku) || nullableString(line.receivingCatalogSku || line.sku),
+      title: nullableString(current.title) || nullableString(line.title),
+      description: nullableString(current.title) || nullableString(line.title),
+      vendorItemNumber: nullableString(current.sourceItemNumber || current.vendorSku) || nullableString(line.selectedVendorSku),
+      manufacturerSku: nullableString(current.manufacturerSku || current.mfrPartNumber) || nullableString(line.selectedManufacturerSku || line.manufacturerSku),
+      upc: nullableString(current.upc || current.barcode || current.catalogBarcode) || nullableString(line.selectedSupplierUpc || line.catalogBarcode || line.barcode),
+      catalogBarcode: nullableString(current.catalogBarcode || current.barcode || current.upc) || nullableString(line.catalogBarcode || line.barcode),
+      supplierId: nullableString(current.vendorId) || nullableString(line.selectedSupplierId) || nullableString(audit.supplierId),
+      supplierName: nullableString(current.supplier || current.vendorName) || nullableString(line.selectedSupplierName || line.supplierName) || nullableString(audit.supplierName),
+      supplierSku: nullableString(current.vendorSku || current.sourceSku || current.supplierSku || current.sourceItemNumber) || nullableString(line.selectedSupplierSku),
+      unitCost: rawUnitCost === null || rawUnitCost === undefined || rawUnitCost === "" || !Number.isFinite(Number(rawUnitCost)) ? null : Number(rawUnitCost),
+      orderedQty,
+      receivedQty: Math.max(0, Number(current.receivedQty || 0)),
+      expectedQty: orderedQty || Math.max(0, Number(line.countedQty || 0)),
+      inventoryMultiplier: Math.max(1, Number(current.inventoryMultiplier || line.inventoryMultiplier || 1)),
+      poNumber: nullableString(audit.linkedPurchaseOrderNumber),
+      recoveredFromCompletedScan: true
+    }];
+  }) : [];
+  const expectedSnapshots = [...expectedLines, ...recoveredExpectedLines].map((expected) => ({ ...expected })).filter((expected) => {
     if (!activeReceiptAudit) return true;
     const expectedId = nullableString(expected.id || expected.lineId);
     const expectedIndex = Number(expected.lineIndex);
@@ -3270,7 +3316,6 @@ function reconcileWarehouseAuditPurchaseOrderCatalog(audit = {}, purchaseOrderLi
       - Number(match.shortClosedQty || 0));
     return openQuantity > 0;
   });
-  const auditLines = Array.isArray(audit.lines) ? audit.lines : [];
   const currentByExpectedIndex = new Map();
   const reconciledExpected = expectedSnapshots.map((expected) => {
     const expectedId = nullableString(expected.id || expected.lineId);
