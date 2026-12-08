@@ -136,6 +136,7 @@ assert.match(purchasingUi, /Receiving now[\s\S]*Receipt not posted yet/, 'the pu
 assert.match(purchasingUi, /Active: \$\{activeUsers\.join/, 'the purchasing queue identifies all users active on a PO');
 assert.match(purchaseOrderUi, /Receiving in progress[\s\S]*Audit open[\s\S]*ordered[\s\S]*scanned[\s\S]*received[\s\S]*activeReceivingScannedUnits/, 'the PO detail displays compact open-audit progress');
 assert.match(purchaseOrderUi, /function purchaseOrderLineActiveOrdered[\s\S]*canceledQty[\s\S]*activeReceivingOrderedUnits = activeOrderedUnits/, 'canceled PO quantities do not count toward active receiving totals');
+assert.match(purchaseOrderUi, /supplierSku = String\(line\.vendorSku \|\| line\.supplierSku \|\| line\.sourceSku \|\| line\.sourceItemNumber/, 'a saved supplier item number prevents a false supplier-SKU warning');
 assert.match(purchaseOrderUi, /receivableLineEntries[\s\S]*purchaseOrderLineRemaining\(line\) > 0[\s\S]*receivableLineEntries\.map/, 'canceled and completed PO lines are omitted from quantity-entry receiving forms');
 assert.match(purchaseOrderUi, /Canceled quantities excluded[\s\S]*lineCanceled \? "bg-muted\/30 opacity-65/, 'canceled PO lines remain visible only as muted history rows');
 assert.match(purchaseOrderUi, /aria-label="Purchase order summary"[\s\S]*Active units[\s\S]*activeMerchandiseCost/, 'the compact PO summary uses active units and active-line merchandise cost');

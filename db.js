@@ -3253,8 +3253,10 @@ function reconcileWarehouseAuditPurchaseOrderCatalog(audit = {}, purchaseOrderLi
   const expectedLines = Array.isArray(audit.purchaseOrderExpectedLines) ? audit.purchaseOrderExpectedLines : [];
   if (!currentLines.length || !expectedLines.length) return audit;
 
+  const activeReceiptAudit = String(audit.reason || "") === "purchase_order_receipt"
+    && !["completed", "closed", "posted"].includes(String(audit.status || "").toLowerCase());
   const expectedSnapshots = expectedLines.map((expected) => ({ ...expected })).filter((expected) => {
-    if (String(audit.reason || "") !== "purchase_order_receipt") return true;
+    if (!activeReceiptAudit) return true;
     const expectedId = nullableString(expected.id || expected.lineId);
     const expectedIndex = Number(expected.lineIndex);
     const match = currentLines.find((line) => expectedId && nullableString(line.id || line.lineId) === expectedId)

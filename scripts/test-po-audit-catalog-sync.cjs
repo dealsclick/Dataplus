@@ -158,6 +158,25 @@ const canceledExpectedLine = reconcileWarehouseAuditPurchaseOrderCatalog({
 }]);
 assert.equal(canceledExpectedLine.purchaseOrderExpectedLines.length, 0, "Canceled PO lines must disappear from an active receipt audit.");
 
+const completedExpectedLine = reconcileWarehouseAuditPurchaseOrderCatalog({
+  ...audit,
+  status: "completed",
+  lines: [{
+    id: "completed-scan",
+    sku: "BUS-RESOLVED",
+    receivingPurchaseOrderLineId: "po-line-1",
+    receivingPurchaseOrderLineIndex: 0,
+    countedQty: 20
+  }],
+  unknownBarcodes: []
+}, [{
+  ...purchaseOrderLines[0],
+  qty: 20,
+  receivedQty: 20
+}]);
+assert.equal(completedExpectedLine.purchaseOrderExpectedLines.length, 1, "Completed receipt audits retain the PO expectation recorded at receiving time.");
+assert.equal(completedExpectedLine.purchaseOrderExpectedLines[0].expectedQty, 20);
+
 const shortenedUpcScans = reconcileWarehouseAuditPurchaseOrderCatalog({
   id: "audit-211",
   reason: "purchase_order_receipt",

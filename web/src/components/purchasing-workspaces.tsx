@@ -1857,7 +1857,8 @@ function purchaseLineSupplierOffers(line: Record<string, unknown>, fallbackSuppl
 
 function PurchaseLineSupplier({ line, fallbackSupplier = "" }: { line: Record<string, unknown>; fallbackSupplier?: string }) {
   const { selectedName, alternatives } = purchaseLineSupplierOffers(line, fallbackSupplier)
-  const reviewRequired = line.supplierAssignmentReviewRequired === true
+  const supplierSku = String(line.vendorSku || line.supplierSku || line.sourceSku || line.sourceItemNumber || "").trim()
+  const reviewRequired = line.supplierAssignmentReviewRequired === true && !supplierSku
   const reviewReason = String(line.supplierAssignmentReviewReason || "This line needs a supplier SKU review.")
   if (!alternatives.length) return <div className="flex min-w-0 flex-wrap items-center gap-1.5"><span className="truncate">{selectedName}</span>{reviewRequired ? <Tooltip><TooltipTrigger asChild><Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-300"><AlertTriangle className="size-3" /> Supplier SKU needed</Badge></TooltipTrigger><TooltipContent>{reviewReason}</TooltipContent></Tooltip> : null}</div>
   const selectedCost = Number(line.unitCost || line.estimatedUnitCost || 0)

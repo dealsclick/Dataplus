@@ -196,6 +196,15 @@ function baseDb() {
         vendorSku: "123456",
         unitCost: 5.25,
         supplierOffers: []
+      },
+      {
+        sku: "BUS-IMPORTED-TV",
+        supplier: "",
+        vendorId: "",
+        vendorSku: "",
+        sourceItemNumber: "210787",
+        unitCost: 16.48,
+        supplierOffers: []
       }
     ]
   };
@@ -209,6 +218,8 @@ function baseDb() {
   assert.equal(po.items[1].supplierAssignmentReviewRequired, true);
   assert.equal(po.items[2].vendorSku, "123456", "saving an unchanged supplier must preserve an existing supplier SKU");
   assert.equal(po.items[2].supplierAssignmentReviewRequired, false);
+  assert.equal(po.items[3].vendorSku, "210787", "a supplier item number must survive the first supplier assignment");
+  assert.equal(po.items[3].supplierAssignmentReviewRequired, false);
   assert.equal(alignment.reviewLines.length, 1);
 }
 

@@ -16339,17 +16339,19 @@ function alignPurchaseOrderLinesToVendor(po = {}, vendor = {}, options = {}) {
     const previousVendorId = String(line.vendorId || "");
     const previousSupplier = String(line.supplier || line.vendorName || "");
     const previousVendorSku = String(line.vendorSku || "");
+    const retainedSupplierSku = String(line.vendorSku || line.supplierSku || line.sourceSku || line.sourceItemNumber || "");
     const offer = purchaseOrderSupplierOfferForVendor(line, vendor);
     const alreadySelected = (previousVendorId && previousVendorId === String(vendor.id || ""))
       || (!previousVendorId && previousSupplier.trim().toLowerCase() === String(vendor.name || "").trim().toLowerCase());
+    const supplierWasUnassigned = !previousVendorId && !previousSupplier.trim();
     line.vendorId = String(vendor.id || "");
     line.supplier = String(vendor.name || "");
     line.vendorName = String(vendor.name || "");
     if (offer) {
       line.vendorSku = String(offer.vendorSku || offer.supplierSku || offer.sourceSku || "");
       line.supplierMatchMethod = String(offer.matchMethod || offer.matchType || line.supplierMatchMethod || "supplier_coverage");
-    } else if (alreadySelected && previousVendorSku) {
-      line.vendorSku = previousVendorSku;
+    } else if ((alreadySelected || supplierWasUnassigned) && retainedSupplierSku) {
+      line.vendorSku = retainedSupplierSku;
     } else {
       line.vendorSku = "";
     }
