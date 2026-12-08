@@ -134,9 +134,13 @@ assert.match(db, /linkedPurchaseOrderNumber[\s\S]*externalPurchaseOrderNumber/, 
 assert.match(db, /createdWithinDays[\s\S]*make_interval\(days => \$3::integer\)/, 'open-PO matching limits candidates by PO creation age');
 assert.match(purchasingUi, /Receiving now[\s\S]*Receipt not posted yet/, 'the purchasing queue displays active warehouse receiving work');
 assert.match(purchasingUi, /Active: \$\{activeUsers\.join/, 'the purchasing queue identifies all users active on a PO');
-assert.match(purchaseOrderUi, /Receiving now[\s\S]*Audit open[\s\S]*Ordered[\s\S]*Scanned[\s\S]*Received[\s\S]*activeReceivingScannedUnits/, 'the PO detail prominently displays the open audit and ordered, scanned, and received progress');
+assert.match(purchaseOrderUi, /Receiving in progress[\s\S]*Audit open[\s\S]*ordered[\s\S]*scanned[\s\S]*received[\s\S]*activeReceivingScannedUnits/, 'the PO detail displays compact open-audit progress');
+assert.match(purchaseOrderUi, /function purchaseOrderLineActiveOrdered[\s\S]*canceledQty[\s\S]*activeReceivingOrderedUnits = activeOrderedUnits/, 'canceled PO quantities do not count toward active receiving totals');
+assert.match(purchaseOrderUi, /receivableLineEntries[\s\S]*purchaseOrderLineRemaining\(line\) > 0[\s\S]*receivableLineEntries\.map/, 'canceled and completed PO lines are omitted from quantity-entry receiving forms');
+assert.match(purchaseOrderUi, /Canceled quantities excluded[\s\S]*lineCanceled \? "bg-muted\/30 opacity-65/, 'canceled PO lines remain visible only as muted history rows');
+assert.match(purchaseOrderUi, /aria-label="Purchase order summary"[\s\S]*Active units[\s\S]*activeMerchandiseCost/, 'the compact PO summary uses active units and active-line merchandise cost');
 assert.match(purchaseOrderUi, /const openReceiving = \(\) => \{[\s\S]*activeReceivingInProgress[\s\S]*warehouseAuditUrl\(activeReceivingAudit\.auditNumber, activeReceivingAudit\.auditId, mobile\)[\s\S]*setReceivingStartOpen\(true\)/, 'PO receive actions resume active work or open a confirmation before creating another audit');
-assert.match(purchaseOrderUi, /scanned, not (?:yet )?posted/, 'the PO detail distinguishes pending scanner progress from posted receipt quantities');
+assert.match(purchaseOrderUi, /scanned unit[\s\S]*not posted yet|Not posted/, 'the PO detail distinguishes pending scanner progress from posted receipt quantities');
 assert.match(purchaseOrderUi, /Extra items received with this PO[\s\S]*Scanned, not posted[\s\S]*Received as extra/, 'the PO detail displays extra items before and after receipt posting');
 assert.match(purchaseOrderUi, /warehouseAuditUrl\(sourceAuditNumber, sourceAuditId\)[\s\S]*Posted from warehouse audit/, 'audit-backed PO receipts lead with a navigable audit reference');
 assert.match(notificationUi, /warehouseAuditNotificationPresentation[\s\S]*actionUrl:\s*`\/warehouse\/audits\//, 'audit notifications normalize historical receipt messages and open the audit');
