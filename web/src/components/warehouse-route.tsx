@@ -2834,7 +2834,7 @@ function WarehouseAuditPanel({
   const auditLineKey = (line: Record<string, unknown>) => String(line.id || `${String(line.productId || line.sku || "")}::${String(line.locationBin || "")}`);
   const openCountEdit = (line: Record<string, unknown>) => {
     setCountEditLine(line);
-    setCountEditBin(String(line.locationBin || ""));
+    setCountEditBin(String(line.locationBin || (line.auditItemKind === "po_expected" ? activeBin : "")));
     setCountEditValue(String(Math.max(0, Number(line.countedQty || 0))));
     setCountEditNote("");
   };
@@ -2849,7 +2849,7 @@ function WarehouseAuditPanel({
     try {
       const result = await api<{ audit?: Record<string, unknown>; message?: string }>(
         `/api/warehouse-audits/${encodeURIComponent(String(resumedAudit.id))}/lines/${encodeURIComponent(auditLineKey(countEditLine))}/count`,
-        { method: "POST", body: JSON.stringify({ countedQty, locationBin: countEditBin, note: countEditNote, user: "Luis" }) },
+        { method: "POST", body: JSON.stringify({ countedQty, locationBin: countEditBin, note: countEditNote, user: operatorName, ...(countEditLine.auditItemKind === "po_expected" ? { expectedLineId: String(countEditLine.id || "") } : {}) }) },
       );
       applyAuditUpdate(result.audit || resumedAudit);
       setCountEditLine(null);
@@ -3087,7 +3087,7 @@ function WarehouseAuditPanel({
       <DropdownMenuContent align="end">
         <DropdownMenuLabel>{itemLabel}</DropdownMenuLabel>
         {sku ? <DropdownMenuItem asChild><a href={`/products/${encodeURIComponent(sku)}`} target="_blank" rel="noreferrer"><ExternalLink className="size-4" />Open catalog product</a></DropdownMenuItem> : null}
-        {itemKind !== "unknown" && allowCountEdit && auditStatus === "in_progress" ? <DropdownMenuItem onSelect={() => openCountEdit(line)}><Pencil className="size-4" />Edit counted quantity</DropdownMenuItem> : null}
+        {itemKind !== "unknown" && allowCountEdit && auditStatus === "in_progress" ? <DropdownMenuItem onSelect={() => openCountEdit(line)}><Pencil className="size-4" />{itemKind === "po_expected" ? "Enter received quantity" : "Edit counted quantity"}</DropdownMenuItem> : null}
         {itemKind !== "unknown" && !catalogBarcode && auditStatus === "in_progress" ? <DropdownMenuItem onSelect={() => openAddUpc(line)}><ScanBarcode className="size-4" />Add UPC</DropdownMenuItem> : null}
         {auditStatus === "in_progress" ? <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => openRemoveAuditItem(line)}><Trash2 className="size-4" />Remove from this audit</DropdownMenuItem> : null}
       </DropdownMenuContent>
@@ -4202,8 +4202,8 @@ function WarehouseAuditPanel({
                         <TableCell>{poMatchBadge}</TableCell>
                         <TableCell>{poReference}</TableCell>
                         <TableCell className="text-right font-medium">{numberLabel(expectedQty)}</TableCell>
-                        <TableCell>0</TableCell>
-                        <TableCell className="text-right"><div className="flex items-center justify-end gap-1">{poStatusBadge}{auditItemActionMenu(line)}</div></TableCell>
+                        <TableCell><div className="flex items-center gap-1.5"><span>0</span>{auditStatus === "in_progress" && <Button size="icon" variant="ghost" className="size-7" title="Enter received quantity" aria-label={`Enter received quantity for ${expectedSku || itemTitle}`} onClick={() => openCountEdit(line)}><Pencil className="size-3.5" /></Button>}</div></TableCell>
+                        <TableCell className="text-right"><div className="flex items-center justify-end gap-1">{poStatusBadge}{auditItemActionMenu(line, true)}</div></TableCell>
                       </TableRow>);
                     }
                     if (line.auditItemKind === "unknown") {
@@ -4376,12 +4376,12 @@ function WarehouseAuditPanel({
             <Dialog open={Boolean(countEditLine)} onOpenChange={(open) => !open && setCountEditLine(null)}>
               <DialogContent className="sm:max-w-md">
                 <DialogHeader>
-                  <DialogTitle>Edit audit item</DialogTitle>
-                  <DialogDescription>Correct this item’s quantity or bin before finishing the count. Changes are saved in the audit history.</DialogDescription>
+                  <DialogTitle>{countEditLine?.auditItemKind === "po_expected" ? "Enter received quantity" : "Edit audit item"}</DialogTitle>
+                  <DialogDescription>{countEditLine?.auditItemKind === "po_expected" ? "Record the quantity received for this PO line without scanning a UPC or SKU." : "Correct this item’s quantity or bin before finishing the count. Changes are saved in the audit history."}</DialogDescription>
                 </DialogHeader>
                 <div className="grid gap-4">
                   <div className="rounded-md border bg-muted/30 p-3 text-sm"><p className="font-medium">{String(countEditLine?.sku || "Audit line")}</p><p className="mt-1 text-muted-foreground">{String(countEditLine?.title || "")}</p><p className="mt-2 text-xs text-muted-foreground">Current count: {numberLabel(Number(countEditLine?.countedQty || 0))}{countEditLine?.locationBin ? ` in ${String(countEditLine.locationBin)}` : ""}</p></div>
-                  <Field label="Correct counted quantity"><Input autoFocus type="number" min="0" step="1" value={countEditValue} onChange={(event) => setCountEditValue(event.target.value)} /></Field>
+                  <Field label={countEditLine?.auditItemKind === "po_expected" ? "Quantity received" : "Correct counted quantity"}><Input autoFocus type="number" min="0" step="1" value={countEditValue} onChange={(event) => setCountEditValue(event.target.value)} /></Field>
                   <Field label="Bin / location">{activeAuditBins.length ? <Select value={countEditBin || "__unassigned"} disabled={countEditBusy} onValueChange={setCountEditBin}><SelectTrigger aria-label="Item bin" className="w-full min-w-0"><SelectValue placeholder="Select bin" /></SelectTrigger><SelectContent><SelectItem value="__unassigned" disabled>No bin selected</SelectItem>{countEditBin && !activeAuditBins.some((bin) => String(bin.code) === countEditBin) && <SelectItem value={countEditBin} disabled>{countEditBin} (current)</SelectItem>}{activeAuditBins.map((bin) => <SelectItem key={String(bin.id || bin.code)} value={String(bin.code)}>{String(bin.code)}{bin.name ? ` - ${String(bin.name)}` : ""}</SelectItem>)}</SelectContent></Select> : <Input aria-label="Item bin" value={countEditBin} disabled={countEditBusy} onChange={(event) => setCountEditBin(event.target.value)} placeholder="Enter bin" />}</Field>
                   <Field label="Reason"><Textarea value={countEditNote} onChange={(event) => setCountEditNote(event.target.value)} placeholder="Example: carton was scanned twice" /></Field>
                 </div>

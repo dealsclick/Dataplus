@@ -68735,10 +68735,67 @@ async function handleApi(req, res) {
     if (!audit) return notFound(res);
     if (audit.status !== "in_progress") return sendJson(res, 400, { error: "Counts can be corrected only while the audit is in progress." });
     const lineKey = decodeURIComponent(parts[4]);
-    const line = (audit.lines || []).find((entry) => String(entry.id || `${entry.productId || entry.sku}::${entry.locationBin || ""}`) === lineKey);
-    if (!line) return sendJson(res, 404, { error: "Audit line not found." });
     const countedQty = Number(body.countedQty);
     if (!Number.isInteger(countedQty) || countedQty < 0) return sendJson(res, 400, { error: "The corrected count must be a whole number of zero or more." });
+    let line = (audit.lines || []).find((entry) => String(entry.id || `${entry.productId || entry.sku}::${entry.locationBin || ""}`) === lineKey);
+    let materializedExpectedLine = false;
+    const expectedLineId = String(body.expectedLineId || "").trim();
+    if (!line && expectedLineId) {
+      if (String(audit.reason || "") !== "purchase_order_receipt" || !audit.linkedPurchaseOrderId) {
+        return sendJson(res, 400, { error: "Direct received quantities are available only for a linked PO receiving audit." });
+      }
+      const expectedLine = (audit.purchaseOrderExpectedLines || []).find((entry) => String(entry.id || entry.lineId || "") === expectedLineId);
+      if (!expectedLine) return sendJson(res, 404, { error: "The expected PO line was not found. Refresh the audit and try again." });
+      const alreadyCounted = (audit.lines || []).find((entry) => (
+        String(entry.receivingPurchaseOrderLineId || "") === String(expectedLine.id || expectedLine.lineId || "")
+        || Number(entry.receivingPurchaseOrderLineIndex) === Number(expectedLine.lineIndex)
+      ));
+      if (alreadyCounted) return sendJson(res, 409, { error: "This PO line already has a received quantity. Refresh the audit and edit its saved row." });
+      if (countedQty === 0) return sendJson(res, 200, { audit, message: "The PO line remains awaiting receipt." });
+
+      let locationBin = String(body.locationBin || "").trim();
+      if (locationBin) {
+        const state = await postgres.readStateFields(["warehouses"]);
+        const warehouse = (state.warehouses || []).find((row) => String(row.id || "") === String(audit.warehouseId || "") || String(row.name || "").toLowerCase() === String(audit.warehouseName || "").toLowerCase());
+        if (!warehouse) return sendJson(res, 400, { error: "The audit warehouse is unavailable." });
+        const binCheck = validateWarehouseBin(warehouse, locationBin);
+        if (binCheck.error) return sendJson(res, 400, { error: binCheck.error });
+        locationBin = binCheck.value || locationBin;
+      }
+      const expectedSku = String(expectedLine.sku || "").trim();
+      const product = expectedSku ? await postgres.readProductByKey(expectedSku).catch(() => null) : null;
+      const expectedLineIdentity = String(expectedLine.id || expectedLine.lineId || expectedLine.lineIndex || lineKey).trim();
+      const uomInfo = productUomInfo({
+        ...(product || {}),
+        uom: expectedLine.uom || product?.uom || "EA",
+        uomQty: expectedLine.uomQty || expectedLine.casePack || expectedLine.inventoryMultiplier || product?.uomQty || product?.uom_qty || 1
+      });
+      line = {
+        id: crypto.randomUUID(),
+        productId: product?.id || product?.sku || `purchase-order-line:${String(audit.linkedPurchaseOrderId || audit.id || "audit")}:${expectedLineIdentity}`,
+        sku: expectedSku,
+        title: String(expectedLine.title || expectedLine.description || product?.marketplaceTitle || product?.title || expectedSku || "PO item"),
+        image: auditProductImageUrl(product || {}, {}),
+        barcode: String(expectedLine.upc || expectedLine.barcode || expectedLine.catalogBarcode || "").trim(),
+        catalogBarcode: String(expectedLine.catalogBarcode || expectedLine.upc || expectedLine.barcode || "").trim(),
+        uom: uomInfo.code,
+        uomName: uomInfo.name,
+        uomQty: uomInfo.qty,
+        casePack: uomInfo.qty,
+        locationBin,
+        expectedQty: Number(expectedLine.expectedQty || 0),
+        ...purchaseOrderAuditSupplierSelection(audit, expectedLine, product || {}, {}, {}, { actor: warehouseReceivingActor(body, authUser) }),
+        receivingPurchaseOrderLineId: String(expectedLine.id || expectedLine.lineId || ""),
+        receivingPurchaseOrderLineIndex: Number(expectedLine.lineIndex),
+        receivingCatalogSku: expectedSku,
+        pendingCatalogResolution: !product,
+        reviewStatus: product ? "unreviewed" : "needs_catalog_link",
+        source: "warehouse-audit-po-direct-count"
+      };
+      audit.lines = [...(Array.isArray(audit.lines) ? audit.lines : []), line];
+      materializedExpectedLine = true;
+    }
+    if (!line) return sendJson(res, 404, { error: "Audit line not found." });
     const previousCountedQty = Number(line.countedQty || 0);
     const previousLocationBin = String(line.locationBin || "").trim();
     let locationBin = body.locationBin === undefined ? previousLocationBin : String(body.locationBin || "").trim();
@@ -68772,9 +68829,10 @@ async function handleApi(req, res) {
     line.locationBin = locationBin;
     line.expectedQty = expectedQty;
     line.countedQty = countedQty;
+    if (materializedExpectedLine) line.firstCountedAt = now;
     line.lastAdjustedAt = now;
     line.lastAdjustedBy = adjustedBy;
-    line.reviewStatus = "unreviewed";
+    line.reviewStatus = materializedExpectedLine && line.pendingCatalogResolution ? "needs_catalog_link" : "unreviewed";
     line.countAdjustments = [...(Array.isArray(line.countAdjustments) ? line.countAdjustments : []), adjustment].slice(-50);
     audit.updatedAt = now;
     await postgres.saveWarehouseAudit(audit);

@@ -119,6 +119,7 @@ assert.match(warehouseUi, /receiving-item-title[\s\S]*truncate/, 'receiving rows
 assert.match(warehouseUi, /Inherited from PO/, 'linked PO receiving identifies the fixed supplier source');
 assert.match(warehouseUi, /line\.receivingCatalogSku \|\| line\.sku/, 'linked PO receiving displays the current canonical PO SKU');
 assert.match(warehouseUi, /!isLinkedPurchaseOrderReceipt && Number\(line\.supplierCount/, 'linked PO lines do not ask the receiver to choose another supplier');
+assert.match(warehouseUi, /expectedLineId[\s\S]*Enter received quantity[\s\S]*without scanning a UPC or SKU/, 'desktop PO receiving can save an expected-line quantity without an identifier scan');
 assert.match(poSupplierRepair, /saveWarehouseAuditLine/, 'historical PO audit supplier repair updates lines individually');
 assert.match(poSupplierRepair, /saveWarehouseAuditMetadata/, 'historical PO audit supplier repair updates audit metadata without replacing active lines');
 assert.doesNotMatch(poSupplierRepair, /countedQty\s*[:=]|saveWarehouseAudit\(/, 'supplier repair never changes counts or replaces an active audit snapshot');
@@ -133,7 +134,7 @@ assert.match(db, /linkedPurchaseOrderNumber[\s\S]*externalPurchaseOrderNumber/, 
 assert.match(db, /createdWithinDays[\s\S]*make_interval\(days => \$3::integer\)/, 'open-PO matching limits candidates by PO creation age');
 assert.match(purchasingUi, /Receiving now[\s\S]*Receipt not posted yet/, 'the purchasing queue displays active warehouse receiving work');
 assert.match(purchasingUi, /Active: \$\{activeUsers\.join/, 'the purchasing queue identifies all users active on a PO');
-assert.match(purchaseOrderUi, /PO receiving in progress[\s\S]*activeReceivingAudit\.scannedUnits/, 'the PO detail displays live scan progress');
+assert.match(purchaseOrderUi, /Receiving now[\s\S]*Audit open[\s\S]*Ordered[\s\S]*Scanned[\s\S]*Received[\s\S]*activeReceivingScannedUnits/, 'the PO detail prominently displays the open audit and ordered, scanned, and received progress');
 assert.match(purchaseOrderUi, /const openReceiving = \(\) => \{[\s\S]*activeReceivingInProgress[\s\S]*warehouseAuditUrl\(activeReceivingAudit\.auditNumber, activeReceivingAudit\.auditId, mobile\)[\s\S]*setReceivingStartOpen\(true\)/, 'PO receive actions resume active work or open a confirmation before creating another audit');
 assert.match(purchaseOrderUi, /scanned, not (?:yet )?posted/, 'the PO detail distinguishes pending scanner progress from posted receipt quantities');
 assert.match(purchaseOrderUi, /Extra items received with this PO[\s\S]*Scanned, not posted[\s\S]*Received as extra/, 'the PO detail displays extra items before and after receipt posting');
