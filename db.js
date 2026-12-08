@@ -28,7 +28,7 @@ let relationalSchemaReady = false;
 let relationalSchemaPromise = null;
 let returnsWorkspaceSummaryCache = null;
 const RELATIONAL_SCHEMA_VERSION = "2026-10-29-shipping-report-facts-v1";
-const RUNTIME_SCHEMA_ENSURES_VERSION = "2026-11-28-packing-operator-sessions-v4";
+const RUNTIME_SCHEMA_ENSURES_VERSION = "2026-12-08-public-audit-range-export-v1";
 
 function getDatabaseUrl() {
   const databaseUrl = process.env.DATABASE_URL || "";
@@ -407,6 +407,32 @@ async function ensureReturnWorkspaceSchema(client) {
   }
 }
 
+async function ensureAuditRangeExportSchema(client) {
+  await client.query(`
+    create table if not exists audit_range_exports (
+      export_id uuid primary key,
+      tenant_id text not null,
+      company_id text not null,
+      token_hash text not null unique,
+      date_from date not null,
+      date_to date not null,
+      created_by text not null,
+      created_at timestamptz not null default now(),
+      expires_at timestamptz not null,
+      audit_count integer not null,
+      payload jsonb not null
+    );
+    create index if not exists audit_range_exports_expiry_idx on audit_range_exports (expires_at);
+
+    create table if not exists audit_range_export_assets (
+      token_hash text primary key,
+      export_id uuid not null references audit_range_exports(export_id) on delete cascade,
+      locator jsonb not null
+    );
+    create index if not exists audit_range_export_assets_export_idx on audit_range_export_assets (export_id);
+  `);
+}
+
 async function ensureSupplierCoverageRebuildSchema(client) {
   await client.query(`
     create table if not exists supplier_coverage_rebuild_state (
@@ -508,6 +534,7 @@ async function initRelationalSchema() {
           if (runtimeEnsures.rows[0]?.current !== true) {
             await ensureOutboundAuditSchema(client);
             await ensureSupplierCoverageRebuildSchema(client);
+            await ensureAuditRangeExportSchema(client);
             await client.query(
               "insert into schema_migrations (name) values ($1) on conflict (name) do nothing",
               [RUNTIME_SCHEMA_ENSURES_VERSION]
@@ -1519,28 +1546,6 @@ async function initRelationalSchema() {
       on outbound_audit_evidence (scan_id, status, captured_at desc);
     create index if not exists outbound_audit_evidence_company_idx
       on outbound_audit_evidence (tenant_id, company_id, captured_at desc);
-
-    create table if not exists audit_range_exports (
-      export_id uuid primary key,
-      tenant_id text not null,
-      company_id text not null,
-      token_hash text not null unique,
-      date_from date not null,
-      date_to date not null,
-      created_by text not null,
-      created_at timestamptz not null default now(),
-      expires_at timestamptz not null,
-      audit_count integer not null,
-      payload jsonb not null
-    );
-    create index if not exists audit_range_exports_expiry_idx on audit_range_exports (expires_at);
-
-    create table if not exists audit_range_export_assets (
-      token_hash text primary key,
-      export_id uuid not null references audit_range_exports(export_id) on delete cascade,
-      locator jsonb not null
-    );
-    create index if not exists audit_range_export_assets_export_idx on audit_range_export_assets (export_id);
 
     create table if not exists order_shipment_financials (
       order_id text not null,
@@ -2880,6 +2885,7 @@ async function initRelationalSchema() {
     );
       await require('./lib/status-inventory-schema').installStatusInventoryTriggers(client);
       await ensureOutboundAuditSchema(client);
+      await ensureAuditRangeExportSchema(client);
       await ensureProductShadowSkuSchema(client);
       await ensureReturnWorkspaceSchema(client);
       await client.query(
