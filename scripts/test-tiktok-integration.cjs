@@ -17,7 +17,7 @@ const {
 const { componentRows, mapTikTokOrder, mapTikTokReturn } = require('../lib/tiktok-mappers');
 const { repairTikTokAwaitingShipment, shouldRepairTikTokAwaitingShipment } = require('../lib/tiktok-order-state');
 const { mergeImportedShipments } = require('../lib/imported-shipment-merge');
-const { productCategoryContext, recommendedCategory, tiktokListingMeasurements } = require('../lib/tiktok-marketplace');
+const { createTikTokMarketplace, productCategoryContext, recommendedCategory, tiktokListingMeasurements } = require('../lib/tiktok-marketplace');
 const { EVENT_TOPICS, reconcileOperation, verifyTikTokShopWebhook, webhookEntity, webhookIdentity, webhookTopic } = require('../lib/tiktok-webhooks');
 const {
   applyTikTokLiveAttribution,
@@ -26,6 +26,52 @@ const {
   normalizeTikTokLiveSession,
   summarizeTikTokLiveSessions
 } = require('../lib/tiktok-live');
+
+async function verifyLiveAuctionImageUpload(artifactsDir) {
+  const originalFetch = global.fetch;
+  const requests = [];
+  const identity = { accountId: 'test-shop', channelId: 'test-channel', credentialKey: 'test-key', environment: 'production' };
+  const seller = { accountId: identity.accountId, appKey: 'test-app', appSecret: 'test-secret', accessToken: 'test-token', shopCipher: 'test-cipher' };
+  global.fetch = async (input, options) => {
+    const url = new URL(input);
+    requests.push({ url, ...options });
+    if (url.pathname === '/product/202309/images/upload') {
+      if (url.searchParams.has('shop_cipher')) return Response.json({ message: 'Unexpected shop_cipher' }, { status: 400 });
+      return Response.json({ code: 0, data: { uri: 'test-image-uri' } });
+    }
+    if (url.pathname === '/product/202309/products/listing_check') {
+      return Response.json({ code: 0, data: { check_result: 'FAIL', fail_reasons: [{ message: 'Fixture intentionally blocked before create' }] } });
+    }
+    throw new Error(`Unexpected TikTok request: ${url.pathname}`);
+  };
+  try {
+    let savedJob;
+    const marketplace = createTikTokMarketplace({
+      artifactsDir,
+      postgres: { getPool: () => ({ query: async () => ({ rows: [{ data: { ...identity, verified: true } }] }) }), readOperationJob: async () => savedJob },
+      credentials: { get: () => seller, fingerprint: () => identity.credentialKey },
+      readConnections: async () => [{ id: identity.channelId, name: 'TikTok Shop', settings: { channelEnabled: true, tiktokLaunchEnabled: true, tiktokWarehouseId: 'test-warehouse' } }],
+      readProducts: async () => [{ sku: 'SKU-1', title: 'Test drill bit set', tiktokCategoryId: 'test-category' }],
+      persistJob: async (job, patch) => (savedJob = { ...job, ...patch })
+    });
+    await marketplace.run({ id: 'auction-image-upload', workerPayload: {
+      ...identity, operation: 'launch', liveAuction: true, sourceLiveSessionId: 'test-session', skus: ['SKU-1'],
+      launchOverrides: [{ productKey: 'SKU-1', merchantSku: 'MODEL-1', startingBid: 1, quantity: 5 }]
+    } });
+    assert.deepEqual(requests.map(request => request.url.pathname), ['/product/202309/images/upload', '/product/202309/products/listing_check']);
+    const [upload, check] = requests;
+    assert.equal(upload.url.searchParams.has('shop_cipher'), false);
+    assert.equal(upload.headers['x-tts-access-token'], seller.accessToken);
+    assert.ok(upload.body.get('data').size > 0);
+    assert.equal(upload.url.searchParams.get('sign'), tiktokSignature(upload.url.pathname, Object.fromEntries(upload.url.searchParams), '', seller.appSecret));
+    assert.equal(check.url.searchParams.get('shop_cipher'), seller.shopCipher);
+    const payload = JSON.parse(check.body);
+    assert.deepEqual(payload.main_images, [{ uri: 'test-image-uri' }]);
+    assert.equal(payload.skus[0].starting_bid_price, '1.00');
+    assert.equal(payload.skus[0].price, undefined);
+    assert.match(savedJob.liveSessionLaunchResults[0].error, /Fixture intentionally blocked before create/);
+  } finally { global.fetch = originalFetch; }
+}
 
 async function main() {
   const toolCategory = recommendedCategory({ data: {
@@ -118,6 +164,7 @@ async function main() {
 
   const directory = fs.mkdtempSync(path.join(process.env.DATAPLUS_TEST_TMP_DIR || os.tmpdir(), 'dataplus-tiktok-'));
   try {
+  await verifyLiveAuctionImageUpload(directory);
     const env = { DATAPLUS_CREDENTIALS_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64') };
     const credentials = createTikTokCredentials({ directory, env });
     credentials.save('development', {
