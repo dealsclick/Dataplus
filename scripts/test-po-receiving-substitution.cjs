@@ -20,12 +20,15 @@ function functionSource(name) {
   throw new Error(`Unable to extract ${name}`);
 }
 
-const context = { Set };
+const context = { Set, barcodeIdentityKeys: () => [] };
 vm.createContext(context);
 vm.runInContext([
   functionSource('externalOperationalPoIdentifierKey'),
   functionSource('externalOperationalPoIdentifierKeys'),
+  functionSource('externalOperationalBarcodeKeys'),
   functionSource('purchaseOrderReceivingLineMatch'),
+  functionSource('purchaseOrderReceivingExtraItemsFromAudit'),
+  functionSource('purchaseOrderLineNeedsCatalogResolution'),
   functionSource('findPurchaseOrderReceiptLine'),
 ].join('\n'), context);
 
@@ -46,6 +49,13 @@ assert.equal(context.purchaseOrderReceivingLineMatch({ ...scanned, receivingPurc
 const po = { items: [{ id: 'first', sku: 'BUS118387TRV' }, { id: 'po-line-lime', sku: 'BUS143997TRV' }] };
 assert.equal(context.findPurchaseOrderReceiptLine(po, { purchaseOrderLineId: 'po-line-lime', lineIndex: 1, sku: 'DPS10007', substitution: true }), po.items[1], 'receipt validation accepts an audited substitution against the ordered line');
 assert.equal(context.findPurchaseOrderReceiptLine(po, { purchaseOrderLineId: 'po-line-lime', lineIndex: 1, sku: 'DPS10007' }), null, 'a mismatched SKU without the substitution flag remains blocked');
+
+const packLine = { id: 'pack-line', lineIndex: 5, sku: 'BUS154349TRV-12PC', expectedQty: 2, inventoryMultiplier: 12 };
+const packScan = { id: 'pack-scan', sku: 'BUS154349TRV-12PC', countedQty: 2, receivingPurchaseOrderLineId: 'pack-line', receivingPurchaseOrderLineIndex: 5 };
+assert.equal(context.purchaseOrderReceivingExtraItemsFromAudit({ linkedPurchaseOrderNumber: 'PO#143602', purchaseOrderExpectedLines: [packLine], lines: [packScan] }).length, 0, 'two scanned packs satisfy two ordered packs regardless of pieces per pack');
+const packOverage = context.purchaseOrderReceivingExtraItemsFromAudit({ linkedPurchaseOrderNumber: 'PO#143602', purchaseOrderExpectedLines: [packLine], lines: [{ ...packScan, countedQty: 3 }] });
+assert.equal(packOverage.length, 1, 'a pack overage remains visible');
+assert.equal(packOverage[0].qtyReceived, 1, 'only the pack beyond the ordered quantity is extra');
 
 assert.match(server, /parts\[5\] === "match-po-line"/, 'the API exposes an audited PO-line assignment route');
 assert.match(server, /receivingSubstitutionReason/, 'the substitution reason is persisted');

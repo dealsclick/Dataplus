@@ -53547,11 +53547,10 @@ function purchaseOrderReceivingExtraItemsFromAudit(audit = {}) {
       if (remaining <= 0) break;
       const expectedId = String(expected.id || expected.lineIndex || expected.sku || "");
       const available = Math.max(0, Number(expected.expectedQty || 0) - Number(allocatedByExpectedId.get(expectedId) || 0));
-      const inventoryMultiplier = Math.max(1, Number(expected.inventoryMultiplier || 1));
-      const allocatedPurchaseUnits = Math.min(Math.floor(remaining / inventoryMultiplier), available);
+      const allocatedPurchaseUnits = Math.min(remaining, available);
       if (allocatedPurchaseUnits <= 0) continue;
       allocatedByExpectedId.set(expectedId, Number(allocatedByExpectedId.get(expectedId) || 0) + allocatedPurchaseUnits);
-      remaining -= allocatedPurchaseUnits * inventoryMultiplier;
+      remaining -= allocatedPurchaseUnits;
     }
     if (remaining <= 0) continue;
     const selectedCost = line.selectedSupplierCost ?? line.cost ?? line.unitCost;
