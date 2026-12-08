@@ -17,14 +17,19 @@ const product = {
   tiktokListing: { accountId: 'seller-1', productId: 'existing-shop-listing' }
 };
 
-function fixture(t, { blocked = false, candidate = product } = {}) {
+function fixture(t, { blocked = false, candidate = product, liveCategories = [{ id: 'category-1', is_leaf: true, permission_statuses: ['AVAILABLE'] }] } = {}) {
   const artifactsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dataplus-auction-test-'));
   t.after(() => fs.rmSync(artifactsDir, { recursive: true, force: true }));
   const requests = [];
   const catalogSaves = [];
   let saved;
   t.mock.method(globalThis, 'fetch', async (url, options) => {
-    const endpoint = new URL(url).pathname;
+    const { pathname: endpoint, searchParams } = new URL(url);
+    if (endpoint.endsWith('/categories')) {
+      assert.equal(searchParams.get('is_live_quick'), 'true');
+      requests.push({ endpoint });
+      return Response.json({ code: 0, data: { categories: liveCategories } });
+    }
     requests.push({ endpoint, body: JSON.parse(options.body) });
     const data = endpoint.endsWith('/listing_check')
       ? blocked ? { check_result: 'FAILED', fail_reasons: [{ message: 'Shop is not eligible for LIVE Temp Listings.' }] } : { check_result: 'PASS' }
@@ -65,8 +70,8 @@ test('LIVE worker sends only a $1.00 starting bid and leaves the ordinary listin
   const { marketplace, requests, catalogSaves, saved } = fixture(t);
   const { job } = await marketplace.queue('launch', auction);
   await marketplace.run(job);
-  assert.deepEqual(requests.map(r => r.endpoint), ['/product/202309/products/listing_check', '/product/202309/products']);
-  for (const { body } of requests) {
+  assert.deepEqual(requests.map(r => r.endpoint), ['/product/202309/categories', '/product/202309/products/listing_check', '/product/202309/products']);
+  for (const { body } of requests.slice(1)) {
     assert.equal(body.is_live_quick, true);
     assert.equal(body.main_images.length, 1);
     assert.match(body.external_product_id, /^live-/);
@@ -90,9 +95,26 @@ test('a rejected auction check does not create a product or retry as fixed price
   const { marketplace, requests, catalogSaves, saved } = fixture(t, { blocked: true });
   const { job } = await marketplace.queue('launch', auction);
   await marketplace.run(job);
-  assert.deepEqual(requests.map(r => r.endpoint), ['/product/202309/products/listing_check']);
+  assert.deepEqual(requests.map(r => r.endpoint), ['/product/202309/categories', '/product/202309/products/listing_check']);
   assert.equal(catalogSaves.length, 0);
   assert.match(saved().liveSessionLaunchResults[0].error, /not eligible.*Auction upload CSV/);
+});
+
+test('a category that is absent or unavailable for temporary listings stops before listing validation', async t => {
+  for (const liveCategories of [
+    [{ id: 'different-category', is_leaf: true, permission_statuses: ['AVAILABLE'] }],
+    [{ id: 'category-1', is_leaf: true, permission_statuses: ['INVITE_ONLY'] }]
+  ]) {
+    await t.test(`category set ${JSON.stringify(liveCategories)}`, async st => {
+      const { marketplace, requests, catalogSaves, saved } = fixture(st, { liveCategories });
+      const { job } = await marketplace.queue('launch', auction);
+      await marketplace.run(job);
+      assert.deepEqual(requests.map(r => r.endpoint), ['/product/202309/categories']);
+      assert.equal(catalogSaves.length, 0);
+      assert.match(saved().liveSessionLaunchResults[0].error, /category-1 as available for LIVE temporary listings/);
+      assert.equal(saved().changed, 0);
+    });
+  }
 });
 
 test('stale LIVE jobs and auction jobs without a reviewed bid or quantity make no product call', async t => {

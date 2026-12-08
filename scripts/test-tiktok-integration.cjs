@@ -39,6 +39,9 @@ async function verifyLiveAuctionImageUpload(artifactsDir) {
       if (url.searchParams.has('shop_cipher')) return Response.json({ message: 'Unexpected shop_cipher' }, { status: 400 });
       return Response.json({ code: 0, data: { uri: 'test-image-uri' } });
     }
+    if (url.pathname === '/product/202309/categories') {
+      return Response.json({ code: 0, data: { categories: [{ id: 'test-category', is_leaf: true, permission_statuses: ['AVAILABLE'] }] } });
+    }
     if (url.pathname === '/product/202309/products/listing_check') {
       return Response.json({ code: 0, data: { check_result: 'FAIL', fail_reasons: [{ message: 'Fixture intentionally blocked before create' }] } });
     }
@@ -58,12 +61,13 @@ async function verifyLiveAuctionImageUpload(artifactsDir) {
       ...identity, operation: 'launch', liveAuction: true, sourceLiveSessionId: 'test-session', skus: ['SKU-1'],
       launchOverrides: [{ productKey: 'SKU-1', merchantSku: 'MODEL-1', startingBid: 1, quantity: 5 }]
     } });
-    assert.deepEqual(requests.map(request => request.url.pathname), ['/product/202309/images/upload', '/product/202309/products/listing_check']);
-    const [upload, check] = requests;
+    assert.deepEqual(requests.map(request => request.url.pathname), ['/product/202309/images/upload', '/product/202309/categories', '/product/202309/products/listing_check']);
+    const [upload, categories, check] = requests;
     assert.equal(upload.url.searchParams.has('shop_cipher'), false);
     assert.equal(upload.headers['x-tts-access-token'], seller.accessToken);
     assert.ok(upload.body.get('data').size > 0);
     assert.equal(upload.url.searchParams.get('sign'), tiktokSignature(upload.url.pathname, Object.fromEntries(upload.url.searchParams), '', seller.appSecret));
+    assert.equal(categories.url.searchParams.get('is_live_quick'), 'true');
     assert.equal(check.url.searchParams.get('shop_cipher'), seller.shopCipher);
     const payload = JSON.parse(check.body);
     assert.deepEqual(payload.main_images, [{ uri: 'test-image-uri' }]);
