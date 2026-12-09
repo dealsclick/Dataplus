@@ -125,7 +125,7 @@ const { createChannelFeeStore } = require("./lib/channel-fee-store");
 const { importTemuSettlementReport } = require("./lib/temu-settlement-report");
 const { createShippingDisputeStore } = require("./lib/shipping-disputes");
 const { createOutboundAuditStore, publicEvidence, outboundAuditCsvRow } = require("./lib/outbound-audit-store");
-const { createAuditRangeExportStore, rangeCsv, formatAuditExportTime, PUBLIC_PATH: PUBLIC_AUDIT_EXPORT_PATH, publicHeaders: publicAuditExportHeaders } = require("./lib/audit-range-export");
+const { createAuditRangeExportStore, rangeCsv, rangeWorkbook, formatAuditExportTime, PUBLIC_PATH: PUBLIC_AUDIT_EXPORT_PATH, publicHeaders: publicAuditExportHeaders } = require("./lib/audit-range-export");
 const auditExportScope = { tenantId: LEGACY_TENANT, companyId: LEGACY_COMPANY };
 const auditRangeExportStore = createAuditRangeExportStore(() => postgres.getPool(), () => postgres.initRelationalSchema(), auditExportScope);
 const { createOutboundPackingOperatorStore } = require("./lib/outbound-packing-operator-store");
@@ -48518,15 +48518,22 @@ async function servePublicAuditExport(req, res, pathname) {
   if (parts.length !== 2) return notFound(res);
   const [key, file] = parts;
   const head = req.method === "HEAD";
-  if (file === "audits.csv" || file === "audits.json") {
+  if (["audits.xlsx", "audits.csv", "audits.json"].includes(file)) {
     const payload = await auditRangeExportStore.report(key);
     if (!payload) return notFound(res);
-    const csv = file === "audits.csv";
+    const extension = file.slice("audits.".length);
+    const formats = {
+      xlsx: { contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", render: rangeWorkbook },
+      csv: { contentType: "text/csv; charset=utf-8", render: rangeCsv },
+      json: { contentType: "application/json; charset=utf-8", render: JSON.stringify },
+    };
+    const format = formats[extension];
+    const body = head ? undefined : format.render(payload);
     res.writeHead(200, {
-      "Content-Type": csv ? "text/csv; charset=utf-8" : "application/json; charset=utf-8",
-      "Content-Disposition": `attachment; filename="outbound-audits-${payload.from}-to-${payload.to}.${csv ? "csv" : "json"}"`,
+      "Content-Type": format.contentType,
+      "Content-Disposition": `attachment; filename="outbound-audits-${payload.from}-to-${payload.to}.${extension}"`,
     });
-    return res.end(head ? undefined : csv ? rangeCsv(payload) : JSON.stringify(payload));
+    return res.end(body);
   }
   if (key !== "image") return notFound(res);
   const asset = await auditRangeExportStore.asset(file);

@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { describe, test, after } = require("node:test");
-const { createAuditRangeExportStore, dateRange, rangeCsv, formatAuditExportTime } = require("../lib/audit-range-export");
+const XLSX = require("xlsx");
+const { createAuditRangeExportStore, dateRange, rangeCsv, rangeWorkbook, formatAuditExportTime } = require("../lib/audit-range-export");
 const { publicScan } = require("../lib/outbound-audit-store");
 const { LEGACY_TENANT, LEGACY_COMPANY } = require("../lib/company-workspaces");
 
@@ -78,6 +79,37 @@ test("reports detected package carriers independently of the handoff session", (
   assert.doesNotMatch(csv, /Any carrier|Handoff carrier/);
 });
 
+test("Excel preserves full tracking and order IDs as text and links to public photos", () => {
+  const tracking = "9400100000000000000123";
+  const marketplace = "0001234567890123456";
+  const photo = "https://example.test/public-photo";
+  const book = XLSX.read(rangeWorkbook({ outbound: [{
+    session: { operatingDate: "2026-10-27", notes: "=CMD()" },
+    scans: [{ trackingNumber: tracking, scannedAt: "2026-10-27T20:03:36.912Z", carrier: "USPS",
+      matches: [{ orderNumber: "0001000", channelOrderNumber: marketplace }],
+      liveItems: [], evidence: [{ contentUrl: photo }] }],
+  }] }), { type: "buffer", cellNF: true });
+  assert.deepEqual(book.SheetNames, ["Outbound Packages"]);
+  const sheet = book.Sheets["Outbound Packages"];
+  assert.equal(sheet["!ref"], "A1:AA2");
+  assert.equal(sheet["!autofilter"].ref, sheet["!ref"]);
+  assert.equal(sheet.F1.v, "Tracking number");
+  assert.equal(sheet.G1.v, "Carrier");
+  for (const [column, value] of [["F", tracking], ["H", "0001000"], ["L", marketplace]]) {
+    const cell = sheet[`${column}2`];
+    assert.equal(cell.t, "s");
+    assert.equal(cell.v, value);
+    assert.equal(cell.z, "@");
+  }
+  assert.equal(sheet.G2.v, "USPS");
+  assert.equal(sheet.J2.t, "n");
+  assert.equal(sheet.J2.w, "2026-10-27 4:03:36 PM EDT");
+  assert.equal(sheet.K2.l.Target, photo);
+  assert.equal(sheet.X2.t, "s");
+  assert.equal(sheet.X2.v, "=CMD()");
+  assert.equal(sheet.X2.f, undefined);
+});
+
 test("package reads preserve marketplace references in current and historical matches", () => {
   const matches = publicScan({ order_matches: [
     { orderNumber: "1000", channelOrderNumber: "1000", marketplaceOrderId: "unused" },
@@ -147,6 +179,17 @@ describe("isolated PostgreSQL audit export", { skip: !databaseUrl }, () => {
       const csvResponse = await fetch(`${origin}${new URL(shared.csvUrl).pathname}`);
       assert.match(csvResponse.headers.get("content-disposition"), /outbound-audits-/);
       assert.equal((await csvResponse.text()).split(photo).length - 1, 1);
+      const xlsxPath = `${origin}${new URL(shared.xlsxUrl).pathname}`;
+      const xlsxResponse = await fetch(xlsxPath);
+      assert.equal(xlsxResponse.status, 200);
+      assert.match(xlsxResponse.headers.get("content-type"), /spreadsheetml/);
+      assert.match(xlsxResponse.headers.get("content-disposition"), /outbound-audits-.*\.xlsx/);
+      const downloaded = XLSX.read(Buffer.from(await xlsxResponse.arrayBuffer()), { type: "buffer" }).Sheets["Outbound Packages"];
+      assert.equal(downloaded.F2.v, "1Z1111111111111111");
+      assert.equal(downloaded.K2.l.Target, photo);
+      const xlsxHead = await fetch(xlsxPath, { method: "HEAD" });
+      assert.equal(xlsxHead.status, 200);
+      assert.equal((await xlsxHead.arrayBuffer()).byteLength, 0);
       const imageResponse = await fetch(`${origin}${new URL(photo).pathname}`);
       assert.equal(imageResponse.status, 200);
       assert.equal(await imageResponse.text(), "fake");

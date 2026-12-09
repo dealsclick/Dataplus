@@ -14,7 +14,7 @@ import { api, dateLabel } from "../lib/client-api"
 const endpoint = "/api/warehouse/audit-range-exports"
 
 type Export = { id: string; from: string; to: string; expiresAt: string; auditCount: number }
-type CreatedExport = Export & { csvUrl: string; jsonUrl: string }
+type CreatedExport = Export & { xlsxUrl: string; jsonUrl: string }
 
 export function AuditRangeExportDialog() {
   const [open, setOpen] = useState(false)
@@ -73,7 +73,7 @@ export function AuditRangeExportDialog() {
       <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>Export outbound audits by date</DialogTitle>
-          <DialogDescription>The CSV contains one row per tracking number, including order references, item verification, and photo links. Both dates are included.</DialogDescription>
+          <DialogDescription>The Excel workbook contains one row per tracking number, including order references, item verification, and photo links. Both dates are included.</DialogDescription>
         </DialogHeader>
         <form className="grid gap-4" onSubmit={create}>
           <div className="grid gap-3 sm:grid-cols-2">
@@ -89,11 +89,11 @@ export function AuditRangeExportDialog() {
         </form>
         {created && <div className="grid gap-2 rounded-md border p-3" aria-live="polite">
           <p className="text-sm font-medium">{created.auditCount} outbound audits · Expires {dateLabel(created.expiresAt)}</p>
-          <Label htmlFor="audit-export-link">Public CSV link</Label>
-          <Input id="audit-export-link" value={created.csvUrl} readOnly onFocus={(event) => event.currentTarget.select()} />
+          <Label htmlFor="audit-export-link">Public Excel link</Label>
+          <Input id="audit-export-link" value={created.xlsxUrl} readOnly onFocus={(event) => event.currentTarget.select()} />
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="outline" type="button" onClick={() => void navigator.clipboard.writeText(created.csvUrl).then(() => toast.success("Public link copied."), () => toast.error("Select the URL to copy it."))}><Copy className="size-4" /> Copy link</Button>
-            <Button asChild size="sm" variant="outline"><a href={created.csvUrl} rel="noreferrer">Download CSV</a></Button>
+            <Button size="sm" variant="outline" type="button" onClick={() => void navigator.clipboard.writeText(created.xlsxUrl).then(() => toast.success("Public link copied."), () => toast.error("Select the URL to copy it."))}><Copy className="size-4" /> Copy link</Button>
+            <Button asChild size="sm" variant="outline"><a href={created.xlsxUrl} rel="noreferrer">Download Excel</a></Button>
             <Button asChild size="sm" variant="outline"><a href={created.jsonUrl} rel="noreferrer">Full JSON details</a></Button>
           </div>
         </div>}
