@@ -14045,10 +14045,9 @@ async function listShipmentTrackingCandidates(options = {}) {
       and ($1::boolean = true or tracking.next_check_at <= now())
       and ($2::timestamptz is null or tracking.tracking_checked_at is null or tracking.tracking_checked_at < $2)
       and ($3::boolean = false or nullif(tracking.tracking_number, '') is not null)
-      and lower(coalesce(orders.status, '')) not in (
-        'deleted', 'canceled', 'cancelled', 'void', 'voided', 'delivered',
-        'completed', 'complete', 'done', 'closed'
-      )
+      and lower(coalesce(orders.status, '')) not in ('deleted', 'canceled', 'cancelled', 'void', 'voided')
+      and ((tracking.provider = 'temu' and nullif(tracking.tracking_number, '') is not null)
+        or lower(coalesce(orders.status, '')) not in ('delivered', 'completed', 'complete', 'done', 'closed'))
     order by
       (nullif(tracking.tracking_number, '') is null) desc,
       tracking.next_check_at asc,
@@ -14069,6 +14068,45 @@ async function listShipmentTrackingCandidates(options = {}) {
   }));
 }
 
+async function saveTemuShipmentDeliveryUpdate(orderId, shipmentId, trackingNumber, checkedAt, update) {
+  const client = getPool();
+  if (!client || !orderId || !shipmentId || !trackingNumber) return false;
+  const result = await client.query(`
+    with current_shipment as materialized (
+      select orders.order_id, entry.position - 1 as position, entry.value,
+        case when $5::jsonb is not null
+          and coalesce(entry.value->'temuDeliveryUpdate'->>'eventAt', '') < $5::jsonb->>'eventAt'
+          then $5::jsonb else entry.value->'temuDeliveryUpdate' end as delivery_update
+      from order_records orders
+      join order_shipment_tracking tracking on tracking.order_id = orders.order_id and tracking.shipment_id = $2
+      cross join lateral jsonb_array_elements(orders.raw->'shipments') with ordinality as entry(value, position)
+      where orders.order_id = $1 and orders.tenant_id = $6 and orders.company_id = $7
+        and lower(coalesce(orders.status, '')) <> 'deleted'
+        and tracking.provider = 'temu' and tracking.tracking_number = $3
+        and entry.value->>'id' = $2 and entry.value->>'trackingNumber' = $3
+        and coalesce(entry.value->>'voidStatus', '') <> 'voided'
+        and (tracking.tracking_checked_at is null or tracking.tracking_checked_at <= $4::timestamptz)
+      for update of orders, tracking
+    ), saved as (
+      update order_records orders
+      set raw = jsonb_set(orders.raw, array['shipments', current_shipment.position::text],
+        current_shipment.value || jsonb_build_object('trackingCheckedAt', $4::text)
+        || case when current_shipment.delivery_update is null then '{}'::jsonb
+          else jsonb_build_object('temuDeliveryUpdate', current_shipment.delivery_update) end)
+      from current_shipment
+      where orders.order_id = current_shipment.order_id
+      returning orders.order_id, current_shipment.delivery_update
+    )
+    update order_shipment_tracking tracking set tracking_checked_at = $4::timestamptz,
+      monitoring_complete = coalesce(saved.delivery_update->>'status' in ('delivered', 'voided', 'returned_to_sender'), false),
+      next_check_at = case when saved.delivery_update->>'status' in ('delivered', 'voided', 'returned_to_sender')
+        then null else $4::timestamptz + interval '1 day' end
+    from saved where tracking.order_id = saved.order_id and tracking.shipment_id = $2
+    returning saved.delivery_update = $5::jsonb as applied
+  `, [orderId, shipmentId, trackingNumber, checkedAt, update ? JSON.stringify(update) : null, LEGACY_TENANT_ID, LEGACY_COMPANY_ID]);
+  return result.rows[0]?.applied === true;
+}
+
 async function countShipmentTrackingCandidates(options = {}) {
   const client = getPool();
   if (!client) return 0;
@@ -14086,10 +14124,9 @@ async function countShipmentTrackingCandidates(options = {}) {
       and ($1::boolean = true or tracking.next_check_at <= now())
       and ($2::timestamptz is null or tracking.tracking_checked_at is null or tracking.tracking_checked_at < $2)
       and ($3::boolean = false or nullif(tracking.tracking_number, '') is not null)
-      and lower(coalesce(orders.status, '')) not in (
-        'deleted', 'canceled', 'cancelled', 'void', 'voided', 'delivered',
-        'completed', 'complete', 'done', 'closed'
-      )
+      and lower(coalesce(orders.status, '')) not in ('deleted', 'canceled', 'cancelled', 'void', 'voided')
+      and ((tracking.provider = 'temu' and nullif(tracking.tracking_number, '') is not null)
+        or lower(coalesce(orders.status, '')) not in ('delivered', 'completed', 'complete', 'done', 'closed'))
   `, [force, checkedBeforeValue, trackingOnly]);
   return Number(result.rows[0]?.count || 0);
 }
@@ -24299,6 +24336,7 @@ module.exports = {
   listFulfillmentPickRows,
   listManifestShipments,
   listShipmentTrackingCandidates,
+  saveTemuShipmentDeliveryUpdate,
   countShipmentTrackingCandidates,
   listFulfillmentLabelBatchRecoveryCandidates,
   listFulfillmentLabelTrackingRecoveryBatches,

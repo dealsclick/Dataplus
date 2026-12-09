@@ -161,6 +161,16 @@ const temuMissing = shipmentTrackingRecords({
 });
 assert.equal(temuMissing[0].monitoringComplete, false);
 assert.ok(temuMissing[0].nextCheckAt instanceof Date);
+const temuShipped = {
+  id: "temu-monitoring", provider: "temu", status: "fulfilled", trackingNumber: "SPXFFC000000000000001",
+  packageSnList: ["PK-3"], shipDate: new Date().toISOString(), trackingCheckedAt: new Date().toISOString()
+};
+const [temuPendingDelivery] = shipmentTrackingRecords({ id: "order-3", shipments: [temuShipped] });
+assert.equal(temuPendingDelivery.monitoringComplete, false);
+assert.equal(temuPendingDelivery.nextCheckAt.toISOString(), new Date(Date.parse(temuShipped.trackingCheckedAt) + 86_400_000).toISOString());
+const [temuDelivered] = shipmentTrackingRecords({ id: "order-3",
+  shipments: [{ ...temuShipped, temuDeliveryUpdate: { status: "delivered" } }] });
+assert.equal(temuDelivered.monitoringComplete, true);
 
 const embeddedOnly = compactOrderForStorage({
   id: "order-4",

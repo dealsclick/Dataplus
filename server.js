@@ -223,7 +223,7 @@ const { createRequestPerformanceContext, enterRequestPerformanceContext } = requ
 const { recordBatchLabelPdfSave, recordBatchLabelPrint, recordPrintJobCompletion, recordPrintJobPdfSave, recordShipmentLabelPrint } = require("./lib/fulfillment-print-audit");
 const { normalizeBatchHandlingStatus, setBatchHandlingStatus } = require("./lib/fulfillment-batch-handling");
 const { tokenHash: printAgentTokenHash, tokenMatches: printAgentTokenMatches, publicPrintStation, claimPrintJob, applyPrintJobStatus, releasePrintJobsForStation } = require("./lib/desktop-print-agent");
-const { carrierDeliveryStatus, recordCarrierDeliveryUpdate, carrierStatusConfirmsShipment, normalizeCarrierTrackingStatus, shouldSyncRecoveredTracking, walmartShipmentNeedsTrackingSync, walmartShipmentReadyForTrackingSync, veeqoRemoteTrackingStatus } = require("./lib/fulfillment-tracking");
+const { carrierDeliveryStatus, recordCarrierDeliveryUpdate, temuTrackingPackageSn, temuDeliveryUpdate, carrierStatusConfirmsShipment, normalizeCarrierTrackingStatus, shouldSyncRecoveredTracking, walmartShipmentNeedsTrackingSync, walmartShipmentReadyForTrackingSync, veeqoRemoteTrackingStatus } = require("./lib/fulfillment-tracking");
 const { veeqoRemoteShipmentId, veeqoShipmentFromAllocationOrder, veeqoShipmentFromResponse, veeqoShipmentTrackingDetails } = require("./lib/veeqo-tracking");
 const { activeLabelFailure, marketplaceLabelFailureDisposition, releaseUnstartedLabelRows, retryReleasedLabelRows } = require("./lib/fulfillment-label-outcome");
 const { createDataQualityEngine } = require("./lib/data-quality");
@@ -34157,6 +34157,17 @@ async function temuTrackingForPackages(packageSnList, db = {}, accountId = "") {
   return { trackingNumber: "", carrierName: "" };
 }
 
+async function readTemuDeliveryUpdate(order, shipment, db) {
+  const packageSn = temuTrackingPackageSn(shipment);
+  if (!packageSn || temuChannelSettings(db).channelEnabled === false) return undefined;
+  const response = await temuRequest("temu.track.trackinginfo.get", { packageSn }, {
+    db, accountId: temuOrderAccountId(order), allowErrorResult: true,
+    timeoutMs: 10_000, maxResponseBytes: 256 * 1024, lowMemoryTransport: true
+  });
+  if (response.success !== true) throw new Error(`Temu tracking lookup failed (${response.errorCode || "unknown error"}).`);
+  return temuDeliveryUpdate(temuPayload(response), shipment, packageSn, new Date().toISOString());
+}
+
 async function lookupTemuShipmentPackages(order = {}, db = {}, options = {}) {
   const parentOrderSn = String(options.parentOrderSn || order.marketplaceOrderNumber || order.marketplaceOrderId || order.external?.parentOrderSn || "").trim();
   if (!parentOrderSn) return [];
@@ -35044,6 +35055,11 @@ async function refreshFulfillmentShipmentTracking({ force = false, limit = 100, 
         if (normalizedStatus !== "delivered") candidates.push({ order, shipment, provider: "usps", sourceProvider: provider, packageSnList: [], checkedAt: Number.isFinite(checkedAt) ? checkedAt : 0 });
         continue;
       }
+      if (provider === "temu" && shipment.voidStatus !== "voided" && indexedShipmentKeys.has(shipmentKey)
+        && temuTrackingPackageSn(shipment) && !["delivered", "voided", "returned_to_sender"].includes(shipment.temuDeliveryUpdate?.status)) {
+        candidates.push({ order, shipment, provider: "temu_delivery", checkedAt: Number.isFinite(checkedAt) ? checkedAt : 0 });
+        continue;
+      }
       if (provider !== "veeqo" || shipment.voidStatus === "voided") continue;
       const batchRows = batchRowsByOrder.get(String(order.id || "")) || [];
       const shipmentBatchRows = shipment.fulfillmentBatchId
@@ -35092,9 +35108,24 @@ async function refreshFulfillmentShipmentTracking({ force = false, limit = 100, 
         });
         break;
       }
+      if (provider === "temu_delivery") {
+        summary.checked += 1;
+        let update;
+        try {
+          update = await readTemuDeliveryUpdate(order, shipment, db);
+        } catch (error) {
+          summary.failed += 1;
+          summary.errors.push({ orderId: order.id, shipmentId: shipment.id, message: error.message });
+        }
+        if (await postgres.saveTemuShipmentDeliveryUpdate(order.id, shipment.id, shipment.trackingNumber, new Date().toISOString(), update)) {
+          summary.updated += 1;
+          clearOrderApiCache(order.id);
+        }
+        continue;
+      }
       if (provider === "temu") {
         const now = new Date().toISOString();
-        const remoteTracking = await temuTrackingForPackages(packageSnList, db);
+        const remoteTracking = await temuTrackingForPackages(packageSnList, db, temuOrderAccountId(order));
         const trackingNumber = String(remoteTracking.trackingNumber || "").trim();
         const carrier = String(remoteTracking.carrierName || shipment.carrierName || shipment.carrier || "Temu").trim();
         shipment.trackingCheckedAt = now;
@@ -41738,6 +41769,11 @@ function mapTemuOrder(listOrder, detail = {}, shipping = {}, amount = {}, apiErr
     })),
     channelSync: { status: "synced", provider: "Temu", message: "Imported from Temu channel shipment data." }
   }] : [];
+  if (shipments.length && extras.trackingInfo?.success === true) {
+    const shipment = shipments[0];
+    const update = temuDeliveryUpdate(trackingInfoPayload, shipment, temuTrackingPackageSn(shipment), new Date().toISOString());
+    if (update) shipment.temuDeliveryUpdate = update;
+  }
   const marketplaceReferences = mergeMarketplaceReferences([
     { source: "Temu", type: "parent_order", label: "Temu PO", value: parentOrderSn, primary: true },
     { source: "Temu", type: "order", label: "Channel order number", value: parentOrderSn, primary: true },

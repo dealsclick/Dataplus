@@ -158,19 +158,29 @@ describe("isolated PostgreSQL audit export", { skip: !databaseUrl }, () => {
         shipment: { id: "shipment", carrierTrackingSource: "ups_api", trackingStatus: "in_transit", trackingRefreshError: "Check failed" } },
       { order_id: "marketplace-only", company: scope.companyId, tracking: "1Z4444444444444444",
         shipment: { id: "shipment", trackingStatus: "delivered" } },
+      { order_id: "temu-delivery", company: scope.companyId, tracking: "SPXFFC000000000000001", provider: "temu",
+        shipment: { id: "shipment", trackingNumber: "SPXFFC000000000000001", trackingStatus: "awaiting_pickup" } },
     ];
     await pool.query(`insert into order_records (order_id, tenant_id, company_id, raw)
       select item.order_id, $2, item.company, jsonb_build_object('shipments', jsonb_build_array(item.shipment))
       from jsonb_to_recordset($1::jsonb) as item(order_id text, company text, shipment jsonb)`, [JSON.stringify(shipments), scope.tenantId]);
-    await pool.query(`insert into order_shipment_tracking (order_id, shipment_id, tracking_number, tracking_checked_at)
-      select item.order_id, 'shipment', item.tracking, '2026-12-09T15:00:00Z'
-      from jsonb_to_recordset($1::jsonb) as item(order_id text, tracking text)`, [JSON.stringify(shipments)]);
+    await pool.query(`insert into order_shipment_tracking (order_id, shipment_id, tracking_number, tracking_checked_at, provider)
+      select item.order_id, 'shipment', item.tracking, '2026-12-09T15:00:00Z', coalesce(item.provider, 'ups')
+      from jsonb_to_recordset($1::jsonb) as item(order_id text, tracking text, provider text)`, [JSON.stringify(shipments)]);
+    const temuTracking = shipments.at(-1).tracking;
+    const temuUpdate = { status: "delivered", eventAt: "2026-12-08T14:10:00Z", receivedAt: "2026-12-09T18:00:00Z" };
+    assert.equal(await db.saveTemuShipmentDeliveryUpdate("temu-delivery", "shipment", temuTracking, temuUpdate.receivedAt, temuUpdate), true);
+    assert.equal(await db.saveTemuShipmentDeliveryUpdate("temu-delivery", "shipment", "different", "2026-12-09T19:00:00Z",
+      { ...temuUpdate, status: "in_transit", eventAt: "2026-12-09T14:10:00Z" }), false);
+    assert.equal(await db.saveTemuShipmentDeliveryUpdate("temu-delivery", "shipment", temuTracking, "2026-12-09T19:00:00Z",
+      { ...temuUpdate, status: "in_transit", eventAt: "2026-12-07T14:10:00Z" }), false);
     const preview = { outbound: [{ scans: shipments.slice(2).map(({ tracking }) => ({ trackingNumber: tracking })) }] };
     await addOutboundCarrierUpdates(pool, preview, scope);
     assert.deepEqual(preview.outbound[0].scans.map(({ carrierUpdate }) => carrierUpdate), [
       { status: "out_for_delivery", receivedAt: "2026-12-09T15:00:00.000Z" },
       { status: "in_transit", receivedAt: "" },
       undefined,
+      { status: "delivered", receivedAt: "2026-12-09T18:00:00Z", source: "Temu" },
     ]);
     await pool.query(`insert into warehouse_audits (audit_id,created_at,audit_payload) values
       ('in','2026-12-08T04:59:59Z','{"reason":"purchase_order_receipt","receivingDocuments":[{"id":"document","storageKey":"test.pdf","mimeType":"application/pdf"}]}'),
