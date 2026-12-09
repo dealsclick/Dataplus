@@ -73,7 +73,7 @@ export function AuditRangeExportDialog() {
       <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>Export outbound audits by date</DialogTitle>
-          <DialogDescription>Download outbound handoffs, package scans, and package photo links. Both dates are included.</DialogDescription>
+          <DialogDescription>The CSV contains one row per tracking number, including order references, item verification, and photo links. Both dates are included.</DialogDescription>
         </DialogHeader>
         <form className="grid gap-4" onSubmit={create}>
           <div className="grid gap-3 sm:grid-cols-2">

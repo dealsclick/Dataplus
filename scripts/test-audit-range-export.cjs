@@ -8,34 +8,56 @@ test("rejects invalid calendar ranges and protects CSV literals", () => {
   assert.deepEqual(dateRange("2026-01-01", "2026-12-08"), { from: "2026-01-01", to: "2026-12-08" });
   assert.throws(() => dateRange("2026-02-29", "2026-03-01"));
   assert.throws(() => dateRange("2026-02-02", "2026-02-01"));
-  const csv = rangeCsv({ outbound: [{ session: { id: "audit", auditNumber: "=CMD()", operatingDate: "2026-11-10" }, scans: [] }] });
+  const csv = rangeCsv({ outbound: [{ session: { id: "audit", auditNumber: "=CMD()", operatingDate: "2026-11-10" },
+    scans: [{ trackingNumber: "TRACKING", matches: [], evidence: [], liveItems: [] }] }] });
   assert.match(csv, /"'=CMD\(\)"/);
 });
 
 const databaseUrl = process.env.AUDIT_EXPORT_TEST_DATABASE_URL;
-test("exports separate marketplace order references, detailed scan rows, and Eastern time", () => {
+test("exports one row per tracking number with references, photos, and Eastern time", () => {
   const marketplace = "3001708975196180680";
   const scannedAt = "2026-10-27T20:03:36.912Z";
   const photoLinks = ["https://example.test/first-photo", "https://example.test/second-photo"];
+  const firstOrder = { orderId: "order", orderNumber: "1000", channelOrderNumber: marketplace, channel: "TikTok", shipmentId: "shipment-1" };
   const csv = rangeCsv({
-    outbound: [{
-      session: { auditNumber: "OA-000001", operatingDate: "2026-10-27", warehouseName: "Warehouse", status: "closed" },
-      scans: [{ id: "scan", trackingNumber: "TRACKING", carrier: "UPS", scannedAt,
-        evidence: photoLinks.map((contentUrl, index) => ({ id: `photo-${index + 1}`, status: "ready", contentUrl })),
-        matches: [{ orderId: "order", orderNumber: "1000", channelOrderNumber: marketplace, channel: "TikTok" }],
-        liveItems: [{ clientScanId: "item", sku: "SKU", barcode: "001234567890", scannedAt, verificationOnly: true, verificationMatched: true }] }],
-    }],
+    outbound: [
+      { session: { auditNumber: "OA-000001", operatingDate: "2026-10-27", warehouseName: "Warehouse", status: "closed" },
+        scans: [{ id: "older", trackingNumber: "tracking", scannedAt: "2026-10-27T19:03:36Z",
+          evidence: [{ contentUrl: photoLinks[0] }], matches: [firstOrder], liveItems: [], matchStatus: "matched" }] },
+      { session: { auditNumber: "OA-000002", operatingDate: "2026-10-27", warehouseName: "Warehouse", status: "closed",
+        notes: "First line\nSecond line", closedAt: "2026-12-08T22:51:04Z" },
+        scans: [{ id: "latest", trackingNumber: "TRACKING", carrier: "UPS", scannedAt, matchStatus: "multiple",
+          evidence: photoLinks.map((contentUrl) => ({ status: "ready", contentUrl })),
+          matches: [firstOrder, { orderId: "order-2", orderNumber: "2000", channelOrderNumber: "0001234567890123456", channel: "Temu", shipmentId: "shipment-2" }],
+          liveItemScannedCount: 1, liveItemExpectedCount: 2,
+          liveItems: [{ sku: "SKU", title: "Test item", verificationOnly: true, verificationMatched: true }] },
+        { id: "unmatched", trackingNumber: "UNMATCHED", scannedAt, matchStatus: "unmatched", evidence: [], matches: [], liveItems: [] }] },
+    ],
     warehouse: [{ id: "warehouse-only", auditNumber: "Warehouse-only fixture" }],
   });
-  assert.match(csv, /"DataPlus order numbers".*"Marketplace order numbers"/);
-  assert.match(csv, /"Package","scan","TRACKING","UPS","1000".*"2026-10-27 4:03:36 PM EDT".*"3001708975196180680","TikTok"/);
-  assert.match(csv, /"Order match","order","TRACKING","UPS","1000"/);
-  assert.match(csv, /"Scanned UPC","item","TRACKING","UPS","","SKU","001234567890".*"Verified"/);
-  assert.match(csv.split("\r\n")[0], /"Recorded at \(ET\)","Photo URL"/);
-  assert.doesNotMatch(csv, /"File URL"|"Photo URLs"|Warehouse-only fixture/);
-  const packageRow = csv.split("\r\n").find((row) => row.includes('"Package","scan"'));
-  assert.ok(packageRow.includes(photoLinks[0]));
-  assert.match(csv, /"Photo","photo-2"/);
+  const lines = csv.trim().split("\r\n");
+  assert.equal(lines.length, 3);
+  const cells = (line) => line.slice(1, -1).split('","');
+  const headers = cells(lines[0]);
+  assert.equal(headers.length, 27);
+  assert.deepEqual(headers.slice(5, 11), ["Tracking number", "DataPlus order numbers", "Recorded by", "Recorded at (ET)", "Photo URL", "Marketplace order numbers"]);
+  const row = Object.fromEntries(cells(lines[1]).map((value, index) => [headers[index], value]));
+  assert.equal(row["Tracking number"], "TRACKING");
+  assert.equal(row["Audit number"], "OA-000002");
+  assert.equal(row["DataPlus order numbers"], "1000 | 2000");
+  assert.equal(row["Marketplace order numbers"], `${marketplace} | 0001234567890123456`);
+  assert.equal(row["Shipment ID"], "shipment-1 | shipment-2");
+  assert.equal(row["Photo URL"], photoLinks.join(" | "));
+  assert.equal(row["Photo count"], "2");
+  assert.equal(row["UPCs scanned"], "1");
+  assert.equal(row["UPCs expected"], "2");
+  assert.equal(row["Item verification"], "Verified");
+  assert.equal(row["Item title"], "Test item");
+  assert.equal(row["Audit notes"], "First line Second line");
+  assert.equal(row["Recorded at (ET)"], "2026-10-27 4:03:36 PM EDT");
+  assert.equal(row["Closed at (ET)"], "2026-12-08 5:51:04 PM EST");
+  assert.match(lines[2], /"UNMATCHED"/);
+  assert.doesNotMatch(csv, /"File URL"|"Photo URLs"|"Record type"|Warehouse-only fixture/);
   for (const url of photoLinks) assert.equal(csv.split(url).length - 1, 1);
   assert.doesNotMatch(csv, /20:03:36\.912Z/);
   assert.equal(formatAuditExportTime("2026-12-08T22:51:04Z"), "2026-12-08 5:51:04 PM EST");
