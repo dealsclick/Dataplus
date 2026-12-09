@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { describe, test, after } = require("node:test");
-const { createAuditRangeExportStore, dateRange, rangeCsv } = require("../lib/audit-range-export");
+const { createAuditRangeExportStore, dateRange, rangeCsv, formatAuditExportTime } = require("../lib/audit-range-export");
 
 test("rejects invalid calendar ranges and protects CSV literals", () => {
   assert.deepEqual(dateRange("2026-01-01", "2026-12-08"), { from: "2026-01-01", to: "2026-12-08" });
@@ -11,6 +11,26 @@ test("rejects invalid calendar ranges and protects CSV literals", () => {
 });
 
 const databaseUrl = process.env.AUDIT_EXPORT_TEST_DATABASE_URL;
+test("exports separate marketplace order references, detailed scan rows, and Eastern time", () => {
+  const marketplace = "3001708975196180680";
+  const scannedAt = "2026-10-27T20:03:36.912Z";
+  const csv = rangeCsv({
+    outbound: [{
+      session: { auditNumber: "OA-000001", operatingDate: "2026-10-27", warehouseName: "Warehouse", status: "closed" },
+      scans: [{ id: "scan", trackingNumber: "TRACKING", carrier: "UPS", scannedAt, evidence: [],
+        matches: [{ orderId: "order", orderNumber: "1000", channelOrderNumber: marketplace, channel: "TikTok" }],
+        liveItems: [{ clientScanId: "item", sku: "SKU", barcode: "001234567890", scannedAt, verificationOnly: true, verificationMatched: true }] }],
+    }],
+    warehouse: [],
+  });
+  assert.match(csv, /"DataPlus order numbers".*"Marketplace order numbers"/);
+  assert.match(csv, /"Package","scan","TRACKING","UPS","1000".*"2026-10-27 4:03:36 PM EDT".*"3001708975196180680","TikTok"/);
+  assert.match(csv, /"Order match","order","TRACKING","UPS","1000"/);
+  assert.match(csv, /"Scanned UPC","item","TRACKING","UPS","","SKU","001234567890".*"Verified"/);
+  assert.doesNotMatch(csv, /20:03:36\.912Z/);
+  assert.equal(formatAuditExportTime("2026-12-08T22:51:04Z"), "2026-12-08 5:51:04 PM EST");
+});
+
 describe("isolated PostgreSQL audit export", { skip: !databaseUrl }, () => {
   const database = new URL(databaseUrl);
   assert.ok(["127.0.0.1", "localhost"].includes(database.hostname) && database.pathname.endsWith("_audit_export_test"));

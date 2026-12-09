@@ -124,8 +124,8 @@ const { createAccountingStore } = require("./lib/accounting-store");
 const { createChannelFeeStore } = require("./lib/channel-fee-store");
 const { importTemuSettlementReport } = require("./lib/temu-settlement-report");
 const { createShippingDisputeStore } = require("./lib/shipping-disputes");
-const { createOutboundAuditStore, publicEvidence } = require("./lib/outbound-audit-store");
-const { createAuditRangeExportStore, rangeCsv, PUBLIC_PATH: PUBLIC_AUDIT_EXPORT_PATH, publicHeaders: publicAuditExportHeaders } = require("./lib/audit-range-export");
+const { createOutboundAuditStore, publicEvidence, outboundAuditCsvRow } = require("./lib/outbound-audit-store");
+const { createAuditRangeExportStore, rangeCsv, formatAuditExportTime, PUBLIC_PATH: PUBLIC_AUDIT_EXPORT_PATH, publicHeaders: publicAuditExportHeaders } = require("./lib/audit-range-export");
 const auditExportScope = { tenantId: LEGACY_TENANT, companyId: LEGACY_COMPANY };
 const auditRangeExportStore = createAuditRangeExportStore(() => postgres.getPool(), () => postgres.initRelationalSchema(), auditExportScope);
 const { createOutboundPackingOperatorStore } = require("./lib/outbound-packing-operator-store");
@@ -77213,38 +77213,10 @@ async function handleApi(req, res) {
       const audit = await outboundAuditStore.read(scope, auditId);
       if (!audit) return notFound(res);
       if (action === "export.csv") {
-        const rows = audit.scans.map((scan, index) => ({
-          sequence: audit.scans.length - index,
-          audit_number: audit.session.auditNumber,
-          status: audit.session.status,
-          warehouse: audit.session.warehouseName,
-          handoff_carrier: audit.session.carrier || "Any carrier",
-          tracking_number: scan.trackingNumber,
-          tracking_url: scan.trackingUrl,
-          detected_carrier: scan.carrier,
-          match_status: scan.matchStatus,
-          photo_status: scan.evidenceStatus,
-          photo_count: scan.evidenceCount,
-          order_numbers: scan.matches.map((match) => match.orderNumber).filter(Boolean).join(" | "),
-          channel_order_numbers: scan.matches.map((match) => match.channelOrderNumber).filter(Boolean).join(" | "),
-          channels: [...new Set(scan.matches.map((match) => match.channel).filter(Boolean))].join(" | "),
-          shipment_group_ids: [...new Set(scan.matches.map((match) => match.shipmentGroupId).filter(Boolean))].join(" | "),
-          live_item_status: scan.liveItemStatus,
-          live_items_scanned: scan.liveItemScannedCount,
-          live_items_expected: scan.liveItemExpectedCount,
-          actual_skus: scan.liveItems.map((item) => item.sku).filter(Boolean).join(" | "),
-          actual_titles: scan.liveItems.map((item) => item.title).filter(Boolean).join(" | "),
-          packing_station: scan.stationName,
-          actual_cost: scan.liveItems.reduce((sum, item) => sum + Number(item.cost || 0), 0).toFixed(2),
-          sold_price: scan.liveItems.reduce((sum, item) => sum + Number(item.soldPrice || 0), 0).toFixed(2),
-          scanned_by: scan.scannedByName,
-          scanned_at: scan.scannedAt,
-          closed_at: audit.session.closedAt,
-          driver_name: audit.session.driverName,
-          pickup_confirmation: audit.session.pickupConfirmation,
-          notes: audit.session.notes,
-          evidence_override_reason: audit.session.evidenceOverrideReason
-        }));
+        const rows = audit.scans.map((scan, index) => {
+          const row = outboundAuditCsvRow(audit.session, scan, audit.scans.length - index);
+          return { ...row, scanned_at: formatAuditExportTime(row.scanned_at), closed_at: formatAuditExportTime(row.closed_at) };
+        });
         return sendCsv(res, rowsToCsv(rows.length ? rows : [{ audit_number: audit.session.auditNumber }]), `${audit.session.auditNumber.toLowerCase()}-outbound-audit.csv`);
       }
       const scanRows = audit.scans.slice().reverse().map((scan, index) => {
