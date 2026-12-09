@@ -35109,10 +35109,10 @@ async function refreshFulfillmentShipmentTracking({ force = false, limit = 100, 
         break;
       }
       if (provider === "temu_delivery") {
-        summary.checked += 1;
         let update;
         try {
           update = await readTemuDeliveryUpdate(order, shipment, db);
+          summary.checked += 1;
         } catch (error) {
           summary.failed += 1;
           summary.errors.push({ orderId: order.id, shipmentId: shipment.id, message: error.message });
