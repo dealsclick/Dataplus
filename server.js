@@ -48524,7 +48524,7 @@ async function servePublicAuditExport(req, res, pathname) {
     const csv = file === "audits.csv";
     res.writeHead(200, {
       "Content-Type": csv ? "text/csv; charset=utf-8" : "application/json; charset=utf-8",
-      "Content-Disposition": `attachment; filename="audits-${payload.from}-to-${payload.to}.${csv ? "csv" : "json"}"`,
+      "Content-Disposition": `attachment; filename="outbound-audits-${payload.from}-to-${payload.to}.${csv ? "csv" : "json"}"`,
     });
     return res.end(head ? undefined : csv ? rangeCsv(payload) : JSON.stringify(payload));
   }

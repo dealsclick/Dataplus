@@ -69,11 +69,11 @@ export function AuditRangeExportDialog() {
       setOpen(next)
       if (next) { setError(""); void load() }
     }}>
-      <DialogTrigger asChild><Button variant="outline" className="w-full sm:w-auto"><FileDown className="size-4" /> Export audits by date</Button></DialogTrigger>
+      <DialogTrigger asChild><Button variant="outline" className="w-full sm:w-auto"><FileDown className="size-4" /> Export outbound audits</Button></DialogTrigger>
       <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle>Export audits by date</DialogTitle>
-          <DialogDescription>Includes outbound handoff, warehouse counts, and receiving audits. Both dates are included.</DialogDescription>
+          <DialogTitle>Export outbound audits by date</DialogTitle>
+          <DialogDescription>Download outbound handoffs, package scans, and package photo links. Both dates are included.</DialogDescription>
         </DialogHeader>
         <form className="grid gap-4" onSubmit={create}>
           <div className="grid gap-3 sm:grid-cols-2">
@@ -82,13 +82,13 @@ export function AuditRangeExportDialog() {
           </div>
           <div className="flex items-start gap-2 rounded-md border p-3">
             <Checkbox id="audit-export-public" checked={confirmed} onCheckedChange={(value) => setConfirmed(value === true)} />
-            <Label className="leading-5" htmlFor="audit-export-public">Anyone with a link can open the report or its individual attachments for seven days.</Label>
+            <Label className="leading-5" htmlFor="audit-export-public">Anyone with a link can open the report or a package photo for seven days.</Label>
           </div>
           {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
           <DialogFooter><Button type="submit" disabled={busy || !confirmed || !from || !to || from > to}>{busy && <Loader2 className="size-4 animate-spin" />} Create public export</Button></DialogFooter>
         </form>
         {created && <div className="grid gap-2 rounded-md border p-3" aria-live="polite">
-          <p className="text-sm font-medium">{created.auditCount} audits · Expires {dateLabel(created.expiresAt)}</p>
+          <p className="text-sm font-medium">{created.auditCount} outbound audits · Expires {dateLabel(created.expiresAt)}</p>
           <Label htmlFor="audit-export-link">Public CSV link</Label>
           <Input id="audit-export-link" value={created.csvUrl} readOnly onFocus={(event) => event.currentTarget.select()} />
           <div className="flex flex-wrap gap-2">
