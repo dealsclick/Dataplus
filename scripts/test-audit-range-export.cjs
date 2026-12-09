@@ -40,9 +40,10 @@ test("exports one row per tracking number with references, photos, and Eastern t
   const cells = (line) => line.slice(1, -1).split('","');
   const headers = cells(lines[0]);
   assert.equal(headers.length, 27);
-  assert.deepEqual(headers.slice(5, 11), ["Tracking number", "DataPlus order numbers", "Recorded by", "Recorded at (ET)", "Photo URL", "Marketplace order numbers"]);
+  assert.deepEqual(headers.slice(5, 12), ["Tracking number", "Carrier", "DataPlus order numbers", "Recorded by", "Recorded at (ET)", "Photo URL", "Marketplace order numbers"]);
   const row = Object.fromEntries(cells(lines[1]).map((value, index) => [headers[index], value]));
   assert.equal(row["Tracking number"], "TRACKING");
+  assert.equal(row.Carrier, "UPS");
   assert.equal(row["Audit number"], "OA-000002");
   assert.equal(row["DataPlus order numbers"], "1000 | 2000");
   assert.equal(row["Marketplace order numbers"], `${marketplace} | 0001234567890123456`);
@@ -57,10 +58,24 @@ test("exports one row per tracking number with references, photos, and Eastern t
   assert.equal(row["Recorded at (ET)"], "2026-10-27 4:03:36 PM EDT");
   assert.equal(row["Closed at (ET)"], "2026-12-08 5:51:04 PM EST");
   assert.match(lines[2], /"UNMATCHED"/);
-  assert.doesNotMatch(csv, /"File URL"|"Photo URLs"|"Record type"|Warehouse-only fixture/);
+  assert.doesNotMatch(csv, /"File URL"|"Photo URLs"|"Record type"|"Handoff carrier"|Warehouse-only fixture/);
   for (const url of photoLinks) assert.equal(csv.split(url).length - 1, 1);
   assert.doesNotMatch(csv, /20:03:36\.912Z/);
   assert.equal(formatAuditExportTime("2026-12-08T22:51:04Z"), "2026-12-08 5:51:04 PM EST");
+});
+
+test("reports detected package carriers independently of the handoff session", () => {
+  const speedxTracking = "SPXFFC000000000000000001";
+  const packages = [
+    { trackingNumber: speedxTracking, carrier: "Any carrier" },
+    { trackingNumber: "SAMPLE-UNIUNI-01", carrier: "UniUni" },
+    { trackingNumber: "SAMPLE-UNRECOGNIZED", carrier: "Other" },
+  ].map((scan) => ({ ...scan, matches: [], evidence: [], liveItems: [] }));
+  const csv = rangeCsv({ outbound: [{ session: { auditNumber: "OA-000001", carrier: "Any carrier" }, scans: packages }] });
+  assert.match(csv, new RegExp(`"${speedxTracking}","SpeedX".*"https://tracking.speedx.io/\\?trackingNumber=${speedxTracking}"`));
+  assert.match(csv, /"SAMPLE-UNIUNI-01","UniUni"/);
+  assert.match(csv, /"SAMPLE-UNRECOGNIZED","Unknown"/);
+  assert.doesNotMatch(csv, /Any carrier|Handoff carrier/);
 });
 
 test("package reads preserve marketplace references in current and historical matches", () => {
