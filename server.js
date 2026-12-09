@@ -77220,16 +77220,19 @@ async function handleApi(req, res) {
         return sendCsv(res, rowsToCsv(rows.length ? rows : [{ audit_number: audit.session.auditNumber }]), `${audit.session.auditNumber.toLowerCase()}-outbound-audit.csv`);
       }
       const scanRows = audit.scans.slice().reverse().map((scan, index) => {
-        const orderLinks = scan.matches.map((match) => {
-          const orderNumber = match.orderNumber || match.orderId;
-          const marketplaceNumber = match.channelOrderNumber || match.marketplaceOrderNumber || match.marketplaceOrderId;
-          return `<div class="order-match"><div><strong>DataPlus order</strong> ${escapeHtml(orderNumber || "Unavailable")}</div><div><strong>Marketplace order</strong> ${escapeHtml(marketplaceNumber || "Unavailable")}</div>${match.channel ? `<div>${escapeHtml(match.channel)}</div>` : ""}</div>`;
-        }).join("") || "No matching order";
         const actualItems = scan.liveItems.map((item) => `${escapeHtml(item.sku)} · ${escapeHtml(item.title)} · Cost $${Number(item.cost || 0).toFixed(2)} · Sold $${Number(item.soldPrice || 0).toFixed(2)}${item.verificationOnly ? item.verificationMatched === false ? " · SKU mismatch" : " · Verified" : " · Inventory assigned"}`).join("<br>");
-        const orders = actualItems ? `${orderLinks}<hr><strong>Scanned package items</strong><br>${actualItems}` : orderLinks;
         const matchStatus = scan.liveItemExpectedCount > 0 ? `${scan.matchStatus.replace("multiple", "multiple orders")} · ${scan.liveItemRequired ? "Required" : "Optional"} items ${scan.liveItemScannedCount}/${scan.liveItemExpectedCount}` : scan.matchStatus.replace("multiple", "multiple orders");
         const scanner = [scan.scannedByName, scan.stationName].filter(Boolean).map(escapeHtml).join("<br>");
-        return `<tr><td>${index + 1}</td><td>${escapeHtml(scan.trackingNumber)}</td><td>${escapeHtml(scan.carrier || "Unknown")}</td><td>${orders}</td><td>${escapeHtml(matchStatus)}</td><td>${escapeHtml(scan.evidenceCount ? `${scan.evidenceCount} saved` : scan.evidenceStatus)}</td><td>${scanner}</td><td>${escapeHtml(formatAuditExportTime(scan.scannedAt))}</td></tr>`;
+        const matches = scan.matches.length ? scan.matches : [null];
+        const span = matches.length > 1 ? ` rowspan="${matches.length}"` : "";
+        const packageCells = `<td${span}>${index + 1}</td><td${span}>${escapeHtml(scan.trackingNumber)}</td><td${span}>${escapeHtml(scan.carrier || "Unknown")}</td>`;
+        const auditCells = `<td${span}>${escapeHtml(matchStatus)}</td><td${span}>${escapeHtml(scan.evidenceCount ? `${scan.evidenceCount} saved` : scan.evidenceStatus)}</td><td${span}>${scanner}</td><td${span}>${escapeHtml(formatAuditExportTime(scan.scannedAt))}</td>`;
+        const referenceRows = matches.map((match, matchIndex) => {
+          const orderNumber = match ? match.orderNumber || match.orderId || "Unavailable" : "No matching order";
+          const marketplaceNumber = match ? match.channelOrderNumber || "Unavailable" : "—";
+          return `<tr>${matchIndex === 0 ? packageCells : ""}<td>${escapeHtml(orderNumber)}</td><td>${escapeHtml(marketplaceNumber)}${match?.channel ? `<br><span class="channel">${escapeHtml(match.channel)}</span>` : ""}</td>${matchIndex === 0 ? auditCells : ""}</tr>`;
+        }).join("");
+        return `<tbody>${referenceRows}${actualItems ? `<tr class="items"><td colspan="3"></td><td colspan="6"><strong>Scanned package items</strong><br>${actualItems}</td></tr>` : ""}</tbody>`;
       }).join("");
       return sendHtml(res, 200, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(audit.session.auditNumber)} outbound audit</title>
         <style>
@@ -77240,15 +77243,16 @@ async function handleApi(req, res) {
           table{width:100%;border-collapse:collapse;font-size:12px}
           th,td{border:1px solid #bbb;padding:7px;text-align:left;vertical-align:top;overflow-wrap:anywhere}
           th{background:#eee}
-          .order-match + .order-match{margin-top:6px;padding-top:6px;border-top:1px solid #ddd}
+          .channel{color:#444}
+          .items td{background:#fafafa}
           .sign{margin-top:28px;display:grid;grid-template-columns:1fr 1fr;gap:36px}
           .line{border-top:1px solid #111;padding-top:6px;margin-top:28px}
-          @media screen and (max-width:720px){body{margin:16px}.meta{grid-template-columns:repeat(2,1fr)}.scans{overflow-x:auto}table{min-width:650px}}
-          @media print{body{margin:10px}.order-match{break-inside:avoid}}
+          @media screen and (max-width:800px){body{margin:16px}.meta{grid-template-columns:repeat(2,minmax(0,1fr))}.scans{overflow-x:auto}table{min-width:720px}}
+          @media print{body{margin:10px}tr{break-inside:avoid}}
         </style></head><body>
         <h1>${escapeHtml(audit.session.auditNumber)} · Outbound handoff audit</h1><p>Internal warehouse custody record. This is not carrier acceptance.</p>
         <div class="meta"><div><strong>Warehouse</strong><br>${escapeHtml(audit.session.warehouseName)}</div><div><strong>Carrier</strong><br>${escapeHtml(audit.session.carrier || "Any carrier")}</div><div><strong>Status</strong><br>${escapeHtml(audit.session.status)}</div><div><strong>Packages</strong><br>${audit.session.packageCount}</div><div><strong>Photos saved / missing</strong><br>${audit.session.evidenceCompleteCount} / ${audit.session.evidenceMissingCount}</div><div><strong>Closed (ET)</strong><br>${escapeHtml(formatAuditExportTime(audit.session.closedAt) || "Open")}</div></div>
-        <div class="scans"><table><thead><tr><th>#</th><th>Tracking</th><th>Carrier</th><th>Orders</th><th>Match</th><th>Photo</th><th>Scanned by</th><th>Scanned at (ET)</th></tr></thead><tbody>${scanRows || '<tr><td colspan="8">No packages scanned.</td></tr>'}</tbody></table></div>
+        <div class="scans"><table><thead><tr><th>#</th><th>Tracking</th><th>Carrier</th><th>DataPlus order number</th><th>Marketplace reference number</th><th>Match</th><th>Photo</th><th>Scanned by</th><th>Scanned at (ET)</th></tr></thead>${scanRows || '<tbody><tr><td colspan="9">No packages scanned.</td></tr></tbody>'}</table></div>
         <div class="sign"><div class="line">Warehouse handoff</div><div class="line">Driver / receiving party</div></div></body></html>`);
     }
   }

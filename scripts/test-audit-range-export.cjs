@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { describe, test, after } = require("node:test");
 const { createAuditRangeExportStore, dateRange, rangeCsv, formatAuditExportTime } = require("../lib/audit-range-export");
+const { publicScan } = require("../lib/outbound-audit-store");
 
 test("rejects invalid calendar ranges and protects CSV literals", () => {
   assert.deepEqual(dateRange("2026-01-01", "2026-12-08"), { from: "2026-01-01", to: "2026-12-08" });
@@ -29,6 +30,16 @@ test("exports separate marketplace order references, detailed scan rows, and Eas
   assert.match(csv, /"Scanned UPC","item","TRACKING","UPS","","SKU","001234567890".*"Verified"/);
   assert.doesNotMatch(csv, /20:03:36\.912Z/);
   assert.equal(formatAuditExportTime("2026-12-08T22:51:04Z"), "2026-12-08 5:51:04 PM EST");
+});
+
+test("package reads preserve marketplace references in current and historical matches", () => {
+  const matches = publicScan({ order_matches: [
+    { orderNumber: "1000", channelOrderNumber: "1000", marketplaceOrderId: "unused" },
+    { orderNumber: "2000", marketplaceOrderNumber: "0001234567890123456" },
+    { orderNumber: "3000", marketplaceOrderId: "0002234567890123456" },
+    { orderNumber: "4000" },
+  ] }).matches;
+  assert.deepEqual(matches.map((match) => match.channelOrderNumber), ["1000", "0001234567890123456", "0002234567890123456", ""]);
 });
 
 describe("isolated PostgreSQL audit export", { skip: !databaseUrl }, () => {

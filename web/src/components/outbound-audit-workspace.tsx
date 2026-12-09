@@ -172,7 +172,16 @@ function MatchedOrders({ scan, compact = false, onRemoveItem, removingItemId = "
     {scan.matches.map((match) => {
       const orderNumber = String(match.orderNumber || match.orderId || "")
       const channelOrderNumber = String(match.channelOrderNumber || "")
-      return <div key={`${match.orderId}:${match.shipmentId}`} className="min-w-0"><a className="w-fit font-medium text-primary hover:underline" href={String(match.href || `/orders/${encodeURIComponent(String(match.orderId || ""))}`)}>DataPlus order {orderNumber}</a>{channelOrderNumber && channelOrderNumber !== orderNumber ? <p className={`${compact ? "max-w-[16rem] truncate" : "break-all"} text-xs text-muted-foreground`}>{String(match.channel || "Channel")} order {channelOrderNumber}</p> : null}</div>
+      return <dl key={`${match.orderId || orderNumber || channelOrderNumber}:${match.shipmentId || ""}`} className="grid min-w-0 gap-1 whitespace-normal text-xs">
+        <div className="grid gap-0.5">
+          <dt className="text-muted-foreground">DataPlus order number</dt>
+          <dd className="break-all font-medium"><a className="text-primary hover:underline" href={String(match.href || `/orders/${encodeURIComponent(String(match.orderId || ""))}`)}>{orderNumber || "Unavailable"}</a></dd>
+        </div>
+        <div className="grid gap-0.5">
+          <dt className="text-muted-foreground">Marketplace reference number</dt>
+          <dd className="break-all font-medium">{channelOrderNumber || "Unavailable"}{match.channel ? <span className="block break-normal font-normal text-muted-foreground">{String(match.channel)}</span> : null}</dd>
+        </div>
+      </dl>
     })}
     {scan.liveItems.length ? <details className="mt-1 border-t pt-2"><summary className="cursor-pointer text-xs font-medium">Scanned package items ({scan.liveItems.length})</summary><div className="mt-2 grid gap-1">{scan.liveItems.map((item) => <div key={item.clientScanId} className="flex items-start gap-2 rounded border bg-muted/20 p-2 text-xs"><div className="min-w-0 flex-1"><a href={`/products/${encodeURIComponent(item.sku)}`} className="font-medium text-primary hover:underline">{item.sku}</a><p className={compact ? "line-clamp-2" : "max-w-80 truncate"} title={item.title}>{item.title}</p><p className="text-muted-foreground">{item.orderNumber ? `Order ${item.orderNumber} · ` : "Unmatched package · "}Cost ${Number(item.cost || 0).toFixed(2)}{item.orderNumber ? ` · Sold $${Number(item.soldPrice || 0).toFixed(2)}` : ""}{item.verificationOnly ? item.verificationMatched === false ? " · SKU mismatch" : item.verificationMatched === true ? " · Verified" : " · Recorded" : " · Inventory assigned"}</p></div>{item.verificationOnly && onRemoveItem ? <Button size="icon" variant="ghost" className="size-8 shrink-0 text-destructive" title={`Remove ${item.sku} scan`} disabled={removingItemId === item.clientScanId} onClick={() => onRemoveItem(scan, item)}>{removingItemId === item.clientScanId ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />}</Button> : null}</div>)}</div></details> : null}
   </div>
