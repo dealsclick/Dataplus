@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { describe, test, after } = require("node:test");
 const XLSX = require("xlsx");
-const { createAuditRangeExportStore, dateRange, rangeCsv, rangeWorkbook, formatAuditExportTime } = require("../lib/audit-range-export");
+const { addOutboundCarrierUpdates, createAuditRangeExportStore, dateRange, rangeCsv, rangeWorkbook, formatAuditExportTime } = require("../lib/audit-range-export");
 const { publicScan } = require("../lib/outbound-audit-store");
 const { LEGACY_TENANT, LEGACY_COMPANY } = require("../lib/company-workspaces");
 
@@ -31,6 +31,7 @@ test("exports one row per tracking number with references, photos, and Eastern t
           evidence: photoLinks.map((contentUrl) => ({ status: "ready", contentUrl })),
           matches: [firstOrder, { orderId: "order-2", orderNumber: "2000", channelOrderNumber: "0001234567890123456", channel: "Temu", shipmentId: "shipment-2" }],
           liveItemScannedCount: 1, liveItemExpectedCount: 2,
+          carrierUpdate: { status: "delivered", receivedAt: "2026-10-28T19:00:00Z" },
           liveItems: [{ sku: "SKU", title: "Test item", verificationOnly: true, verificationMatched: true }] },
         { id: "unmatched", trackingNumber: "UNMATCHED", scannedAt, matchStatus: "unmatched", evidence: [], matches: [], liveItems: [] }] },
     ],
@@ -40,8 +41,9 @@ test("exports one row per tracking number with references, photos, and Eastern t
   assert.equal(lines.length, 3);
   const cells = (line) => line.slice(1, -1).split('","');
   const headers = cells(lines[0]);
-  assert.equal(headers.length, 27);
-  assert.deepEqual(headers.slice(5, 12), ["Tracking number", "Carrier", "DataPlus order numbers", "Recorded by", "Recorded at (ET)", "Photo URL", "Marketplace order numbers"]);
+  assert.equal(headers.length, 29);
+  assert.deepEqual(headers.slice(5, 14), ["Tracking number", "Carrier", "Photo URL", "Delivery status",
+    "Last carrier update received (ET)", "DataPlus order numbers", "Recorded by", "Recorded at (ET)", "Marketplace order numbers"]);
   const row = Object.fromEntries(cells(lines[1]).map((value, index) => [headers[index], value]));
   assert.equal(row["Tracking number"], "TRACKING");
   assert.equal(row.Carrier, "UPS");
@@ -50,6 +52,8 @@ test("exports one row per tracking number with references, photos, and Eastern t
   assert.equal(row["Marketplace order numbers"], `${marketplace} | 0001234567890123456`);
   assert.equal(row["Shipment ID"], "shipment-1 | shipment-2");
   assert.equal(row["Photo URL"], photoLinks.join(" | "));
+  assert.equal(row["Delivery status"], "Delivered");
+  assert.equal(row["Last carrier update received (ET)"], "2026-10-28 3:00:00 PM EDT");
   assert.equal(row["Photo count"], "2");
   assert.equal(row["UPCs scanned"], "1");
   assert.equal(row["UPCs expected"], "2");
@@ -87,27 +91,29 @@ test("Excel preserves full tracking and order IDs as text and links to public ph
     session: { operatingDate: "2026-10-27", notes: "=CMD()" },
     scans: [{ trackingNumber: tracking, scannedAt: "2026-10-27T20:03:36.912Z", carrier: "USPS",
       matches: [{ orderNumber: "0001000", channelOrderNumber: marketplace }],
-      liveItems: [], evidence: [{ contentUrl: photo }] }],
+      liveItems: [], evidence: [{ contentUrl: photo }], carrierUpdate: { status: "out_for_delivery", receivedAt: "2026-10-28T13:00:00Z" } }],
   }] }), { type: "buffer", cellNF: true });
   assert.deepEqual(book.SheetNames, ["Outbound Packages"]);
   const sheet = book.Sheets["Outbound Packages"];
-  assert.equal(sheet["!ref"], "A1:AA2");
+  assert.equal(sheet["!ref"], "A1:AC2");
   assert.equal(sheet["!autofilter"].ref, sheet["!ref"]);
   assert.equal(sheet.F1.v, "Tracking number");
   assert.equal(sheet.G1.v, "Carrier");
-  for (const [column, value] of [["F", tracking], ["H", "0001000"], ["L", marketplace]]) {
+  for (const [column, value] of [["F", tracking], ["K", "0001000"], ["N", marketplace]]) {
     const cell = sheet[`${column}2`];
     assert.equal(cell.t, "s");
     assert.equal(cell.v, value);
     assert.equal(cell.z, "@");
   }
   assert.equal(sheet.G2.v, "USPS");
+  assert.equal(sheet.H2.l.Target, photo);
+  assert.equal(sheet.I2.v, "Out for delivery");
   assert.equal(sheet.J2.t, "n");
-  assert.equal(sheet.J2.w, "2026-10-27 4:03:36 PM EDT");
-  assert.equal(sheet.K2.l.Target, photo);
-  assert.equal(sheet.X2.t, "s");
-  assert.equal(sheet.X2.v, "=CMD()");
-  assert.equal(sheet.X2.f, undefined);
+  assert.equal(sheet.J2.w, "2026-10-28 9:00:00 AM EDT");
+  assert.equal(sheet.M2.w, "2026-10-27 4:03:36 PM EDT");
+  assert.equal(sheet.Z2.t, "s");
+  assert.equal(sheet.Z2.v, "=CMD()");
+  assert.equal(sheet.Z2.f, undefined);
 });
 
 test("package reads preserve marketplace references in current and historical matches", () => {
@@ -140,6 +146,32 @@ describe("isolated PostgreSQL audit export", { skip: !databaseUrl }, () => {
       ('scan','out','client','1Z1111111111111111','1Z1111111111111111','1Z1111111111111111')`);
     await pool.query(`insert into outbound_audit_evidence (evidence_id,audit_id,scan_id,tenant_id,company_id,status,storage_key) values
       ('photo','out','scan',$1,$2,'ready','out/scan/photo.jpg')`, [scope.tenantId, scope.companyId]);
+    const shipments = [
+      { order_id: "carrier-verified", company: scope.companyId, tracking: "1Z1111111111111111",
+        shipment: { id: "shipment", carrierDeliveryStatus: "delivered", carrierStatusReceivedAt: "2026-12-08T22:51:04Z",
+          trackingStatus: "delivered", trackingRefreshError: "Later check failed" } },
+      { order_id: "carrier-cross-company", company: "other", tracking: "1Z1111111111111111",
+        shipment: { id: "shipment", carrierDeliveryStatus: "out_for_delivery", carrierStatusReceivedAt: "2026-12-09T22:51:04Z" } },
+      { order_id: "carrier-legacy", company: scope.companyId, tracking: "1Z2222222222222222",
+        shipment: { id: "shipment", carrierTrackingSource: "ups_api", carrierStatus: "Out for delivery", trackingStatus: "in_transit" } },
+      { order_id: "carrier-legacy-failure", company: scope.companyId, tracking: "1Z3333333333333333",
+        shipment: { id: "shipment", carrierTrackingSource: "ups_api", trackingStatus: "in_transit", trackingRefreshError: "Check failed" } },
+      { order_id: "marketplace-only", company: scope.companyId, tracking: "1Z4444444444444444",
+        shipment: { id: "shipment", trackingStatus: "delivered" } },
+    ];
+    await pool.query(`insert into order_records (order_id, tenant_id, company_id, raw)
+      select item.order_id, $2, item.company, jsonb_build_object('shipments', jsonb_build_array(item.shipment))
+      from jsonb_to_recordset($1::jsonb) as item(order_id text, company text, shipment jsonb)`, [JSON.stringify(shipments), scope.tenantId]);
+    await pool.query(`insert into order_shipment_tracking (order_id, shipment_id, tracking_number, tracking_checked_at)
+      select item.order_id, 'shipment', item.tracking, '2026-12-09T15:00:00Z'
+      from jsonb_to_recordset($1::jsonb) as item(order_id text, tracking text)`, [JSON.stringify(shipments)]);
+    const preview = { outbound: [{ scans: shipments.slice(2).map(({ tracking }) => ({ trackingNumber: tracking })) }] };
+    await addOutboundCarrierUpdates(pool, preview, scope);
+    assert.deepEqual(preview.outbound[0].scans.map(({ carrierUpdate }) => carrierUpdate), [
+      { status: "out_for_delivery", receivedAt: "2026-12-09T15:00:00.000Z" },
+      { status: "in_transit", receivedAt: "" },
+      undefined,
+    ]);
     await pool.query(`insert into warehouse_audits (audit_id,created_at,audit_payload) values
       ('in','2026-12-08T04:59:59Z','{"reason":"purchase_order_receipt","receivingDocuments":[{"id":"document","storageKey":"test.pdf","mimeType":"application/pdf"}]}'),
       ('prior','2026-12-07T04:59:59Z','{}'),('next','2026-12-08T05:00:00Z','{}')`);
@@ -155,6 +187,7 @@ describe("isolated PostgreSQL audit export", { skip: !databaseUrl }, () => {
     const report = await store.report(csvToken);
     assert.deepEqual(report.outbound.map((audit) => audit.session.id), ["out"]);
     assert.equal(report.warehouse, undefined);
+    assert.deepEqual(report.outbound[0].scans[0].carrierUpdate, { status: "delivered", receivedAt: "2026-12-08T22:51:04.000Z" });
     const stored = (await pool.query("select audit_count, payload from audit_range_exports where export_id=$1", [shared.id])).rows[0];
     assert.equal(stored.audit_count, 1);
     assert.equal(stored.payload.warehouse, undefined);
@@ -186,7 +219,9 @@ describe("isolated PostgreSQL audit export", { skip: !databaseUrl }, () => {
       assert.match(xlsxResponse.headers.get("content-disposition"), /outbound-audits-.*\.xlsx/);
       const downloaded = XLSX.read(Buffer.from(await xlsxResponse.arrayBuffer()), { type: "buffer" }).Sheets["Outbound Packages"];
       assert.equal(downloaded.F2.v, "1Z1111111111111111");
-      assert.equal(downloaded.K2.l.Target, photo);
+      assert.equal(downloaded.H2.l.Target, photo);
+      assert.equal(downloaded.I2.v, "Delivered");
+      assert.equal(downloaded.J2.w, "2026-12-08 5:51:04 PM EST");
       const xlsxHead = await fetch(xlsxPath, { method: "HEAD" });
       assert.equal(xlsxHead.status, 200);
       assert.equal((await xlsxHead.arrayBuffer()).byteLength, 0);

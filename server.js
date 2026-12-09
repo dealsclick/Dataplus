@@ -223,7 +223,7 @@ const { createRequestPerformanceContext, enterRequestPerformanceContext } = requ
 const { recordBatchLabelPdfSave, recordBatchLabelPrint, recordPrintJobCompletion, recordPrintJobPdfSave, recordShipmentLabelPrint } = require("./lib/fulfillment-print-audit");
 const { normalizeBatchHandlingStatus, setBatchHandlingStatus } = require("./lib/fulfillment-batch-handling");
 const { tokenHash: printAgentTokenHash, tokenMatches: printAgentTokenMatches, publicPrintStation, claimPrintJob, applyPrintJobStatus, releasePrintJobsForStation } = require("./lib/desktop-print-agent");
-const { carrierStatusConfirmsShipment, normalizeCarrierTrackingStatus, shouldSyncRecoveredTracking, walmartShipmentNeedsTrackingSync, walmartShipmentReadyForTrackingSync, veeqoRemoteTrackingStatus } = require("./lib/fulfillment-tracking");
+const { carrierDeliveryStatus, recordCarrierDeliveryUpdate, carrierStatusConfirmsShipment, normalizeCarrierTrackingStatus, shouldSyncRecoveredTracking, walmartShipmentNeedsTrackingSync, walmartShipmentReadyForTrackingSync, veeqoRemoteTrackingStatus } = require("./lib/fulfillment-tracking");
 const { veeqoRemoteShipmentId, veeqoShipmentFromAllocationOrder, veeqoShipmentFromResponse, veeqoShipmentTrackingDetails } = require("./lib/veeqo-tracking");
 const { activeLabelFailure, marketplaceLabelFailureDisposition, releaseUnstartedLabelRows, retryReleasedLabelRows } = require("./lib/fulfillment-label-outcome");
 const { createDataQualityEngine } = require("./lib/data-quality");
@@ -34780,6 +34780,7 @@ async function refreshUpsShipmentTracking({ order, shipment, actor = "UPS tracki
   shipment.trackingStatus = effectiveTrackingStatus;
   shipment.carrierTrackingSource = tracking.source;
   shipment.carrierTrackingSourceLabel = "Direct UPS";
+  recordCarrierDeliveryUpdate(shipment, carrierDeliveryStatus(tracking.statusDescription) || tracking.status, now);
   shipment.carrierLatestActivity = tracking.latestActivity;
   shipment.carrierLatestActivityAt = tracking.latestActivityAt;
   shipment.carrierActivityCount = Number(tracking.activityCount || 0);
@@ -34834,6 +34835,7 @@ async function refreshUspsShipmentTracking({ order, shipment, actor = "USPS trac
   shipment.trackingStatus = tracking.status;
   shipment.carrierTrackingSource = tracking.source;
   shipment.carrierTrackingSourceLabel = "Direct USPS";
+  recordCarrierDeliveryUpdate(shipment, carrierDeliveryStatus(tracking.statusDescription) || tracking.status, now);
   shipment.carrierLatestActivity = tracking.latestActivity;
   shipment.carrierLatestActivityAt = tracking.latestActivityAt;
   shipment.carrierActivityCount = Number(tracking.activityCount || 0);
@@ -35218,6 +35220,7 @@ async function refreshFulfillmentShipmentTracking({ force = false, limit = 100, 
         }
         shipment.carrierStatus = remoteStatus;
         shipment.trackingStatus = trackingStatus;
+        recordCarrierDeliveryUpdate(shipment, remote.tracking_status || remote.trackingStatus || remote.carrier_status || remote.carrierStatus, now);
         shipment.trackingCheckedAt = now;
         shipment.trackingRefreshError = "";
         shipment.updatedAt = now;
@@ -48519,7 +48522,7 @@ async function servePublicAuditExport(req, res, pathname) {
   const [key, file] = parts;
   const head = req.method === "HEAD";
   if (["audits.xlsx", "audits.csv", "audits.json"].includes(file)) {
-    const payload = await auditRangeExportStore.report(key);
+    const payload = await auditRangeExportStore.report(key, { includeCarrierUpdates: !head });
     if (!payload) return notFound(res);
     const extension = file.slice("audits.".length);
     const formats = {
