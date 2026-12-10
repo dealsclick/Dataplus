@@ -1,0 +1,54 @@
+# Catalog master products and Merchant SKU shadows
+
+This rollout adds an identity layer without renaming existing products or rewriting historical orders.
+
+## Identity model
+
+- `catalog_master_products` owns the tenant-wide DP identity (`DP10000`, `DP10001`, and so on). The UUID is the immutable key; the DP number is the operator-facing master SKU.
+- `catalog_master_members` links existing DataPlus product records and supplier SKUs to one master. Existing product IDs and SKUs remain unchanged and searchable.
+- `catalog_master_match_reviews` holds possible duplicate products. Exact UPC/GTIN and exact SKU/alias matches are proposed for review. Manufacturer part numbers are normalized for punctuation and spacing but always require review. Brand is not a matching signal.
+- `catalog_channel_accounts` represents a specific marketplace account owned by a company.
+- `catalog_listing_shadows` maps one master product to the Merchant SKU and remote IDs used by a specific channel account. These rows are local projections; saving them does not call a marketplace API.
+
+A second marketplace account is another channel account, even if it belongs to a different LLC. A different LLC is represented as a separate company. The master identity remains tenant-owned, while each company/account keeps its own Merchant SKU shadow.
+
+## Product workflow
+
+Open a product in the new React application and use **Master & channels**:
+
+1. Create the DP master identity. This adds a mapping only.
+2. Run **Find matching SKUs**.
+3. Review candidates. Approving a candidate moves its master membership under the surviving DP identity and retains the old DP identity as a merged redirect. It does not edit the candidate's existing SKU.
+4. Save the Merchant SKU for every channel account. Existing remote listings default to their detected SKU; a channel with no detected listing defaults to the DP master SKU.
+5. Export a wide CSV or the normalized multi-account CSV from the same tab.
+
+Wide exports use names such as `Ebay_merchant_sku`, `Temu_merchant_sku`, and `Amazon_merchant_sku`. If a company has multiple accounts on the same channel, the normalized account name is included, for example `Temu_Dealsclick_merchant_sku` and `Temu_SecondLlc_merchant_sku`.
+
+## Backfill rollout
+
+The backfill is deliberately separate from server startup. It creates a one-to-one DP master identity for products that do not have one; it never merges products automatically.
+
+Preview the count:
+
+```powershell
+npm run catalog:master-backfill
+```
+
+Apply in bounded batches after taking a database backup and reviewing the preview:
+
+```powershell
+npm run catalog:master-backfill -- --apply --confirm CREATE-DP-MASTERS --batch-size 500
+```
+
+Use `--limit N` for a canary batch. Re-running is idempotent because each existing product may belong to only one master.
+
+Run the unit tests with `npm run test:catalog-master`. Set `CATALOG_MASTER_TEST_DATABASE_URL` to an isolated local database whose name ends in `_catalog_master_test` to include the transaction and constraint tests.
+
+## Safety boundaries
+
+- PostgreSQL is required; there is no JSON fallback.
+- The initial HTTP integration is restricted by the existing LINQ company boundary.
+- Orders, order lines, products, aliases, supplier links, inventory, and marketplace records are not rewritten.
+- No remote marketplace write is made by master creation, candidate review, Merchant SKU mapping, or backfill.
+- Channel pricing and inventory settings stay in the existing channel configuration. Listing shadows store identity, not a second product copy.
+- Order ingestion and fulfillment routing continue using the existing product/SKU paths until the later cutover explicitly resolves channel account + Merchant SKU through this identity layer.

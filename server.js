@@ -21,6 +21,8 @@ const ftp = require("basic-ftp");
 const { XMLParser, XMLBuilder } = require("fast-xml-parser");
 const postgres = require("./db");
 const { createCompanyStore, LEGACY_TENANT, LEGACY_COMPANY } = require("./lib/company-workspaces");
+const { createCatalogMasterService, expandChannelAccounts } = require("./lib/catalog-master-products");
+const { createCatalogMasterHttp } = require("./lib/catalog-master-http");
 const { buildOrderIdentity } = require("./lib/order-identity");
 const liveSessionLedger = require("./lib/live-sessions");
 const liveSessionCsv = require("./lib/live-session-csv");
@@ -94,6 +96,26 @@ const companyHandler = createCompanyHandler({
     sessions[sessionKey].companyScope = scope;
     writeAuthSessions(sessions);
   }
+});
+const catalogMasterService = createCatalogMasterService({ getPool: () => postgres.getPool() });
+async function readCatalogMasterConnections() {
+  const [connections, connectorState] = await Promise.all([
+    postgres.readStateField("connections").then((value) => value || []),
+    postgres.readStateField("connectorState").then((value) => value || {}),
+  ]);
+  let temuAccounts = [];
+  try { temuAccounts = publicTemuAccounts({ connections, connectorState }).accounts || []; }
+  catch (error) { console.warn("Unable to expand Temu accounts for catalog masters:", error.message); }
+  return expandChannelAccounts(connections, { temuAccounts });
+}
+const catalogMasterHttp = createCatalogMasterHttp({
+  service: catalogMasterService,
+  readProduct: (key) => postgres.readProductByKey(key),
+  readConnections: readCatalogMasterConnections,
+  parseBody,
+  sendJson,
+  sendCsv,
+  scope: { tenantId: LEGACY_TENANT, companyId: LEGACY_COMPANY }
 });
 const { createCompanyOperationsHandler } = require("./lib/company-operations-http");
 const companyOperationsHandler = createCompanyOperationsHandler({
@@ -60794,6 +60816,12 @@ async function handleApi(req, res) {
     }
     catch (error) { return sendJson(res, error.statusCode || 503, { error: error.statusCode ? error.message : "Company access could not be verified.", companyWorkspace: "/organization" }); }
   }
+  const isCatalogMasterRequest = url.pathname.startsWith("/api/catalog/master-products/");
+  if (isCatalogMasterRequest) {
+    const permission = req.method === "GET" ? (url.pathname.endsWith(".csv") ? "export" : "view") : "edit";
+    if (!userCan(authUser, "catalog.products", permission)) return sendJson(res, 403, { error: `Catalog product ${permission} permission is required.` });
+  }
+  if (!changingOwnPassword && await catalogMasterHttp(req, res, url, authUser)) return;
 
   const auditExportManage = url.pathname.match(/^\/api\/warehouse\/audit-range-exports(?:\/([\da-f-]+))?$/i);
   if (auditExportManage) {

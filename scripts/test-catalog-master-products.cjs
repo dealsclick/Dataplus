@@ -1,0 +1,118 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { Pool } = require("pg");
+const {
+  createCatalogMasterService,
+  normalizeGtin,
+  normalizeMpn,
+  deriveExistingListingIdentity,
+  merchantSkuExportFields,
+  expandChannelAccounts,
+} = require("../lib/catalog-master-products");
+
+test("identifier normalization ignores supplier formatting without using brand", () => {
+  assert.equal(normalizeGtin("030-772 082850"), "030772082850");
+  assert.equal(normalizeMpn(" 08-28 / 5 "), "08285");
+  assert.equal(normalizeGtin("123"), "");
+});
+test("existing listings keep their Merchant SKU while new listings default to the DP master SKU", () => {
+  const existing = deriveExistingListingIdentity({ sku: "BUS76655RJS", ebayListing: { merchantSku: "BUS76655RJS", listingId: "123" } }, { id: "ebay", name: "eBay" }, "DP10000");
+  assert.equal(existing.merchantSku, "BUS76655RJS");
+  assert.equal(existing.mappingSource, "existing-detected");
+  const next = deriveExistingListingIdentity({ sku: "BUS76655RJS" }, { id: "temu", name: "Temu" }, "DP10000");
+  assert.equal(next.merchantSku, "DP10000");
+  assert.equal(next.mappingSource, "new-master-default");
+});
+
+test("multiple Temu shops become separate accounts and retain account-specific Merchant SKUs", () => {
+  const accounts = expandChannelAccounts([
+    { id: "temu", name: "Temu", connected: true, status: "active", settings: { channelEnabled: true } },
+  ], { temuAccounts: [
+    { id: "temu-main", label: "DealsClick", mallId: "mall-1", configured: true },
+    { id: "temu-second", label: "Second LLC", mallId: "mall-2", configured: true },
+  ] });
+  assert.deepEqual(accounts.map((account) => [account.id, account.externalAccount]), [
+    ["temu-main", "DealsClick"],
+    ["temu-second", "Second LLC"],
+  ]);
+  const product = {
+    sku: "BUS76655RJS",
+    temuListings: {
+      "temu-main": { merchantSku: "BUS76655RJS", goodsId: "goods-1", skuId: "sku-1", status: "live" },
+      "temu-second": { merchantSku: "BUS512845653RZ", goodsId: "goods-2", skuId: "sku-2", status: "live" },
+    },
+  };
+  const main = deriveExistingListingIdentity(product, accounts[0], "DP10000");
+  const second = deriveExistingListingIdentity(product, accounts[1], "DP10000");
+  assert.equal(main.merchantSku, "BUS76655RJS");
+  assert.equal(main.remoteIds.productId, "goods-1");
+  assert.equal(second.merchantSku, "BUS512845653RZ");
+  assert.equal(second.remoteIds.sellerSkuId, "sku-2");
+  assert.equal(second.mappingSource, "existing-detected");
+});
+
+test("exports use channel Merchant SKU fields and disambiguate multiple accounts", () => {
+  assert.deepEqual(merchantSkuExportFields([
+    { channel: "eBay", account: "Main", merchantSku: "BUS76655RJS" },
+    { channel: "Amazon", account: "Main", merchantSku: "DP10000" },
+  ]), { Ebay_merchant_sku: "BUS76655RJS", Amazon_merchant_sku: "DP10000" });
+  assert.deepEqual(merchantSkuExportFields([
+    { channel: "Temu", account: "DealsClick", merchantSku: "BUS76655RJS" },
+    { channel: "Temu", account: "Second LLC", merchantSku: "DP10000" },
+  ]), { Temu_Dealsclick_merchant_sku: "BUS76655RJS", Temu_SecondLlc_merchant_sku: "DP10000" });
+});
+
+const connectionString = process.env.CATALOG_MASTER_TEST_DATABASE_URL;
+test("master membership merges safely and channel accounts retain separate Merchant SKU shadows", { skip: !connectionString }, async () => {
+  const url = new URL(connectionString);
+  assert.ok(["127.0.0.1", "localhost"].includes(url.hostname) && url.pathname.endsWith("_catalog_master_test"), "Use an isolated local catalog master test database only.");
+  const schema = `catalog_master_test_${process.pid}`;
+  const admin = new Pool({ connectionString });
+  await admin.query(`create schema ${schema}`);
+  const pool = new Pool({ connectionString, options: `-c search_path=${schema}` });
+  const service = createCatalogMasterService({ getPool: () => pool });
+  const scope = { tenantId: "organization-default", companyId: "linq-usa" };
+  const actor = "test-user";
+  const first = { id: "p1", sku: "BUS76655RJS", supplier: "RJ Schinner Company", vendorSku: "BUS76655RJS", barcode: "030772082850", mfrPartNumber: "08-285", uom: "Each", uomQty: 1 };
+  const second = { id: "p2", sku: "BUS512845653RZ", supplier: "ZORO", vendorSku: "BUS512845653RZ", barcode: "030772082850", mfrPartNumber: "08 285", uom: "Each", uomQty: 1 };
+  const connections = [
+    { id: "temu-main", name: "Temu", connected: true, settings: { accountName: "DealsClick", channelEnabled: true } },
+    { id: "temu-second", name: "Temu", connected: true, settings: { accountName: "Second LLC", channelEnabled: true } },
+  ];
+  try {
+    await pool.query(`create table products(
+      product_id text primary key,sku text unique,title text,supplier text,vendor_sku text,mfr_part_number text,
+      barcode text,uom text,uom_qty numeric,cost numeric,qty numeric,active boolean,to_be_discontinued boolean,raw jsonb not null default '{}'
+    );
+    create table product_identifiers(product_id text,identifier_type text,identifier_value text);
+    create table product_aliases(product_id text,alias_sku text,active boolean);
+    insert into products values
+      ('p1','BUS76655RJS','Drill','RJ Schinner Company','BUS76655RJS','08-285','030772082850','Each',1,25.81,3,true,false,'{}'),
+      ('p2','BUS512845653RZ','Drill','ZORO','BUS512845653RZ','08 285','030772082850','Each',1,30.69,1,true,false,'{}');`);
+    const firstMaster = await service.ensure(scope, first, actor);
+    const secondMaster = await service.ensure(scope, second, actor);
+    assert.notEqual(firstMaster.masterSku, secondMaster.masterSku);
+    await service.scanCandidates(scope, first, actor);
+    let state = await service.read(scope, first, connections);
+    const candidate = state.candidates.find((row) => row.sku === second.sku);
+    assert.equal(candidate.matchBasis, "exact-upc");
+    await service.reviewCandidate(scope, first, candidate.reviewId, "approved", actor);
+    state = await service.read(scope, first, connections);
+    assert.equal(state.members.length, 2);
+    assert.equal((await pool.query("select status,merged_into_master_id from catalog_master_products where master_id=$1", [secondMaster.masterId])).rows[0].status, "merged");
+    await service.saveMerchantSku(scope, first, "temu-main", { merchantSku: first.sku, status: "live", remoteIds: { productId: "temu-product-1" }, mappingSource: "existing-detected" }, actor);
+    await service.saveMerchantSku(scope, first, "temu-second", { merchantSku: firstMaster.masterSku, status: "mapped", remoteIds: {}, mappingSource: "new-master-default" }, actor);
+    state = await service.read(scope, first, connections);
+    assert.equal(state.normalizedMerchantSkuRows.length, 2);
+    assert.equal(state.exportFields.Temu_Dealsclick_merchant_sku, first.sku);
+    assert.equal(state.exportFields.Temu_SecondLlc_merchant_sku, firstMaster.masterSku);
+    await pool.query("insert into products values('p3','UNIQUE-SKU','Unique item','Supplier','UNIQUE-SKU','UNIQUE','000000000001','Each',1,10,5,true,false,'{}')");
+    assert.equal((await service.backfill(scope.tenantId)).target, 1);
+    assert.equal((await service.backfill(scope.tenantId, { apply: true, limit: 1, batchSize: 1 })).created, 1);
+    assert.equal((await service.backfill(scope.tenantId)).remaining, 0);
+  } finally {
+    await pool.end();
+    await admin.query(`drop schema ${schema} cascade`);
+    await admin.end();
+  }
+});
