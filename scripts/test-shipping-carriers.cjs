@@ -43,6 +43,12 @@ for (const sample of [
   "GFUS01085514514306",
   "SWX523010000247149463",
 ]) assert.equal(isLikelyTrackingNumber(sample), true, `${sample} must be treated as package tracking`);
+assert.equal(inferCarrierFromTracking("062a12345bc678de9"), "Veho");
+assert.equal(inferCarrierFromTracking("VH12AB345CD678"), "Veho");
+assert.equal(inferCarrierFromTracking("12345678901234567"), "", "an all-numeric code is not identified as Veho");
+assert.equal(isLikelyTrackingNumber("062a12345bc678de9"), true);
+assert.equal(carrierTrackingUrl("", "062A12345BC678DE9"), "https://track.shipveho.com/#/barcode/062a12345bc678de9");
+assert.equal(carrierTrackingUrl("", "VH12AB345CD678"), "https://track.shipveho.com/#/trackingid/VH12AB345CD678");
 assert.equal(inferCarrierFromTracking("1234567890"), "", "ambiguous numeric tracking is not guessed");
 assert.equal(inferCarrierFromTracking("1234567890", "DHL eCommerce"), "DHL", "saved carrier resolves an ambiguous number");
 assert.equal(inferCarrierFromTracking("LOCAL123", "Veeqo"), "", "a label provider is not treated as a carrier");

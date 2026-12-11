@@ -48346,7 +48346,7 @@ async function recordOutboundLiveItem({ scope, auditId, scanId, barcodeValue, cl
     let lookup = await resolveScannedCatalogBarcode(barcode);
     let product = lookup.product;
     let quickCreated = false;
-    if (!product && !forceItem && /^\d{12,14}$/.test(barcode) && inferCarrierFromTracking(barcode) === "FedEx") {
+    if (!product && !forceItem && !quickCreate && /^\d{12,14}$/.test(barcode) && inferCarrierFromTracking(barcode) === "FedEx") {
       return {
         scan,
         trackingCandidate: true,

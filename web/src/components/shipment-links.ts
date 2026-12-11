@@ -1,4 +1,6 @@
-export const shipmentTrackingCarriers = ["UPS", "FedEx", "USPS", "DHL", "OnTrac", "Amazon Shipping", "Other"]
+import { vehoTrackingBarcodeValue } from "@/lib/fast-barcode-scanner"
+
+export const shipmentTrackingCarriers = ["UPS", "FedEx", "USPS", "DHL", "OnTrac", "Amazon Shipping", "Veho", "Other"]
 
 export function shipmentDisplayValue(shipment: Record<string, unknown>, ...keys: string[]) {
   for (const key of keys) {
@@ -20,6 +22,8 @@ export function trackingUrlForShipment(shipment: Record<string, unknown>, carrie
   if (trackingNumber && carrier.includes("ups")) return `https://www.ups.com/track?tracknum=${encodeURIComponent(trackingNumber)}`
   if (trackingNumber && carrier.includes("dhl")) return `https://www.dhl.com/us-en/home/tracking.html?tracking-id=${encodeURIComponent(trackingNumber)}`
   if (trackingNumber && carrier.includes("ontrac")) return `https://www.ontrac.com/tracking/?number=${encodeURIComponent(trackingNumber)}`
+  const veho = vehoTrackingBarcodeValue(trackingNumber)
+  if (veho) return /^VH/.test(veho) ? "https://track.shipveho.com/#/trackingid/" + veho : "https://track.shipveho.com/#/barcode/" + veho.toLowerCase()
   if (trackingNumber && carrier.includes("amazon")) return `https://track.amazon.com/tracking/${encodeURIComponent(trackingNumber)}`
   return ""
 }

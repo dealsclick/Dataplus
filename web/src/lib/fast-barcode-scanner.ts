@@ -94,11 +94,18 @@ export function onTracTrackingBarcodeValue(value: string) {
   return /^(?:C\d{14}|1LS[A-Z0-9]{8,24})$/.test(tracking) ? tracking : ""
 }
 
+export function vehoTrackingBarcodeValue(value: string) {
+  const raw = value.trim().replace(/^\][A-Z0-9]{2}/i, "")
+  const urlBarcode = raw.match(/^https:\/\/track\.shipveho\.com\/#\/(?:barcode|trackingid)\/([A-Z0-9]+)\/?$/i)?.[1]
+  const tracking = compactBarcodeValue(urlBarcode || raw)
+  return /^(?:VH[A-Z0-9]{12}|(?=[A-F0-9]*[0-9])(?=[A-F0-9]*[A-F])[A-F0-9]{17})$/.test(tracking) ? tracking : ""
+}
+
 export function trackingBarcodeConfidence(value: string, format = "") {
   const compact = compactBarcodeValue(value)
   const normalizedFormat = String(format || "").toLowerCase()
   if (!compact) return 0
-  if (onTracTrackingBarcodeValue(value)) return 180
+  if (onTracTrackingBarcodeValue(value) || vehoTrackingBarcodeValue(value)) return 180
   if (/^(?:1Z[A-Z0-9]{16}|TB[AMCD]\d{8,}|(?:GM|JVGL|JJD|JD)[A-Z0-9]{8,}|(?:SPX|SPD)[A-Z0-9]{8,}|(?:GF[A-Z0-9]{10,}|GOFO[A-Z0-9]{6,})|SWIFTX[A-Z0-9]{6,})$/.test(compact)) return 180
   if (/^420\d{5,9}\d{18,34}$/.test(compact)) return 170
   if (/^(?:86|96)\d{32}$/.test(compact)) return 165

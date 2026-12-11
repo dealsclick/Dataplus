@@ -40,6 +40,7 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -48,6 +49,7 @@ import android.widget.PopupMenu;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.Space;
+import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -67,6 +69,8 @@ import java.util.Set;
 import java.text.SimpleDateFormat;
 import java.util.TimeZone;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class LauncherActivity extends Activity {
     private static final String SCREEN_RECEIVING = "receiving";
@@ -81,13 +85,24 @@ public class LauncherActivity extends Activity {
     private static final int RETURN_PHOTO_REQUEST = 7402;
     private static final int OUTBOUND_CAMERA_PERMISSION_REQUEST = 7403;
     private static final int RETURN_CAMERA_PERMISSION_REQUEST = 7404;
+    private static final int QUICK_SKU_PHOTO_REQUEST = 7405;
+    private static final int QUICK_SKU_CAMERA_PERMISSION_REQUEST = 7406;
+    private static final int QUICK_SKU_MAX_PHOTOS = 8;
+    private static final Pattern VEHO_TRACKING = Pattern.compile("(?:VH[A-Z0-9]{12}|(?=[A-F0-9]*[0-9])(?=[A-F0-9]*[A-F])[A-F0-9]{17})", Pattern.CASE_INSENSITIVE);
+    private static final Pattern VEHO_TRACKING_LINK = Pattern.compile("https://track\\.shipveho\\.com/#/(?:barcode|trackingid)/([A-Z0-9]+)/?", Pattern.CASE_INSENSITIVE);
     private static final int OUTBOUND_PHOTO_MAX_BYTES = 1_500_000;
     private static final int RETURN_PHOTO_MAX_BYTES = 900_000;
     private static final String PENDING_OUTBOUND_PHOTOS = "pending_outbound_photos";
     private static final String LAST_USER_ACTIVITY_AT = "last_user_activity_at";
     private static final long INACTIVITY_TIMEOUT_MS = 5 * 60 * 1000L;
 
+    private interface QuickSkuPhotoCallback {
+        void complete(String dataUrl, String error);
+    }
+
     private final ApiClient api = new ApiClient();
+    private AlertDialog quickSkuDialog;
+    private QuickSkuPhotoCallback quickSkuPhotoCallback;
     private final ApiClient photoApi = new ApiClient();
     private final Set<String> activePhotoUploads = new HashSet<>();
     private final ToneGenerator tones = new ToneGenerator(AudioManager.STREAM_NOTIFICATION, 75);
@@ -216,7 +231,7 @@ public class LauncherActivity extends Activity {
             long now = System.currentTimeMillis();
             if (now - lastScanKeyAt > 220) scanBuffer.setLength(0);
             char value = (char) unicode;
-            if (Character.isLetterOrDigit(value) || value == '-' || value == ']' || value == '|') {
+            if (Character.isLetterOrDigit(value) || "-]|:/#.".indexOf(value) >= 0) {
                 scanBuffer.append(value);
                 lastScanKeyAt = now;
                 setScannerCaptureText(scanBuffer.toString());
@@ -402,6 +417,7 @@ public class LauncherActivity extends Activity {
     }
 
     private void showLogin() {
+        if (quickSkuDialog != null) quickSkuDialog.dismiss();
         screen = "login";
         user = null;
         inactivityHandler.removeCallbacks(inactivityLogout);
@@ -2020,47 +2036,210 @@ public class LauncherActivity extends Activity {
     }
 
     private void showUnknownBarcode(String barcode, String message) {
-        modalOpen = true;
-        Dialog dialog = bottomDialog();
-        LinearLayout sheet = Ui.column(this, 0);
-        sheet.setPadding(Ui.dp(this, 20), Ui.dp(this, 12), Ui.dp(this, 20), Ui.dp(this, 24));
-        sheet.setBackground(Ui.rounded(Ui.SURFACE, 24, this));
-        View handle = new View(this);
-        handle.setBackground(Ui.rounded(0xFFD1D5DB, 99, this));
-        LinearLayout.LayoutParams handleParams = new LinearLayout.LayoutParams(Ui.dp(this, 44), Ui.dp(this, 5));
-        handleParams.gravity = Gravity.CENTER_HORIZONTAL;
-        sheet.addView(handle, handleParams);
-        TextView title = Ui.text(this, "Product not found", 20, Ui.TEXT, true);
-        Ui.margin(title, 0, 17, 0, 5);
-        sheet.addView(title);
-        sheet.addView(Ui.text(this, message, 14, Ui.MUTED, false));
-        TextView code = Ui.text(this, barcode, 18, Ui.WARNING, true);
-        code.setTypeface(Typeface.MONOSPACE);
-        code.setPadding(Ui.dp(this, 14), Ui.dp(this, 14), Ui.dp(this, 14), Ui.dp(this, 14));
-        code.setBackground(Ui.bordered(Ui.WARNING_SOFT, 0xFFFCD34D, 14, this));
-        Ui.margin(code, 0, 16, 0, 0);
-        sheet.addView(code);
-        TextView note = Ui.text(this, "Nothing was received. Skip it or use the full DataPlus workflow to research or create the item.", 13, Ui.MUTED, false);
-        Ui.margin(note, 0, 14, 0, 0);
-        sheet.addView(note);
-        LinearLayout actions = Ui.row(this);
-        Button skip = Ui.button(this, "Skip", false);
-        actions.addView(skip, new LinearLayout.LayoutParams(0, Ui.dp(this, 52), 1));
-        Button full = Ui.button(this, "Open full workflow", true);
-        LinearLayout.LayoutParams fullParams = new LinearLayout.LayoutParams(0, Ui.dp(this, 52), 1);
-        fullParams.setMargins(Ui.dp(this, 8), 0, 0, 0);
-        actions.addView(full, fullParams);
-        Ui.margin(actions, 0, 18, 0, 0);
-        sheet.addView(actions);
-        skip.setOnClickListener(view -> dialog.dismiss());
-        full.setOnClickListener(view -> {
-            dialog.dismiss();
-            openWeb("/warehouse/mobile/audits/" + Uri.encode(currentAudit.optString("id")));
+        if (currentAudit == null) return;
+        String auditId = currentAudit.optString("id");
+        String locationBin = selectedBin;
+        String clientActionId = UUID.randomUUID().toString();
+        List<String> photos = new ArrayList<>();
+        LinearLayout form = quickSkuForm(message, barcode);
+        EditText quantity = quickSkuField(form, "Quantity", "1", InputType.TYPE_CLASS_NUMBER);
+        String[] units = {"Each (EA)", "Case (CS)", "Pack (PK)", "Box (BX)", "Carton (CT)", "Bundle (BD)", "Bag (BG)", "Set (ST)", "Pair (PR)", "Roll (RL)", "Ream (RM)", "Kit (KT)", "Pallet (PL)"};
+        TextView unitLabel = Ui.text(this, "Unit of measure", 14, Ui.TEXT, true);
+        Ui.margin(unitLabel, 0, 10, 0, 4);
+        form.addView(unitLabel);
+        Spinner unit = new Spinner(this);
+        unit.setId(View.generateViewId());
+        unitLabel.setLabelFor(unit.getId());
+        ArrayAdapter<String> options = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, units);
+        options.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        unit.setAdapter(options);
+        form.addView(unit, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 48)));
+        EditText casePack = quickSkuField(form, "Case pack", "1", InputType.TYPE_CLASS_NUMBER);
+        TextView note = Ui.text(this, (locationBin.isEmpty() ? "" : "Bin " + locationBin + " · ") + "Take at least one product photo.", 13, Ui.MUTED, false);
+        Ui.margin(note, 0, 12, 0, 8);
+        form.addView(note);
+        Button takePhoto = Ui.button(this, "Take product photo", false);
+        Button removePhoto = Ui.button(this, "Remove last photo", false);
+        form.addView(takePhoto);
+        form.addView(removePhoto);
+        TextView error = quickSkuError(form);
+        AlertDialog dialog = openQuickSkuDialog("Quick create SKU", form, "Skip");
+        Button create = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        Runnable updatePhotoButtons = () -> {
+            takePhoto.setText(photos.isEmpty() ? "Take product photo" : "Add product photo (" + photos.size() + "/" + QUICK_SKU_MAX_PHOTOS + ")");
+            takePhoto.setEnabled(photos.size() < QUICK_SKU_MAX_PHOTOS);
+            removePhoto.setVisibility(photos.isEmpty() ? View.GONE : View.VISIBLE);
+            create.setEnabled(!photos.isEmpty());
+        };
+        updatePhotoButtons.run();
+        takePhoto.setOnClickListener(view -> {
+            takePhoto.setEnabled(false);
+            removePhoto.setEnabled(false);
+            create.setEnabled(false);
+            quickSkuPhotoCallback = (dataUrl, photoError) -> {
+                if (!dialog.isShowing()) return;
+                if (dataUrl != null) photos.add(dataUrl);
+                if (photoError != null) error.setText(photoError);
+                else error.setText("");
+                removePhoto.setEnabled(true);
+                updatePhotoButtons.run();
+            };
+            if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.CAMERA}, QUICK_SKU_CAMERA_PERMISSION_REQUEST);
+            } else launchQuickSkuPhoto();
         });
-        dialog.setContentView(sheet);
-        dialog.setOnDismissListener(value -> { modalOpen = false; focusScanner(); });
+        removePhoto.setOnClickListener(view -> {
+            photos.remove(photos.size() - 1);
+            updatePhotoButtons.run();
+        });
+        create.setOnClickListener(view -> {
+            if (!isOnline()) { error.setText("Reconnect before creating the SKU."); return; }
+            int count = quickSkuWholeNumber(quantity);
+            int pack = quickSkuWholeNumber(casePack);
+            if (count < 1 || pack < 1) { error.setText("Quantity and case pack must be whole numbers from 1 to 100,000."); return; }
+            String selectedUnit = String.valueOf(unit.getSelectedItem());
+            JSONObject body = new JSONObject();
+            try {
+                body.put("barcode", barcode).put("clientActionId", clientActionId).put("qty", count)
+                    .put("locationBin", locationBin).put("uom", selectedUnit.substring(selectedUnit.indexOf('(') + 1, selectedUnit.length() - 1))
+                    .put("casePack", pack).put("photoDataUrls", new JSONArray(photos));
+            } catch (Exception invalid) { error.setText("The SKU details could not be prepared."); return; }
+            takePhoto.setEnabled(false);
+            removePhoto.setEnabled(false);
+            saveQuickSku(dialog, error, "/api/warehouse-audits/" + Uri.encode(auditId) + "/quick-item", body, response -> {
+                JSONObject audit = response.optJSONObject("audit");
+                if (audit != null) currentAudit = audit;
+                showScanner();
+            }, () -> { removePhoto.setEnabled(true); updatePhotoButtons.run(); });
+        });
+    }
+
+    private LinearLayout quickSkuForm(String message, String barcode) {
+        LinearLayout form = Ui.column(this, 0);
+        form.setPadding(Ui.dp(this, 20), Ui.dp(this, 8), Ui.dp(this, 20), Ui.dp(this, 8));
+        form.addView(Ui.text(this, message, 14, Ui.MUTED, false));
+        TextView code = Ui.text(this, barcode, 15, Ui.TEXT, true);
+        code.setTypeface(Typeface.MONOSPACE);
+        Ui.margin(code, 0, 7, 0, 0);
+        form.addView(code);
+        return form;
+    }
+
+    private EditText quickSkuField(LinearLayout form, String label, String initialValue, int type) {
+        TextView caption = Ui.text(this, label, 14, Ui.TEXT, true);
+        Ui.margin(caption, 0, 10, 0, 4);
+        EditText field = input(label, false);
+        field.setId(View.generateViewId());
+        caption.setLabelFor(field.getId());
+        field.setInputType(type);
+        field.setText(initialValue);
+        form.addView(caption);
+        form.addView(field);
+        return field;
+    }
+
+    private int quickSkuWholeNumber(EditText field) {
+        try {
+            int value = Integer.parseInt(field.getText().toString().trim());
+            return value >= 1 && value <= 100000 ? value : 0;
+        } catch (NumberFormatException invalid) { return 0; }
+    }
+
+    private TextView quickSkuError(LinearLayout form) {
+        TextView error = Ui.text(this, "", 13, Ui.ERROR, true);
+        error.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        form.addView(error);
+        return error;
+    }
+
+    private AlertDialog openQuickSkuDialog(String title, LinearLayout form, String cancelLabel) {
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(form);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(title).setView(scroll)
+            .setNegativeButton(cancelLabel, null).setPositiveButton("Create draft SKU", null).create();
+        modalOpen = true;
+        recordUserActivity();
+        quickSkuDialog = dialog;
+        dialog.setOnDismissListener(value -> {
+            quickSkuDialog = null;
+            quickSkuPhotoCallback = null;
+            modalOpen = false;
+            focusScanner();
+        });
         dialog.show();
-        sizeBottomDialog(dialog);
+        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        return dialog;
+    }
+
+    private interface QuickSkuSaved {
+        void apply(JSONObject response);
+    }
+
+    private void saveQuickSku(AlertDialog dialog, TextView error, String path, JSONObject body, QuickSkuSaved saved, Runnable retry) {
+        recordUserActivity();
+        Button create = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        Button cancel = dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
+        dialog.setCancelable(false);
+        dialog.setCanceledOnTouchOutside(false);
+        create.setEnabled(false);
+        create.setText("Saving…");
+        cancel.setEnabled(false);
+        error.setText("");
+        api.post(path, body, new ApiClient.Callback() {
+            @Override public void onSuccess(JSONObject response) {
+                if (!dialog.isShowing() || user == null) return;
+                if (response.optBoolean("notFound") || response.optBoolean("trackingCandidate")) {
+                    restore(response.optString("message", "Unable to create the SKU."));
+                    return;
+                }
+                dialog.dismiss();
+                saved.apply(response);
+                feedback(true);
+                Toast.makeText(LauncherActivity.this, response.optString("message", "Draft SKU saved."), Toast.LENGTH_SHORT).show();
+            }
+            @Override public void onError(ApiClient.ApiException failure) {
+                if (!dialog.isShowing()) return;
+                if (failure.isUnauthorized()) showLogin();
+                else restore(failure.getMessage());
+            }
+            private void restore(String message) {
+                feedback(false);
+                error.setText(message);
+                dialog.setCancelable(true);
+                create.setText("Create draft SKU");
+                create.setEnabled(true);
+                cancel.setEnabled(true);
+                retry.run();
+            }
+        });
+    }
+
+    private void launchQuickSkuPhoto() {
+        if (quickSkuPhotoCallback != null) startActivityForResult(new Intent(this, PhotoCaptureActivity.class), QUICK_SKU_PHOTO_REQUEST);
+    }
+
+    private void handleQuickSkuPhoto(int resultCode, Intent data) {
+        QuickSkuPhotoCallback callback = quickSkuPhotoCallback;
+        quickSkuPhotoCallback = null;
+        String path = data == null ? null : data.getStringExtra(PhotoCaptureActivity.EXTRA_PHOTO_PATH);
+        File photo = path == null ? null : new File(path);
+        if (callback == null) { if (photo != null) photo.delete(); return; }
+        if (resultCode != RESULT_OK || photo == null || !photo.isFile()) {
+            String error = data == null ? null : data.getStringExtra(PhotoCaptureActivity.EXTRA_ERROR);
+            callback.complete(null, resultCode == RESULT_OK ? "No usable product photo was captured." : error);
+            return;
+        }
+        new Thread(() -> {
+            try {
+                PhotoPayload payload = preparePhoto(photo, RETURN_PHOTO_MAX_BYTES);
+                String dataUrl = "data:image/jpeg;base64," + Base64.encodeToString(payload.bytes, Base64.NO_WRAP);
+                runOnUiThread(() -> callback.complete(dataUrl, null));
+            } catch (Exception failure) {
+                runOnUiThread(() -> callback.complete(null, "The product photo could not be prepared. Take it again."));
+            } finally {
+                photo.delete();
+            }
+        }, "DataPlusQuickSkuPhoto").start();
     }
 
     private void showReturnsDashboard(boolean refresh) {
@@ -3981,6 +4160,10 @@ public class LauncherActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == QUICK_SKU_PHOTO_REQUEST) {
+            handleQuickSkuPhoto(resultCode, data);
+            return;
+        }
         if (requestCode == RETURN_PHOTO_REQUEST) {
             handleReturnPhotoResult(resultCode, data);
             return;
@@ -4034,6 +4217,15 @@ public class LauncherActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == QUICK_SKU_CAMERA_PERMISSION_REQUEST) {
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) launchQuickSkuPhoto();
+            else if (quickSkuPhotoCallback != null) {
+                QuickSkuPhotoCallback callback = quickSkuPhotoCallback;
+                quickSkuPhotoCallback = null;
+                callback.complete(null, "Camera permission is required to take a product photo.");
+            }
+            return;
+        }
         if (requestCode == RETURN_CAMERA_PERMISSION_REQUEST) {
             if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) launchReturnPhotoCapture();
             else {
@@ -4302,6 +4494,10 @@ public class LauncherActivity extends Activity {
     }
 
     private void recordOutboundItem(String rawBarcode) {
+        recordOutboundItem(rawBarcode, UUID.randomUUID().toString(), false);
+    }
+
+    private void recordOutboundItem(String rawBarcode, String clientScanId, boolean forceItem) {
         String barcode = normalizedScannerValue(rawBarcode);
         if (barcode.isEmpty() || activeOutboundPackage == null || currentOutboundSession == null || busy) return;
         if (!isOnline()) {
@@ -4315,7 +4511,8 @@ public class LauncherActivity extends Activity {
         try {
             body.put("scanId", activeOutboundPackage.optString("id"));
             body.put("barcode", barcode);
-            body.put("clientScanId", UUID.randomUUID().toString());
+            body.put("clientScanId", clientScanId);
+            body.put("forceItem", forceItem);
         } catch (Exception ignored) {}
         String path = "/api/fulfillment/outbound-audits/" + Uri.encode(currentOutboundSession.optString("id")) + "/item-scan";
         api.post(path, body, new ApiClient.Callback() {
@@ -4323,12 +4520,23 @@ public class LauncherActivity extends Activity {
                 busy = false;
                 if (response.optBoolean("trackingCandidate")) {
                     feedback(false);
-                    showOutboundItemWarning("Tracking label detected", response.optString("message", "This looks like another package label. Finish the current package items first."));
+                    AlertDialog choice = new AlertDialog.Builder(LauncherActivity.this)
+                        .setTitle("FedEx tracking or item UPC?")
+                        .setMessage(response.optString("message", "Confirm this came from the product before recording it as an item."))
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Use as item UPC", (dialog, which) -> {
+                            dialog.dismiss();
+                            recordOutboundItem(barcode, clientScanId, true);
+                        }).create();
+                    modalOpen = true;
+                    choice.setOnDismissListener(dialog -> { modalOpen = false; focusScanner(); });
+                    choice.show();
                     return;
                 }
                 if (response.optBoolean("notFound")) {
                     feedback(false);
-                    showOutboundItemWarning("Item not found", response.optString("message", "This item could not be matched. Use full tools to review or create it."));
+                    if (response.optBoolean("allowQuickCreate", false)) showOutboundQuickSku(barcode, clientScanId, response);
+                    else showOutboundItemWarning("Item not found", response.optString("message", "This item could not be matched."));
                     return;
                 }
                 JSONObject scan = response.optJSONObject("scan");
@@ -4352,6 +4560,40 @@ public class LauncherActivity extends Activity {
                     focusScanner();
                 }
             }
+        });
+    }
+
+    private void showOutboundQuickSku(String barcode, String clientScanId, JSONObject lookup) {
+        String path = "/api/fulfillment/outbound-audits/" + Uri.encode(currentOutboundSession.optString("id")) + "/quick-item";
+        String scanId = activeOutboundPackage.optString("id");
+        LinearLayout form = quickSkuForm("Create a draft SKU for this shipment, then continue scanning items.", barcode);
+        JSONObject target = lookup.optJSONObject("target");
+        if (target != null) form.addView(Ui.text(this, (target.optString("orderNumber") + " " + target.optString("listingTitle")).trim(), 13, Ui.MUTED, false));
+        EditText title = quickSkuField(form, "Product title", "", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        EditText cost = quickSkuField(form, "Unit cost", "", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        TextView error = quickSkuError(form);
+        AlertDialog dialog = openQuickSkuDialog("Quick create SKU", form, "Scan another UPC");
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            if (!isOnline()) { error.setText("Reconnect before creating the SKU."); return; }
+            String productTitle = title.getText().toString().trim();
+            if (productTitle.isEmpty()) { error.setText("Enter a product title."); return; }
+            double unitCost;
+            try { unitCost = Double.parseDouble(cost.getText().toString().trim().replace(',', '.')); }
+            catch (NumberFormatException invalid) { unitCost = -1; }
+            if (unitCost < 0 || Double.isNaN(unitCost) || Double.isInfinite(unitCost)) { error.setText("Enter a unit cost of zero or more."); return; }
+            JSONObject body = new JSONObject();
+            try {
+                body.put("scanId", scanId).put("barcode", barcode).put("clientScanId", clientScanId)
+                    .put("title", productTitle).put("cost", unitCost).put("forceItem", true);
+            } catch (Exception invalid) { error.setText("The SKU details could not be prepared."); return; }
+            saveQuickSku(dialog, error, path, body, response -> {
+                JSONObject scan = response.optJSONObject("scan");
+                if (scan != null) {
+                    updateOutboundScan(scan);
+                    activeOutboundPackage = scan;
+                }
+                showOutboundScanner();
+            }, () -> {});
         });
     }
 
@@ -4627,7 +4869,7 @@ public class LauncherActivity extends Activity {
         page.addView(subtitle);
 
         LinearLayout card = Ui.card(this);
-        card.addView(Ui.text(this, "DataPlus Warehouse 2.4.16", 17, Ui.TEXT, true));
+        card.addView(Ui.text(this, "DataPlus Warehouse 2.4.17", 17, Ui.TEXT, true));
         TextView device = Ui.text(this, "Optimized for G47 · Android " + Build.VERSION.RELEASE, 13, Ui.MUTED, false);
         Ui.margin(device, 0, 5, 0, 15);
         card.addView(device);
@@ -5180,7 +5422,7 @@ public class LauncherActivity extends Activity {
             char value = characters.charAt(index);
             if (value == '\r' || value == '\n' || value == '\t') {
                 terminator = true;
-            } else if (Character.isLetterOrDigit(value) || value == '-' || value == ']' || value == '|') {
+            } else if (Character.isLetterOrDigit(value) || "-]|:/#.".indexOf(value) >= 0) {
                 scanBuffer.append(value);
             }
         }
@@ -5230,6 +5472,9 @@ public class LauncherActivity extends Activity {
         // Hardware imagers can prepend an AIM symbology identifier such as
         // ]C1 for Code 128 or ]Q3 for QR. It is not part of the identifier.
         value = value.replaceFirst("^\\][A-Za-z0-9]{2}", "");
+        Matcher veho = VEHO_TRACKING_LINK.matcher(value);
+        if (veho.matches() && VEHO_TRACKING.matcher(veho.group(1)).matches()) return veho.group(1).toUpperCase(Locale.US);
+        if (VEHO_TRACKING.matcher(value).matches()) return value.toUpperCase(Locale.US);
         // OnTrac Ground Data Matrix places tracking before the first pipe.
         int separator = value.indexOf('|');
         if (separator > 0) {
@@ -5251,7 +5496,7 @@ public class LauncherActivity extends Activity {
         if (value.matches("(?:GFUS[0-9A-Z]{10,}|GF[0-9A-Z]{10,}|GOFO[0-9A-Z]{6,})")) return true;
         if (value.matches("(?:SWX[0-9A-Z]{12,}|SWIFTX[0-9A-Z]{6,})")) return true;
         if (value.matches("UUS[0-9A-Z]{12,30}")) return true;
-        if (value.matches("(?:VH[0-9A-Z]{12}|[0-9A-F]{17})")) return true;
+        if (VEHO_TRACKING.matcher(value).matches()) return true;
         if (isValidProductGtin(value)) return false;
         if (value.matches("\\d{10,40}")) return true;
         return value.matches("[A-Z]{2,6}[0-9A-Z]{10,}");

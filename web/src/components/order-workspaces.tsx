@@ -39,7 +39,7 @@ import { Tabs,TabsContent,TabsList,TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { Tooltip,TooltipContent,TooltipTrigger } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
-import { onTracTrackingBarcodeValue } from "@/lib/fast-barcode-scanner"
+import { onTracTrackingBarcodeValue, vehoTrackingBarcodeValue } from "@/lib/fast-barcode-scanner"
 import { resolveOrderLineAvailability } from "@/lib/order-line-availability"
 import {
   AlertCircle,
@@ -1601,6 +1601,7 @@ export function detectTrackingCarrier(trackingNumber = "") {
   if (/^(?:\d{12}|\d{15})$/.test(tracking)) return "FedEx"
   if (/^(?:GM|JVGL|JJD)\d{10,22}$/.test(tracking)) return "DHL"
   if (onTracTrackingBarcodeValue(trackingNumber)) return "OnTrac"
+  if (vehoTrackingBarcodeValue(trackingNumber)) return "Veho"
   if (/^TB[AMCD]\d{8,}$/.test(tracking)) return "Amazon Shipping"
   if (/^(?:SPX|SPD)\d{8,}$/.test(tracking)) return "SpeedX"
   if (/^(?:GF\d{10,}|GOFO[0-9A-Z]{6,})$/.test(tracking)) return "GOFO"

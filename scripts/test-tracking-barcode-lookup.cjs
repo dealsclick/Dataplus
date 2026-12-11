@@ -10,6 +10,12 @@ assert(trackingLookupCandidates('(00) 123456789012345678').includes('12345678901
 assert(trackingLookupCandidates('ABCD').includes('ABCD'));
 assert(trackingLookupCandidates('JJD000225478000123456').includes('JJD000225478000123456'));
 assert(trackingLookupCandidates(']C1SPXBDL011972610090001070').includes('SPXBDL011972610090001070'));
+const vehoBarcode = '062a12345bc678de9';
+const vehoLink = 'https://track.shipveho.com/#/barcode/' + vehoBarcode;
+assert.equal(canonicalTrackingValue(']C0' + vehoBarcode), vehoBarcode.toUpperCase());
+assert.equal(canonicalTrackingValue(vehoLink), vehoBarcode.toUpperCase());
+assert(trackingLookupCandidates('https://track.shipveho.com/#/trackingid/VH12AB345CD678').includes('VH12AB345CD678'));
+assert.notEqual(canonicalTrackingValue('https://example.test/#/barcode/' + vehoBarcode), vehoBarcode.toUpperCase());
 const onTracGroundTracking = '1LSA12B345C678D';
 const onTracGroundMatrix = onTracGroundTracking + '|0|A00A|A00GROUND|SHIP|FROM|123|AB|CD|12345-6789|123456789|123 EXAMPLE ST|TEST ADDRESS|||12.34|12.34|12.34|LB|1.00|REF|';
 assert.equal(canonicalTrackingValue(']C1' + onTracGroundTracking.toLowerCase()), onTracGroundTracking);
