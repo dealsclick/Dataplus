@@ -214,7 +214,7 @@ const { findFreshVeeqoRate, isStaleVeeqoRateError, veeqoRateExpiresAt, veeqoRate
 const { findMatchingShippingRate, rateReviewNeedsPurchaseVerification, rateReviewNeedsScheduledRefresh, shippingRatePriceChange } = require("./lib/fulfillment-rate-freshness");
 const { buildReturnLabelPrintPacket } = require("./lib/return-label-print");
 const { findReturnReceipts } = require("./lib/return-receiving-lookup");
-const { canonicalTrackingValue, trackingLookupCandidates } = require("./lib/tracking-barcode");
+const { canonicalTrackingValue, onTracDataMatrixTrackingValue, trackingLookupCandidates } = require("./lib/tracking-barcode");
 const { normalizeSourceOrderCompletion, sourceOrderFullyShipped } = require("./lib/source-order-completion");
 const { repairTikTokAwaitingShipment } = require("./lib/tiktok-order-state");
 const { activePurchaseRequirements, candidatePurchaseRequirements } = require("./lib/purchasing-work");
@@ -47869,7 +47869,7 @@ function inferCarrierFromTracking(trackingNumber = "", fallback = "") {
 }
 
 async function resolveOutboundAuditTracking(scannedValue = "") {
-  const raw = String(scannedValue || "").trim();
+  const raw = onTracDataMatrixTrackingValue(scannedValue) || String(scannedValue || "").trim();
   const normalized = canonicalTrackingValue(raw);
   if (!normalized || normalized.length > 120) throw Object.assign(new Error("The scanned barcode does not contain a usable tracking reference."), { statusCode: 400 });
   const candidates = trackingLookupCandidates(raw);
@@ -47942,7 +47942,7 @@ async function resolveOutboundAuditTracking(scannedValue = "") {
 }
 
 function captureOutboundAuditTracking(scannedValue = "") {
-  const raw = String(scannedValue || "").trim();
+  const raw = onTracDataMatrixTrackingValue(scannedValue) || String(scannedValue || "").trim();
   const trackingNumber = canonicalTrackingValue(raw);
   if (!trackingNumber || trackingNumber.length > 120) {
     throw Object.assign(new Error("The scanned barcode does not contain a usable tracking reference."), { statusCode: 400 });

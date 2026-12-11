@@ -10,6 +10,12 @@ assert(trackingLookupCandidates('(00) 123456789012345678').includes('12345678901
 assert(trackingLookupCandidates('ABCD').includes('ABCD'));
 assert(trackingLookupCandidates('JJD000225478000123456').includes('JJD000225478000123456'));
 assert(trackingLookupCandidates(']C1SPXBDL011972610090001070').includes('SPXBDL011972610090001070'));
+const onTracGroundTracking = '1LSA12B345C678D';
+const onTracGroundMatrix = onTracGroundTracking + '|0|A00A|A00GROUND|SHIP|FROM|123|AB|CD|12345-6789|123456789|123 EXAMPLE ST|TEST ADDRESS|||12.34|12.34|12.34|LB|1.00|REF|';
+assert.equal(canonicalTrackingValue(']C1' + onTracGroundTracking.toLowerCase()), onTracGroundTracking);
+assert.equal(canonicalTrackingValue(']d1' + onTracGroundMatrix), onTracGroundTracking);
+assert.deepEqual(trackingLookupCandidates(onTracGroundMatrix), [onTracGroundTracking]);
+assert.notEqual(canonicalTrackingValue('ITEM|' + onTracGroundMatrix), onTracGroundTracking);
 const speedXWarehouseLabel = 'SPXRIC011972611240042687';
 const gofoWarehouseLabel = 'GFUS01085514514306';
 assert.equal(canonicalTrackingValue(`]C1${speedXWarehouseLabel}`), speedXWarehouseLabel);

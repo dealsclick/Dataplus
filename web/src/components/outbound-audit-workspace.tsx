@@ -15,7 +15,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea"
 import { OutboundPackingStations } from "@/components/outbound-packing-stations"
 import { api, dateLabel, numberLabel } from "../lib/client-api"
-import { captureCompressedEvidence, isNativeWarehouseWebView, startFastBarcodeScanner } from "../lib/fast-barcode-scanner"
+import { captureCompressedEvidence, isNativeWarehouseWebView, onTracTrackingBarcodeValue, startFastBarcodeScanner } from "../lib/fast-barcode-scanner"
 import { listPendingOutboundEvidence, removePendingOutboundEvidence, savePendingOutboundEvidence, type PendingOutboundEvidence } from "../lib/outbound-evidence-queue"
 
 type Row = Record<string, any>
@@ -126,7 +126,7 @@ function itemScanAvailable(scan: AuditScan) {
 }
 
 function normalizedScanValue(value = "") {
-  return String(value).trim().toUpperCase().replace(/[^A-Z0-9]/g, "")
+  return onTracTrackingBarcodeValue(value) || String(value).trim().toUpperCase().replace(/[^A-Z0-9]/g, "")
 }
 
 function isPackageTrackingBarcode(scan: AuditScan, value = "") {
@@ -137,7 +137,7 @@ function isPackageTrackingBarcode(scan: AuditScan, value = "") {
 function isLikelyPackageTrackingBarcode(value = "") {
   const normalized = normalizedScanValue(value)
   if (!normalized) return false
-  return /^(?:1Z[0-9A-Z]{16}|T\d{10}|9[23456]\d{18,20}|[A-Z]{2}\d{9}US|(?:GM|JVGL|JJD|JD)[0-9A-Z]{8,24}|C\d{14}|TB[AMCD]\d{8,}|(?:SPX|SPD)\d{8,}|GFUS[0-9A-Z]{12,30}|GF\d{10,}|GOFO[0-9A-Z]{6,}|SWX[0-9A-Z]{12,30}|SWIFTX[0-9A-Z]{6,}|U?US[0-9A-Z]{12,30}|\d{15,34})$/.test(normalized)
+  return Boolean(onTracTrackingBarcodeValue(normalized)) || /^(?:1Z[0-9A-Z]{16}|T\d{10}|9[23456]\d{18,20}|[A-Z]{2}\d{9}US|(?:GM|JVGL|JJD|JD)[0-9A-Z]{8,24}|TB[AMCD]\d{8,}|(?:SPX|SPD)\d{8,}|GFUS[0-9A-Z]{12,30}|GF\d{10,}|GOFO[0-9A-Z]{6,}|SWX[0-9A-Z]{12,30}|SWIFTX[0-9A-Z]{6,}|U?US[0-9A-Z]{12,30}|\d{15,34})$/.test(normalized)
 }
 
 function isLikelyPackingStationTrackingBarcode(value = "") {
@@ -423,7 +423,7 @@ function AuditCamera({ open, initialScan, initialMode, onOpenChange, onScan, onI
           lastScanRef.current = { value, at: now }
           if (modeRef.current === "items") void submitItem(value)
           else void submit(value)
-        }, { scanType: "general", preferRegularRearCamera: isNativeWarehouseWebView() })
+        }, { scanType: () => modeRef.current === "scan" ? "tracking" : "general", preferRegularRearCamera: isNativeWarehouseWebView() })
         controlsRef.current = controls
         setTorchAvailable(controls.torchAvailable)
         setScannerEngine(controls.engine)
@@ -710,7 +710,7 @@ export function OutboundAuditWorkspace({ warehouses = [] }: { warehouses?: Row[]
 
   const recordScan = useCallback(async (trackingNumber: string, options: { deferOrderMatch?: boolean; stationId?: string; stationName?: string } = {}) => {
     if (!detail?.session.id) throw new Error("Start or select an open outbound audit first.")
-    const result = await api<ScanResponse>(`/api/fulfillment/outbound-audits/${encodeURIComponent(detail.session.id)}/scan`, { method: "POST", body: JSON.stringify({ trackingNumber, clientScanId: crypto.randomUUID(), deferOrderMatch: options.deferOrderMatch === true, stationId: options.stationId || "", stationName: options.stationName || "" }) })
+    const result = await api<ScanResponse>(`/api/fulfillment/outbound-audits/${encodeURIComponent(detail.session.id)}/scan`, { method: "POST", body: JSON.stringify({ trackingNumber: onTracTrackingBarcodeValue(trackingNumber) || trackingNumber, clientScanId: crypto.randomUUID(), deferOrderMatch: options.deferOrderMatch === true, stationId: options.stationId || "", stationName: options.stationName || "" }) })
     setDetail((current) => current ? current.session.id === result.session.id
       ? { session: result.session, scans: result.duplicate ? current.scans : [result.scan, ...current.scans] }
       : { session: result.session, scans: [result.scan] } : current)

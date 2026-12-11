@@ -182,7 +182,7 @@ assert.match(workspaceSource, /FedEx tracking or item UPC\?/);
 assert.match(workspaceSource, /Start FedEx package/);
 assert.match(workspaceSource, /Use as item UPC/);
 assert.match(appSource, /path: "\/warehouse\/outbound"/);
-assert.match(appSource, /<WarehouseWorkspace warehouses=\{state\.warehouses \|\| \[\]\} \/>/);
+assert.match(appSource, /<WarehouseWorkspace warehouses=\{state\.warehouses \|\| \[\]\}(?:\s+[^>]*)? \/>/);
 assert.match(warehouseRouteSource, /<TabsTrigger value="outbound">Outbound<\/TabsTrigger>/);
 assert.match(warehouseRouteSource, /<OutboundAuditWorkspace warehouses=\{warehouses\} \/>/);
 assert.match(workspaceSource, /Undo last item/);

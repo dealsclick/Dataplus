@@ -15,7 +15,7 @@ type NativeDetectorConstructor = {
 
 type ScannerOptions = {
   deviceId?: string
-  scanType?: BarcodeScanType
+  scanType?: BarcodeScanType | (() => BarcodeScanType)
   preferRegularRearCamera?: boolean
 }
 
@@ -88,10 +88,17 @@ function compactBarcodeValue(value: string) {
   return String(value || "").trim().replace(/^\][A-Z0-9]{2}/i, "").replace(/[^a-z0-9]/gi, "").toUpperCase()
 }
 
+export function onTracTrackingBarcodeValue(value: string) {
+  const raw = value.trim().replace(/^\][A-Z0-9]{2}/i, "")
+  const tracking = raw.match(/^(1LS[A-Z0-9]{8,24})\|/i)?.[1]?.toUpperCase() || compactBarcodeValue(raw)
+  return /^(?:C\d{14}|1LS[A-Z0-9]{8,24})$/.test(tracking) ? tracking : ""
+}
+
 export function trackingBarcodeConfidence(value: string, format = "") {
   const compact = compactBarcodeValue(value)
   const normalizedFormat = String(format || "").toLowerCase()
   if (!compact) return 0
+  if (onTracTrackingBarcodeValue(value)) return 180
   if (/^(?:1Z[A-Z0-9]{16}|TB[AMCD]\d{8,}|(?:GM|JVGL|JJD|JD)[A-Z0-9]{8,}|(?:SPX|SPD)[A-Z0-9]{8,}|(?:GF[A-Z0-9]{10,}|GOFO[A-Z0-9]{6,})|SWIFTX[A-Z0-9]{6,})$/.test(compact)) return 180
   if (/^420\d{5,9}\d{18,34}$/.test(compact)) return 170
   if (/^(?:86|96)\d{32}$/.test(compact)) return 165
@@ -138,11 +145,12 @@ export async function startFastBarcodeScanner(video: HTMLVideoElement, onDecode:
   let fallbackControls: { stop: () => void } | null = null
   let candidate = ""
   let candidateCount = 0
+  const scanType = () => typeof options.scanType === "function" ? options.scanType() : options.scanType
   const considerDecoded = (value: string, format: string, engine: "native" | "zxing") => {
     const decoded = String(value || "").trim()
     if (!decoded || stopped) return
-    const confidence = options.scanType === "tracking" ? trackingBarcodeConfidence(decoded, format) : 100
-    const requiredReads = options.scanType === "tracking"
+    const confidence = scanType() === "tracking" ? trackingBarcodeConfidence(decoded, format) : 100
+    const requiredReads = scanType() === "tracking"
       ? confidence >= 100 ? (engine === "native" ? 2 : 1) : (engine === "native" ? 7 : 3)
       : engine === "native" ? 2 : 1
     candidateCount = candidate === decoded ? candidateCount + 1 : 1
@@ -227,7 +235,7 @@ export async function startFastBarcodeScanner(video: HTMLVideoElement, onDecode:
         context.drawImage(video, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, canvas.width, canvas.height)
         const found = await detector.detect(canvas)
         const ranked = found
-          .map((barcode, index) => ({ barcode, index, score: options.scanType === "tracking" ? trackingBarcodeConfidence(String(barcode.rawValue || ""), barcode.format) : -index }))
+          .map((barcode, index) => ({ barcode, index, score: scanType() === "tracking" ? trackingBarcodeConfidence(String(barcode.rawValue || ""), barcode.format) : -index }))
           .sort((left, right) => right.score - left.score || left.index - right.index)
         const selected = ranked[0]?.barcode
         const value = String(selected?.rawValue || "").trim()

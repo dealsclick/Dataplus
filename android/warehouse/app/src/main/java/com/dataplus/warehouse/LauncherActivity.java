@@ -84,6 +84,8 @@ public class LauncherActivity extends Activity {
     private static final int OUTBOUND_PHOTO_MAX_BYTES = 1_500_000;
     private static final int RETURN_PHOTO_MAX_BYTES = 900_000;
     private static final String PENDING_OUTBOUND_PHOTOS = "pending_outbound_photos";
+    private static final String LAST_USER_ACTIVITY_AT = "last_user_activity_at";
+    private static final long INACTIVITY_TIMEOUT_MS = 5 * 60 * 1000L;
 
     private final ApiClient api = new ApiClient();
     private final ApiClient photoApi = new ApiClient();
@@ -95,11 +97,14 @@ public class LauncherActivity extends Activity {
     private TextView accountButton;
     private TextView backButton;
     private TextView offlineBanner;
+    private LinearLayout pinSetupBanner;
     private TextView scannerStatus;
     private EditText scannerCapture;
     private String screen = "loading";
     private String dashboardMode = SCREEN_RECEIVING;
     private JSONObject user;
+    private JSONArray companies = new JSONArray();
+    private JSONObject activeCompany;
     private JSONObject currentAudit;
     private String scannerWorkspaceTab = "scan";
     private JSONArray audits = new JSONArray();
@@ -133,10 +138,13 @@ public class LauncherActivity extends Activity {
     private boolean modalOpen;
     private final StringBuilder scanBuffer = new StringBuilder();
     private final Handler scannerSubmitHandler = new Handler(Looper.getMainLooper());
+    private final Handler inactivityHandler = new Handler(Looper.getMainLooper());
+    private final Runnable inactivityLogout = this::lockForInactivity;
     private Runnable pendingScannerSubmit;
     private boolean updatingScannerCapture;
     private long lastScanKeyAt;
     private long lastCompletedScanAt;
+    private long lastUserActivityAt;
     private String selectedBin = "";
     private List<JSONObject> activeBins = new ArrayList<>();
     private SharedPreferences preferences;
@@ -147,6 +155,7 @@ public class LauncherActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         preferences = getSharedPreferences("warehouse_native", MODE_PRIVATE);
+        lastUserActivityAt = preferences.getLong(LAST_USER_ACTIVITY_AT, 0L);
         configureSystemBars();
         buildShell();
         watchNetworkState();
@@ -159,16 +168,30 @@ public class LauncherActivity extends Activity {
             try { connectivityManager.unregisterNetworkCallback(networkCallback); }
             catch (Exception ignored) {}
         }
+        inactivityHandler.removeCallbacks(inactivityLogout);
         tones.release();
         super.onDestroy();
     }
 
     @Override
+    protected void onPause() {
+        if (lastUserActivityAt > 0L) preferences.edit().putLong(LAST_USER_ACTIVITY_AT, lastUserActivityAt).apply();
+        super.onPause();
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
+        resumeInactivityTimer();
         updateNetworkState();
         retryPendingOutboundPhotos();
         if (isHardwareScannerScreen()) focusScanner();
+    }
+
+    @Override
+    public void onUserInteraction() {
+        super.onUserInteraction();
+        recordUserActivity();
     }
 
     @Override
@@ -193,7 +216,7 @@ public class LauncherActivity extends Activity {
             long now = System.currentTimeMillis();
             if (now - lastScanKeyAt > 220) scanBuffer.setLength(0);
             char value = (char) unicode;
-            if (Character.isLetterOrDigit(value) || value == '-' || value == ']') {
+            if (Character.isLetterOrDigit(value) || value == '-' || value == ']' || value == '|') {
                 scanBuffer.append(value);
                 lastScanKeyAt = now;
                 setScannerCaptureText(scanBuffer.toString());
@@ -293,6 +316,18 @@ public class LauncherActivity extends Activity {
         toolbar.addView(accountButton);
         root.addView(toolbar, Ui.matchWrap());
 
+        pinSetupBanner = Ui.row(this);
+        pinSetupBanner.setGravity(Gravity.CENTER_VERTICAL);
+        pinSetupBanner.setPadding(Ui.dp(this, 12), Ui.dp(this, 9), Ui.dp(this, 10), Ui.dp(this, 9));
+        pinSetupBanner.setBackgroundColor(0xFFFFF7D6);
+        TextView pinSetupMessage = Ui.text(this, "Create your sign-in PIN to use fast login.", 13, 0xFF854D0E, true);
+        pinSetupBanner.addView(pinSetupMessage, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        Button pinSetupAction = Ui.button(this, "Create PIN", false);
+        pinSetupAction.setOnClickListener(view -> showPinSetupDialog());
+        pinSetupBanner.addView(pinSetupAction, new LinearLayout.LayoutParams(Ui.dp(this, 112), Ui.dp(this, 42)));
+        pinSetupBanner.setVisibility(View.GONE);
+        root.addView(pinSetupBanner, Ui.matchWrap());
+
         contentHost = new FrameLayout(this);
         root.addView(contentHost, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 
@@ -316,6 +351,10 @@ public class LauncherActivity extends Activity {
         item.setGravity(Gravity.CENTER);
         item.setTag(target);
         item.setOnClickListener(view -> {
+            if (isBuySupplyCompany() && (SCREEN_OUTBOUND.equals(target) || SCREEN_RETURNS.equals(target))) {
+                Toast.makeText(this, "This workflow is still limited to LINQ. BuySupply inventory, receiving, and audits are available.", Toast.LENGTH_LONG).show();
+                return;
+            }
             if (SCREEN_MORE.equals(target)) showMore();
             else if (SCREEN_OUTBOUND.equals(target)) showOutboundDashboard(false);
             else if (SCREEN_RETURNS.equals(target)) showReturnsDashboard(false);
@@ -352,8 +391,8 @@ public class LauncherActivity extends Activity {
         api.get("/api/auth/session", new ApiClient.Callback() {
             @Override public void onSuccess(JSONObject response) {
                 user = response.optJSONObject("user");
-                updateAccountLabel();
-                showDashboard(SCREEN_RECEIVING, true);
+                if (!resumeInactivityTimer()) return;
+                loadCompanyContext(LauncherActivity.this::openSignedInWorkspace);
             }
             @Override public void onError(ApiClient.ApiException error) {
                 if (error.isUnauthorized()) showLogin();
@@ -365,6 +404,8 @@ public class LauncherActivity extends Activity {
     private void showLogin() {
         screen = "login";
         user = null;
+        inactivityHandler.removeCallbacks(inactivityLogout);
+        refreshPinSetupBanner();
         bottomNav.setVisibility(View.GONE);
         backButton.setVisibility(View.GONE);
         toolbarTitle.setText("Warehouse");
@@ -383,7 +424,6 @@ public class LauncherActivity extends Activity {
         TextView usernameLabel = Ui.text(this, "Username", 13, Ui.TEXT, true);
         card.addView(usernameLabel);
         EditText username = input("Username", false);
-        username.setText(preferences.getString("last_username", ""));
         Ui.margin(username, 0, 7, 0, 16);
         card.addView(username);
 
@@ -448,10 +488,9 @@ public class LauncherActivity extends Activity {
             api.post("/api/auth/login", body, new ApiClient.Callback() {
                 @Override public void onSuccess(JSONObject response) {
                     busy = false;
-                    preferences.edit().putString("last_username", login).apply();
                     user = response.optJSONObject("user");
-                    updateAccountLabel();
-                    showDashboard(SCREEN_RECEIVING, true);
+                    startInactivityTimer();
+                    loadCompanyContext(LauncherActivity.this::openSignedInWorkspace);
                 }
                 @Override public void onError(ApiClient.ApiException error) {
                     busy = false;
@@ -471,6 +510,57 @@ public class LauncherActivity extends Activity {
         page.addView(card, Ui.matchWrap());
         scroll.addView(page);
         setScreen(scroll);
+    }
+
+    private void openSignedInWorkspace() {
+        updateAccountLabel();
+        showDashboard(SCREEN_RECEIVING, true);
+        showPinSetupDialog();
+    }
+
+    private void loadCompanyContext(Runnable continuation) {
+        api.get("/api/organization", new ApiClient.Callback() {
+            @Override public void onSuccess(JSONObject response) {
+                companies = response.optJSONArray("companies");
+                if (companies == null) companies = new JSONArray();
+                JSONObject selection = response.optJSONObject("selection");
+                String tenantId = selection == null ? "organization-default" : selection.optString("tenantId", "organization-default");
+                String companyId = selection == null ? "linq-usa" : selection.optString("companyId", "linq-usa");
+                activeCompany = null;
+                for (int index = 0; index < companies.length(); index++) {
+                    JSONObject company = companies.optJSONObject(index);
+                    if (company != null && tenantId.equals(company.optString("tenant_id")) && companyId.equals(company.optString("id"))) {
+                        activeCompany = company;
+                        break;
+                    }
+                }
+                if (activeCompany == null && companies.length() > 0) activeCompany = companies.optJSONObject(0);
+                continuation.run();
+            }
+            @Override public void onError(ApiClient.ApiException error) {
+                if (error.isUnauthorized()) showLogin();
+                else {
+                    activeCompany = null;
+                    companies = new JSONArray();
+                    continuation.run();
+                }
+            }
+        });
+    }
+
+    private String activeCompanyName() {
+        if (activeCompany == null) return "LINQ USA dba Dealsclick";
+        return activeCompany.optString("name", activeCompany.optString("id", "Company"));
+    }
+
+    private boolean warehouseCompanySupported(JSONObject company) {
+        if (company == null) return false;
+        String id = company.optString("id");
+        return "linq-usa".equals(id) || "buysupply".equals(id);
+    }
+
+    private boolean isBuySupplyCompany() {
+        return activeCompany != null && "buysupply".equals(activeCompany.optString("id"));
     }
 
     private EditText input(String hint, boolean password) {
@@ -3259,7 +3349,7 @@ public class LauncherActivity extends Activity {
                 currentOutboundSession = response.optJSONObject("session");
                 outboundScans = response.optJSONArray("scans");
                 if (outboundScans == null) outboundScans = new JSONArray();
-                activeOutboundPackage = firstIncompleteRequiredPackage();
+                activeOutboundPackage = null;
                 if (currentOutboundSession == null) {
                     showRetry("Outbound audit not found", "DataPlus did not return this handoff.", () -> showOutboundDashboard(true));
                     return;
@@ -3279,10 +3369,6 @@ public class LauncherActivity extends Activity {
     }
 
     private JSONObject firstIncompleteRequiredPackage() {
-        for (int index = 0; index < outboundScans.length(); index++) {
-            JSONObject scan = outboundScans.optJSONObject(index);
-            if (scan != null && scan.optBoolean("liveItemRequired") && !"complete".equalsIgnoreCase(scan.optString("liveItemStatus"))) return scan;
-        }
         return null;
     }
 
@@ -3337,7 +3423,7 @@ public class LauncherActivity extends Activity {
         scannerTitle.addView(Ui.text(this, activeOutboundPackage == null ? "Tracking scanner ready" : "Item scanner ready", 17, Ui.TEXT, true));
         TextView instruction = Ui.text(this, activeOutboundPackage == null
             ? "Scan the shipping label. DataPlus saves it immediately and matches the order in the background."
-            : "Scan each physical item UPC for this package before moving to the next label.", 13, Ui.MUTED, false);
+            : "Scan product UPCs continuously, then tap Finish scanning when the final package is ready for its photo.", 13, Ui.MUTED, false);
         Ui.margin(instruction, 0, 3, 0, 0);
         scannerTitle.addView(instruction);
         scannerCard.addView(scannerHeading);
@@ -3403,7 +3489,7 @@ public class LauncherActivity extends Activity {
         LinearLayout card = Ui.card(this);
         card.setBackground(Ui.bordered(Ui.WARNING_SOFT, 0xFFFCD34D, 16, this));
         LinearLayout heading = Ui.row(this);
-        heading.addView(Ui.text(this, "Finish this package", 16, Ui.TEXT, true), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        heading.addView(Ui.text(this, "Step 2 · Optional product UPC", 16, Ui.TEXT, true), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         heading.addView(Ui.chip(this, outboundItemProgress(activeOutboundPackage), Ui.WARNING, 0xFFFFFBEB));
         card.addView(heading);
         TextView tracking = Ui.text(this, activeOutboundPackage.optString("trackingNumber", "Package"), 14, Ui.TEXT, true);
@@ -3411,15 +3497,14 @@ public class LauncherActivity extends Activity {
         Ui.margin(tracking, 0, 9, 0, 3);
         card.addView(tracking);
         card.addView(Ui.text(this, outboundOrderLabel(activeOutboundPackage), 13, Ui.MUTED, false));
-        if (!activeOutboundPackage.optBoolean("liveItemRequired")) {
-            Button skip = Ui.button(this, "Skip optional item verification", false);
-            skip.setOnClickListener(view -> {
-                activeOutboundPackage = null;
-                showOutboundScanner();
-            });
-            Ui.margin(skip, 0, 12, 0, 0);
-            card.addView(skip, Ui.matchWrap());
-        }
+        Button skip = Ui.button(this, "Finish scanning", true);
+        skip.setOnClickListener(view -> {
+            JSONObject scan = activeOutboundPackage;
+            activeOutboundPackage = null;
+            showOutboundPhotoChoice(scan, false);
+        });
+        Ui.margin(skip, 0, 12, 0, 0);
+        card.addView(skip, Ui.matchWrap());
         LinearLayout.LayoutParams params = Ui.matchWrap();
         params.setMargins(0, Ui.dp(this, 12), 0, 0);
         page.addView(card, params);
@@ -3513,7 +3598,7 @@ public class LauncherActivity extends Activity {
     private void showOutboundPackageDetails(JSONObject scan) {
         boolean unmatched = "unmatched".equalsIgnoreCase(scan.optString("matchStatus"));
         boolean matching = "pending".equalsIgnoreCase(scan.optString("matchStatus"));
-        boolean canScanItems = scan.optInt("liveItemExpectedCount") > 0 && !"complete".equalsIgnoreCase(scan.optString("liveItemStatus"));
+        boolean canScanItems = true;
         StringBuilder detail = new StringBuilder();
         detail.append(matching ? "Order matching in background" : unmatched ? "No order match" : outboundOrderLabel(scan));
         if (scan.optInt("liveItemExpectedCount") > 0 || scan.optInt("liveItemScannedCount") > 0) {
@@ -3579,7 +3664,7 @@ public class LauncherActivity extends Activity {
         if (existing != null) {
             scannerMessage("Scanned before: " + tracking, false);
             feedbackDuplicate();
-            showOutboundPackageResult(existing, true, "This package was already scanned in this handoff.");
+            showOutboundPackageResultV2(existing, true, "This package was already scanned in this handoff.");
             return;
         }
         busy = true;
@@ -3609,12 +3694,11 @@ public class LauncherActivity extends Activity {
                     return;
                 }
                 updateOutboundScan(scan);
-                boolean required = scan.optBoolean("liveItemRequired") && !"complete".equalsIgnoreCase(scan.optString("liveItemStatus"));
-                activeOutboundPackage = required ? scan : null;
+                activeOutboundPackage = scan;
                 boolean duplicate = response.optBoolean("duplicate");
                 if (duplicate) feedbackDuplicate();
                 else feedback(true);
-                showOutboundPackageResult(scan, duplicate, response.optString("message", duplicate ? "This package was already scanned in this handoff." : "Package recorded."));
+                showOutboundPackageResultV2(scan, duplicate, response.optString("message", duplicate ? "This package was already scanned in this handoff." : "Package recorded."));
             }
             @Override public void onError(ApiClient.ApiException error) {
                 busy = false;
@@ -3637,6 +3721,124 @@ public class LauncherActivity extends Activity {
             if (!target.isEmpty() && target.equals(saved)) return scan;
         }
         return null;
+    }
+
+    private void showOutboundPackageResultV2(JSONObject scan, boolean duplicate, String message) {
+        if (scan == null) return;
+        if (duplicate && scan.optInt("evidenceCount") > 0) {
+            activeOutboundPackage = null;
+            showOutboundPhotoChoice(scan, true);
+            return;
+        }
+        activeOutboundPackage = scan;
+        Toast.makeText(this, duplicate ? "Already scanned. Scan a product UPC, or continue to its missing photo." : "Label saved. Press the scanner trigger again on a product UPC.", Toast.LENGTH_LONG).show();
+        showOutboundScanner();
+        return;
+        /* Kept below as a compatibility layout for older embedded flows. */
+        /*
+        modalOpen = true;
+        Dialog dialog = bottomDialog();
+        LinearLayout sheet = Ui.column(this, 0);
+        sheet.setPadding(Ui.dp(this, 20), Ui.dp(this, 12), Ui.dp(this, 20), Ui.dp(this, 24));
+        sheet.setBackground(Ui.rounded(Ui.SURFACE, 24, this));
+        TextView title = Ui.text(this, duplicate ? "Package scanned before" : "Step 2 · Scan product UPC", 20, duplicate ? Ui.WARNING : Ui.TEXT, true);
+        Ui.margin(title, 0, 8, 0, 5);
+        sheet.addView(title);
+        sheet.addView(Ui.text(this, duplicate
+            ? "This package is already in today's audit. You can verify a product UPC and add its missing photo."
+            : message, 13, Ui.MUTED, false));
+
+        LinearLayout packageCard = Ui.card(this);
+        TextView tracking = Ui.text(this, scan.optString("trackingNumber", "Package"), 16, Ui.TEXT, true);
+        tracking.setTypeface(Typeface.MONOSPACE);
+        packageCard.addView(tracking);
+        TextView order = Ui.text(this, outboundOrderLabel(scan), 13, Ui.MUTED, false);
+        Ui.margin(order, 0, 8, 0, 0);
+        packageCard.addView(order);
+        TextView progress = Ui.text(this, "Optional UPC verification · " + outboundItemProgress(scan), 13, Ui.PRIMARY, true);
+        Ui.margin(progress, 0, 8, 0, 0);
+        packageCard.addView(progress);
+        LinearLayout.LayoutParams packageParams = Ui.matchWrap();
+        packageParams.setMargins(0, Ui.dp(this, 16), 0, 0);
+        sheet.addView(packageCard, packageParams);
+
+        sheet.addView(Ui.text(this, "Scan one or more product barcodes to compare them with the matched order. This step is optional and never blocks shipment.", 13, Ui.MUTED, false));
+        LinearLayout actions = Ui.row(this);
+        Button skipAll = Ui.button(this, "Skip UPC & photo", false);
+        actions.addView(skipAll, new LinearLayout.LayoutParams(0, Ui.dp(this, 52), 1));
+        Button continuePhoto = Ui.button(this, "Continue to photo", true);
+        LinearLayout.LayoutParams photoParams = new LinearLayout.LayoutParams(0, Ui.dp(this, 52), 1);
+        photoParams.setMargins(Ui.dp(this, 8), 0, 0, 0);
+        actions.addView(continuePhoto, photoParams);
+        Ui.margin(actions, 0, 18, 0, 0);
+        sheet.addView(actions);
+        Button scanItems = Ui.button(this, "Scan product UPC", false);
+        Ui.margin(scanItems, 0, 8, 0, 0);
+        sheet.addView(scanItems, Ui.matchWrap());
+
+        skipAll.setOnClickListener(view -> {
+            activeOutboundPackage = null;
+            dialog.dismiss();
+        });
+        continuePhoto.setOnClickListener(view -> {
+            activeOutboundPackage = null;
+            dialog.dismiss();
+            showOutboundPhotoChoice(scan, duplicate);
+        });
+        scanItems.setOnClickListener(view -> dialog.dismiss());
+        dialog.setContentView(sheet);
+        dialog.setOnDismissListener(value -> {
+            modalOpen = false;
+            showOutboundScanner();
+        });
+        dialog.show();
+        sizeBottomDialog(dialog);
+        */
+    }
+
+    private void showOutboundPhotoChoice(JSONObject scan, boolean duplicate) {
+        if (scan == null) return;
+        int evidenceCount = scan.optInt("evidenceCount");
+        boolean photoSaved = evidenceCount > 0;
+        boolean photoUploading = !photoSaved && hasPendingOutboundPhoto(scan.optString("id"));
+        modalOpen = true;
+        Dialog dialog = bottomDialog();
+        LinearLayout sheet = Ui.column(this, 0);
+        sheet.setPadding(Ui.dp(this, 20), Ui.dp(this, 12), Ui.dp(this, 20), Ui.dp(this, 24));
+        sheet.setBackground(Ui.rounded(Ui.SURFACE, 24, this));
+        String titleLabel = duplicate && photoSaved ? "This order has been scanned" : "Step 3 · Optional package photo";
+        sheet.addView(Ui.text(this, titleLabel, 20, duplicate && photoSaved ? Ui.SUCCESS : Ui.TEXT, true));
+        TextView tracking = Ui.text(this, scan.optString("trackingNumber", "Package"), 14, Ui.MUTED, true);
+        tracking.setTypeface(Typeface.MONOSPACE);
+        Ui.margin(tracking, 0, 8, 0, 0);
+        sheet.addView(tracking);
+        String status = photoSaved
+            ? "Photo saved · " + evidenceCount + ". You can take another if needed."
+            : photoUploading ? "Photo uploading in the background." : "No image saved. Take one now or skip; photos are optional.";
+        TextView statusView = Ui.text(this, status, 14, photoSaved ? Ui.SUCCESS : photoUploading ? Ui.PRIMARY : Ui.ERROR, true);
+        Ui.margin(statusView, 0, 16, 0, 0);
+        sheet.addView(statusView);
+        LinearLayout actions = Ui.row(this);
+        Button skip = Ui.button(this, photoSaved || photoUploading ? "Done" : "Skip photo", false);
+        actions.addView(skip, new LinearLayout.LayoutParams(0, Ui.dp(this, 52), 1));
+        Button take = Ui.button(this, photoSaved || photoUploading ? "Take another" : "Take photo", true);
+        LinearLayout.LayoutParams takeParams = new LinearLayout.LayoutParams(0, Ui.dp(this, 52), 1);
+        takeParams.setMargins(Ui.dp(this, 8), 0, 0, 0);
+        actions.addView(take, takeParams);
+        Ui.margin(actions, 0, 18, 0, 0);
+        sheet.addView(actions);
+        skip.setOnClickListener(view -> dialog.dismiss());
+        take.setOnClickListener(view -> {
+            dialog.dismiss();
+            takeOutboundPhoto(scan);
+        });
+        dialog.setContentView(sheet);
+        dialog.setOnDismissListener(value -> {
+            modalOpen = false;
+            showOutboundScanner();
+        });
+        dialog.show();
+        sizeBottomDialog(dialog);
     }
 
     private void showOutboundPackageResult(JSONObject scan, boolean duplicate, String message) {
@@ -3684,7 +3886,7 @@ public class LauncherActivity extends Activity {
         Ui.margin(order, 0, 9, 0, 0);
         packageCard.addView(order);
         if (scan.optInt("liveItemExpectedCount") > 0) {
-            TextView items = Ui.text(this, (scan.optBoolean("liveItemRequired") ? "Required item scans " : "Optional item scans ") + outboundItemProgress(scan), 13, Ui.WARNING, true);
+            TextView items = Ui.text(this, "Optional item scans " + outboundItemProgress(scan), 13, Ui.WARNING, true);
             Ui.margin(items, 0, 8, 0, 0);
             packageCard.addView(items);
         }
@@ -3728,7 +3930,7 @@ public class LauncherActivity extends Activity {
         Ui.margin(actions, 0, 18, 0, 0);
         sheet.addView(actions);
         skipPhoto.setOnClickListener(view -> {
-            activeOutboundPackage = canScanItems && scan.optBoolean("liveItemRequired") ? scan : null;
+            activeOutboundPackage = canScanItems ? scan : null;
             dialog.dismiss();
         });
         takePhoto.setOnClickListener(view -> {
@@ -3736,7 +3938,7 @@ public class LauncherActivity extends Activity {
             takeOutboundPhoto(scan);
         });
         if (canScanItems) {
-            Button scanItems = Ui.button(this, scan.optBoolean("liveItemRequired") ? "Scan required package items" : "Scan optional package items", false);
+            Button scanItems = Ui.button(this, "Scan optional package items", false);
             scanItems.setOnClickListener(view -> {
                 activeOutboundPackage = scan;
                 dialog.dismiss();
@@ -4136,7 +4338,7 @@ public class LauncherActivity extends Activity {
                     return;
                 }
                 updateOutboundScan(scan);
-                activeOutboundPackage = "complete".equalsIgnoreCase(scan.optString("liveItemStatus")) ? null : scan;
+                activeOutboundPackage = scan;
                 feedback(!response.optBoolean("duplicate"));
                 Toast.makeText(LauncherActivity.this, response.optString("message", response.optBoolean("duplicate") ? "Item already scanned." : "Item recorded."), Toast.LENGTH_SHORT).show();
                 showOutboundScanner();
@@ -4205,7 +4407,7 @@ public class LauncherActivity extends Activity {
                 JSONArray scans = response.optJSONArray("scans");
                 if (session != null) currentOutboundSession = session;
                 if (scans != null) outboundScans = scans;
-                activeOutboundPackage = firstIncompleteRequiredPackage();
+                activeOutboundPackage = null;
                 feedback(true);
                 Toast.makeText(LauncherActivity.this, response.optString("message", "Unmatched packages checked."), Toast.LENGTH_SHORT).show();
                 showOutboundScanner();
@@ -4231,7 +4433,7 @@ public class LauncherActivity extends Activity {
         TextView title = Ui.text(this, "Close outbound handoff", 20, Ui.TEXT, true);
         Ui.margin(title, 0, 8, 0, 5);
         sheet.addView(title);
-        sheet.addView(Ui.text(this, "Confirm who received the packages. Required Live item scans must be complete.", 13, Ui.MUTED, false));
+        sheet.addView(Ui.text(this, "Confirm who received the packages. Product UPC verification and photos are optional.", 13, Ui.MUTED, false));
         TextView driverLabel = Ui.text(this, "Driver / receiving party", 13, Ui.TEXT, true);
         Ui.margin(driverLabel, 0, 18, 0, 6);
         sheet.addView(driverLabel);
@@ -4371,8 +4573,7 @@ public class LauncherActivity extends Activity {
     private String outboundItemVerificationLabel(JSONObject scan) {
         int scanned = scan == null ? 0 : scan.optInt("liveItemScannedCount");
         int expected = scan == null ? 0 : scan.optInt("liveItemExpectedCount");
-        String requirement = scan != null && scan.optBoolean("liveItemRequired") ? "Required" : "Optional";
-        return requirement + " item verification: " + scanned + " of " + expected + " scanned";
+        return "Optional item verification: " + scanned + (expected > 0 ? " of " + expected : "") + " scanned";
     }
 
     private String outboundOrderLabel(JSONObject scan) {
@@ -4426,12 +4627,19 @@ public class LauncherActivity extends Activity {
         page.addView(subtitle);
 
         LinearLayout card = Ui.card(this);
-        card.addView(Ui.text(this, "DataPlus Warehouse 2.4.5", 17, Ui.TEXT, true));
+        card.addView(Ui.text(this, "DataPlus Warehouse 2.4.16", 17, Ui.TEXT, true));
         TextView device = Ui.text(this, "Optimized for G47 · Android " + Build.VERSION.RELEASE, 13, Ui.MUTED, false);
         Ui.margin(device, 0, 5, 0, 15);
         card.addView(device);
+        TextView company = Ui.text(this, "Company · " + activeCompanyName(), 13, Ui.TEXT, true);
+        Ui.margin(company, 0, 0, 0, 12);
+        card.addView(company);
+        Button switchCompany = Ui.button(this, "Switch company", false);
+        switchCompany.setOnClickListener(view -> showCompanySwitcher());
+        card.addView(switchCompany, Ui.matchWrap());
         Button full = Ui.button(this, "Open all warehouse tools", false);
         full.setOnClickListener(view -> openWeb("/warehouse/mobile"));
+        Ui.margin(full, 0, 9, 0, 0);
         card.addView(full, Ui.matchWrap());
         Button signOut = Ui.button(this, "Sign out", false);
         signOut.setTextColor(Ui.ERROR);
@@ -4448,6 +4656,8 @@ public class LauncherActivity extends Activity {
         if (SCREEN_RETURN_RECEIPT.equals(screen)) captureReturnDraftFields();
         PopupMenu menu = new PopupMenu(this, anchor);
         menu.getMenu().add("Refresh");
+        menu.getMenu().add("Switch company · " + activeCompanyName());
+        if (!user.optBoolean("warehousePinConfigured")) menu.getMenu().add("Create sign-in PIN");
         menu.getMenu().add("Switch operator");
         menu.getMenu().add("Open full DataPlus");
         menu.getMenu().add("Sign out");
@@ -4460,12 +4670,81 @@ public class LauncherActivity extends Activity {
                 else if (SCREEN_RETURNS.equals(screen)) showReturnsDashboard(true);
                 else if (SCREEN_SCANNER.equals(screen) && currentAudit != null) openAudit(currentAudit.optString("id"));
                 else showDashboard(dashboardMode, true);
-            } else if ("Switch operator".equals(title)) showOperatorSwitcher();
+            } else if (title.startsWith("Switch company · ")) showCompanySwitcher();
+            else if ("Create sign-in PIN".equals(title)) showPinSetupDialog();
+            else if ("Switch operator".equals(title)) showOperatorSwitcher();
             else if ("Open full DataPlus".equals(title)) openWeb("/warehouse/mobile");
             else if ("Sign out".equals(title)) signOut();
             return true;
         });
         menu.show();
+    }
+
+    private void showCompanySwitcher() {
+        if (busy) return;
+        busy = true;
+        api.get("/api/organization", new ApiClient.Callback() {
+            @Override public void onSuccess(JSONObject response) {
+                busy = false;
+                companies = response.optJSONArray("companies");
+                if (companies == null) companies = new JSONArray();
+                List<JSONObject> choices = new ArrayList<>();
+                for (JSONObject company : jsonObjects(companies)) if (warehouseCompanySupported(company)) choices.add(company);
+                if (choices.isEmpty()) {
+                    Toast.makeText(LauncherActivity.this, "No accessible companies are available.", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                String[] labels = new String[choices.size()];
+                for (int index = 0; index < choices.size(); index++) {
+                    JSONObject company = choices.get(index);
+                    labels[index] = company.optString("name", company.optString("id"));
+                    if (activeCompany != null && company.optString("id").equals(activeCompany.optString("id")) && company.optString("tenant_id").equals(activeCompany.optString("tenant_id"))) labels[index] += "  (current)";
+                }
+                new AlertDialog.Builder(LauncherActivity.this)
+                    .setTitle("Switch company")
+                    .setItems(labels, (dialog, which) -> switchCompany(choices.get(which)))
+                    .setNegativeButton("Cancel", null)
+                    .show();
+            }
+            @Override public void onError(ApiClient.ApiException error) {
+                busy = false;
+                if (error.isUnauthorized()) showLogin();
+                else Toast.makeText(LauncherActivity.this, error.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private void switchCompany(JSONObject company) {
+        if (company == null || busy) return;
+        if (activeCompany != null && company.optString("id").equals(activeCompany.optString("id")) && company.optString("tenant_id").equals(activeCompany.optString("tenant_id"))) return;
+        busy = true;
+        showLoading("Switching to " + company.optString("name", "company") + "…");
+        JSONObject body = new JSONObject();
+        try { body.put("tenantId", company.optString("tenant_id")).put("companyId", company.optString("id")); }
+        catch (Exception ignored) {}
+        api.post("/api/organization/select", body, new ApiClient.Callback() {
+            @Override public void onSuccess(JSONObject response) {
+                busy = false;
+                activeCompany = company;
+                currentAudit = null;
+                audits = new JSONArray();
+                warehouses = new JSONArray();
+                receivingVendors = new JSONArray();
+                outboundAudits = new JSONArray();
+                currentOutboundSession = null;
+                outboundScans = new JSONArray();
+                activeOutboundPackage = null;
+                recentReturnReceipts = new JSONArray();
+                Toast.makeText(LauncherActivity.this, "Now using " + activeCompanyName() + ".", Toast.LENGTH_SHORT).show();
+                updateAccountLabel();
+                showDashboard(SCREEN_RECEIVING, true);
+            }
+            @Override public void onError(ApiClient.ApiException error) {
+                busy = false;
+                if (error.isUnauthorized()) showLogin();
+                else showRetry("Unable to switch company", error.getMessage(), LauncherActivity.this::showCompanySwitcher);
+            }
+        });
     }
 
     private void showOperatorSwitcher() {
@@ -4572,7 +4851,7 @@ public class LauncherActivity extends Activity {
                 busy = false;
                 JSONObject nextUser = response.optJSONObject("user");
                 if (nextUser != null) user = nextUser;
-                preferences.edit().putString("last_username", operator.optString("username")).apply();
+                startInactivityTimer();
                 updateAccountLabel();
                 dialog.dismiss();
                 Toast.makeText(LauncherActivity.this, "Switched to " + operator.optString("name", operator.optString("username")) + ".", Toast.LENGTH_SHORT).show();
@@ -4599,6 +4878,7 @@ public class LauncherActivity extends Activity {
     }
 
     private void signOut() {
+        inactivityHandler.removeCallbacks(inactivityLogout);
         showLoading("Signing out…");
         api.post("/api/auth/logout", new JSONObject(), new ApiClient.Callback() {
             @Override public void onSuccess(JSONObject response) { clearSession(); }
@@ -4609,6 +4889,8 @@ public class LauncherActivity extends Activity {
     private void clearSession() {
         api.clearCookies(() -> {
             user = null;
+            companies = new JSONArray();
+            activeCompany = null;
             currentAudit = null;
             audits = new JSONArray();
             warehouses = new JSONArray();
@@ -4618,7 +4900,58 @@ public class LauncherActivity extends Activity {
             activeOutboundPackage = null;
             clearReturnDraft(true);
             recentReturnReceipts = new JSONArray();
+            lastUserActivityAt = 0L;
+            preferences.edit().remove(LAST_USER_ACTIVITY_AT).apply();
             showLogin();
+        });
+    }
+
+    private void startInactivityTimer() {
+        lastUserActivityAt = System.currentTimeMillis();
+        scheduleInactivityLogout();
+    }
+
+    private void recordUserActivity() {
+        if (user == null || "login".equals(screen)) return;
+        lastUserActivityAt = System.currentTimeMillis();
+        preferences.edit().putLong(LAST_USER_ACTIVITY_AT, lastUserActivityAt).apply();
+        scheduleInactivityLogout();
+    }
+
+    private boolean resumeInactivityTimer() {
+        if (user == null || "login".equals(screen)) return true;
+        long sharedActivityAt = preferences.getLong(LAST_USER_ACTIVITY_AT, lastUserActivityAt);
+        if (sharedActivityAt > lastUserActivityAt) lastUserActivityAt = sharedActivityAt;
+        if (lastUserActivityAt <= 0L) lastUserActivityAt = System.currentTimeMillis();
+        if (System.currentTimeMillis() - lastUserActivityAt >= INACTIVITY_TIMEOUT_MS) {
+            lockForInactivity();
+            return false;
+        }
+        scheduleInactivityLogout();
+        return true;
+    }
+
+    private void scheduleInactivityLogout() {
+        inactivityHandler.removeCallbacks(inactivityLogout);
+        if (user == null || "login".equals(screen)) return;
+        long remaining = INACTIVITY_TIMEOUT_MS - (System.currentTimeMillis() - lastUserActivityAt);
+        inactivityHandler.postDelayed(inactivityLogout, Math.max(1L, remaining));
+    }
+
+    private void lockForInactivity() {
+        if (user == null || "login".equals(screen)) return;
+        long sharedActivityAt = preferences.getLong(LAST_USER_ACTIVITY_AT, lastUserActivityAt);
+        if (sharedActivityAt > lastUserActivityAt) lastUserActivityAt = sharedActivityAt;
+        if (System.currentTimeMillis() - lastUserActivityAt < INACTIVITY_TIMEOUT_MS) {
+            scheduleInactivityLogout();
+            return;
+        }
+        inactivityHandler.removeCallbacks(inactivityLogout);
+        user = null;
+        showLoading("Locked after 5 minutes of inactivity…");
+        api.post("/api/auth/logout", new JSONObject(), new ApiClient.Callback() {
+            @Override public void onSuccess(JSONObject response) { clearSession(); }
+            @Override public void onError(ApiClient.ApiException error) { clearSession(); }
         });
     }
 
@@ -4654,12 +4987,79 @@ public class LauncherActivity extends Activity {
     private void updateAccountLabel() {
         if (user == null) {
             accountButton.setText("Sign in");
+            refreshPinSetupBanner();
             return;
         }
         String name = user.optString("firstName");
         if (name.isEmpty()) name = user.optString("name", user.optString("username", "Account"));
         accountButton.setText(name + "  ▾");
         accountButton.setVisibility(View.VISIBLE);
+        refreshPinSetupBanner();
+    }
+
+    private void refreshPinSetupBanner() {
+        if (pinSetupBanner == null) return;
+        pinSetupBanner.setVisibility(user != null && !user.optBoolean("warehousePinConfigured") ? View.VISIBLE : View.GONE);
+    }
+
+    private void showPinSetupDialog() {
+        if (user == null || user.optBoolean("warehousePinConfigured") || modalOpen) return;
+        modalOpen = true;
+        EditText pin = input("4 to 8 digit PIN", true);
+        pin.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        EditText confirm = input("Confirm PIN", true);
+        confirm.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        LinearLayout wrapper = Ui.column(this, 0);
+        wrapper.setPadding(Ui.dp(this, 20), Ui.dp(this, 4), Ui.dp(this, 20), 0);
+        wrapper.addView(Ui.text(this, "A PIN is required before you can continue. Use it with your username on desktop and warehouse devices.", 13, Ui.MUTED, false));
+        Ui.margin(pin, 0, 12, 0, 0);
+        wrapper.addView(pin, Ui.matchWrap());
+        Ui.margin(confirm, 0, 10, 0, 0);
+        wrapper.addView(confirm, Ui.matchWrap());
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("Create your sign-in PIN to continue")
+            .setView(wrapper)
+            .setPositiveButton("Save PIN", null)
+            .create();
+        dialog.setCancelable(false);
+        dialog.setCanceledOnTouchOutside(false);
+        dialog.setOnShowListener(value -> {
+            Button save = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            save.setOnClickListener(view -> {
+                String valuePin = pin.getText().toString();
+                if (!valuePin.matches("\\d{4,8}")) {
+                    pin.setError("PIN must contain 4 to 8 digits.");
+                    return;
+                }
+                if (!valuePin.equals(confirm.getText().toString())) {
+                    confirm.setError("PIN entries do not match.");
+                    return;
+                }
+                save.setEnabled(false);
+                save.setText("Saving…");
+                hideKeyboard(confirm);
+                JSONObject body = new JSONObject();
+                try { body.put("pin", valuePin); } catch (Exception ignored) {}
+                api.post("/api/users/" + Uri.encode(user.optString("id")) + "/warehouse-credentials", body, new ApiClient.Callback() {
+                    @Override public void onSuccess(JSONObject response) {
+                        try { user.put("warehousePinConfigured", true); } catch (Exception ignored) {}
+                        refreshPinSetupBanner();
+                        dialog.dismiss();
+                        Toast.makeText(LauncherActivity.this, "PIN created. You can now use fast login.", Toast.LENGTH_LONG).show();
+                    }
+                    @Override public void onError(ApiClient.ApiException error) {
+                        save.setEnabled(true);
+                        save.setText("Save PIN");
+                        pin.setError(error.getMessage());
+                        feedback(false);
+                    }
+                });
+            });
+            pin.requestFocus();
+            dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        });
+        dialog.setOnDismissListener(value -> { modalOpen = false; focusScanner(); });
+        dialog.show();
     }
 
     private void updateNavSelection(String active) {
@@ -4780,7 +5180,7 @@ public class LauncherActivity extends Activity {
             char value = characters.charAt(index);
             if (value == '\r' || value == '\n' || value == '\t') {
                 terminator = true;
-            } else if (Character.isLetterOrDigit(value) || value == '-' || value == ']') {
+            } else if (Character.isLetterOrDigit(value) || value == '-' || value == ']' || value == '|') {
                 scanBuffer.append(value);
             }
         }
@@ -4830,27 +5230,56 @@ public class LauncherActivity extends Activity {
         // Hardware imagers can prepend an AIM symbology identifier such as
         // ]C1 for Code 128 or ]Q3 for QR. It is not part of the identifier.
         value = value.replaceFirst("^\\][A-Za-z0-9]{2}", "");
+        // OnTrac Ground Data Matrix places tracking before the first pipe.
+        int separator = value.indexOf('|');
+        if (separator > 0) {
+            String firstField = value.substring(0, separator).toUpperCase(Locale.US);
+            if (firstField.matches("1LS[0-9A-Z]{8,24}")) return firstField;
+        }
         return value.replaceAll("[^0-9A-Za-z-]", "").trim();
     }
 
     private boolean isLikelyOutboundTracking(String rawValue) {
         String value = normalizedScannerValue(rawValue).replaceAll("[^0-9A-Za-z]", "").toUpperCase(Locale.US);
         if (value.isEmpty() || value.length() > 80) return false;
-        if (value.matches("\\d{10,40}")) return true;
         if (value.matches("1Z[0-9A-Z]{16}")) return true;
         if (value.matches("[A-Z]{2}\\d{9}[A-Z]{2}")) return true;
-        if (value.matches("(?:T\\d{10}|C\\d{14}|D\\d{14}|1LS[0-9A-Z]{8,}|TB[AMCD][0-9A-Z]{8,})")) return true;
+        // OnTrac documents C, D, 1LS, LS, LX, and BN tracking prefixes.
+        if (value.matches("(?:T\\d{10}|[CD]\\d{10,20}|(?:1LS|LS|LX|BN)[0-9A-Z]{8,30}|TB[AMCD][0-9A-Z]{8,})")) return true;
         if (value.matches("(?:GM|JVGL|JJD|JD)[0-9A-Z]{8,}")) return true;
         if (value.matches("(?:SPX|SPD)[0-9A-Z]{8,}")) return true;
         if (value.matches("(?:GFUS[0-9A-Z]{10,}|GF[0-9A-Z]{10,}|GOFO[0-9A-Z]{6,})")) return true;
         if (value.matches("(?:SWX[0-9A-Z]{12,}|SWIFTX[0-9A-Z]{6,})")) return true;
+        if (value.matches("UUS[0-9A-Z]{12,30}")) return true;
+        if (value.matches("(?:VH[0-9A-Z]{12}|[0-9A-F]{17})")) return true;
+        if (isValidProductGtin(value)) return false;
+        if (value.matches("\\d{10,40}")) return true;
         return value.matches("[A-Z]{2,6}[0-9A-Z]{10,}");
+    }
+
+    private boolean isValidProductGtin(String rawValue) {
+        String value = normalizedScannerValue(rawValue).replaceAll("[^0-9A-Za-z]", "");
+        if (!value.matches("(?:\\d{8}|\\d{12}|\\d{13}|\\d{14})")) return false;
+        int sum = 0;
+        boolean weightThree = true;
+        for (int index = value.length() - 2; index >= 0; index--) {
+            int digit = value.charAt(index) - '0';
+            sum += digit * (weightThree ? 3 : 1);
+            weightThree = !weightThree;
+        }
+        int expectedCheckDigit = (10 - (sum % 10)) % 10;
+        return expectedCheckDigit == value.charAt(value.length() - 1) - '0';
     }
 
     private void rejectNonTrackingBarcode(String barcode) {
         String preview = barcode.length() > 14 ? barcode.substring(0, 14) + "…" : barcode;
-        scannerMessage("Ignored non-tracking barcode " + preview + ". Scan the carrier tracking barcode.", false);
-        Toast.makeText(this, "Not a tracking barcode. Aim at the long barcode under the tracking number.", Toast.LENGTH_LONG).show();
+        boolean productBarcode = isValidProductGtin(barcode);
+        scannerMessage(productBarcode
+            ? "Product UPC detected: " + preview + ". Scan the carrier tracking barcode first."
+            : "Ignored non-tracking barcode " + preview + ". Scan the carrier tracking barcode.", false);
+        Toast.makeText(this, productBarcode
+            ? "Product UPC detected. Scan the shipping label tracking barcode first."
+            : "Not a tracking barcode. Aim at the long barcode under the tracking number.", Toast.LENGTH_LONG).show();
         feedback(false);
         focusScanner();
     }
