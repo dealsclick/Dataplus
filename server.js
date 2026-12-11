@@ -9,7 +9,7 @@ const path = require("path");
 const crypto = require("crypto");
 const { spawn } = require("child_process");
 const { normalizeReceivingDocumentTemplate, extractMappedLines, buildReceivingReview } = require("./lib/receiving-document-ocr");
-const { barcodeIdentityKeys, barcodeLookupForms: normalizedBarcodeLookupForms } = require("./lib/barcode-identifiers");
+const { barcodeIdentityKeys, barcodeLookupForms: normalizedBarcodeLookupForms, warehousePackBarcodeKey } = require("./lib/barcode-identifiers");
 const readline = require("readline");
 const zlib = require("zlib");
 const nodemailer = require("nodemailer");
@@ -36376,8 +36376,20 @@ function purchaseOrderAuditSupplierSelection(audit = {}, expectedLine = null, pr
   };
 }
 
-async function resolveWarehouseAuditBarcode(audit = {}, barcode = "") {
-  let lookup = await resolveScannedCatalogBarcode(barcode);
+async function resolveWarehouseAuditBarcode(audit = {}, barcode = "", packagingAware = false) {
+  const packKey = packagingAware ? warehousePackBarcodeKey(barcode) : "";
+  const packBarcode = packKey ? await postgres.readWarehousePackBarcode(packKey) : null;
+  if (packBarcode) {
+    const [product, primaryMatches] = await Promise.all([
+      postgres.readProductByKey(packBarcode.productId),
+      postgres.findBarcodeMatches(barcodeLookupForms(packKey), { exactOnly: true })
+    ]);
+    if (!product || primaryMatches.products.some((match) => String(match.id) !== packBarcode.productId)) {
+      throw Object.assign(new Error("This package barcode conflicts with a catalog SKU. Scan the individual UPC instead."), { statusCode: 409 });
+    }
+    return { barcode, product, sourceItem: null, packBarcode, purchaseOrderExpectedLine: purchaseOrderAuditExpectedLine(audit, product) };
+  }
+  const lookup = await resolveScannedCatalogBarcode(barcode);
   if (!["purchase_order_receipt", "po_recount"].includes(String(audit.reason || ""))) return lookup;
   const scannedIdentifiers = new Set(externalOperationalPoIdentifierKeys(barcode));
   const scannedBarcodes = new Set(externalOperationalBarcodeKeys(barcode));
@@ -68179,7 +68191,7 @@ async function handleApi(req, res) {
     if (!audit) return notFound(res);
     if (audit.status !== "in_progress") return sendJson(res, 400, { error: "This warehouse audit is closed." });
     if (!barcode) return sendJson(res, 400, { error: "Scan a UPC or SKU first." });
-    const lookup = await resolveWarehouseAuditBarcode(audit, barcode);
+    const lookup = await resolveWarehouseAuditBarcode(audit, barcode, body.packagingAware === true);
     const product = lookup.product || null;
     const purchaseOrderExpectedLine = lookup.purchaseOrderExpectedLine
       || (product ? purchaseOrderAuditExpectedLine(audit, product, barcode) : null);
@@ -68213,6 +68225,8 @@ async function handleApi(req, res) {
       matched: Boolean(displayProduct),
       purchaseOrderLineMatched: Boolean(purchaseOrderExpectedLine),
       catalogResolved: Boolean(product),
+      packagingUnits: [...new Set(["EA", "CS", "PK", ...Object.keys(UOM_DEFINITIONS)])].map((code) => ({ code, label: UOM_DEFINITIONS[code] })),
+      packBarcode: lookup.packBarcode ? { uom: lookup.packBarcode.uom, unitsPerPack: lookup.packBarcode.unitsPerPack } : null,
       product: displayProduct ? {
         sku: displayProduct.sku,
         title: displayProduct.marketplaceTitle || displayProduct.title || displayProduct.sku,
@@ -68251,7 +68265,7 @@ async function handleApi(req, res) {
     const receivingActor = warehouseReceivingActor(body, authUser);
     const barcode = String(body.barcode || "").replace(/[^0-9A-Za-z-]/g, "").trim();
     const locationBin = String(body.locationBin || "").trim();
-    const quantity = Math.max(1, Math.min(100000, Math.floor(Number(body.quantity || 1) || 0)));
+    let quantity = Math.max(1, Math.min(100000, Math.floor(Number(body.quantity || 1) || 0)));
     const audit = await postgres.readWarehouseAudit(parts[2]);
     if (!audit) return notFound(res);
     if (audit.status !== "in_progress") return sendJson(res, 400, { error: "This warehouse audit is closed." });
@@ -68262,8 +68276,32 @@ async function handleApi(req, res) {
     const binCheck = validateWarehouseBin(auditWarehouse, locationBin);
     if (binCheck.error) return sendJson(res, 400, { error: binCheck.error });
     const resolvedLocationBin = binCheck.value || locationBin;
-    const lookup = await resolveWarehouseAuditBarcode(audit, barcode);
+    const packagingAware = body.packagingAware === true;
+    const lookup = await resolveWarehouseAuditBarcode(audit, barcode, packagingAware);
     const product = lookup.product;
+    let packageScan = null;
+    if (packagingAware) {
+      const confirmedSku = String(body.confirmedSku || "").trim().toLowerCase();
+      const matchedSku = String(product?.sku || lookup.purchaseOrderExpectedLine?.sku || lookup.purchaseOrderExpectedLine?.vendorItemNumber || lookup.purchaseOrderExpectedLine?.manufacturerSku || barcode).trim().toLowerCase();
+      if ((!product && !lookup.purchaseOrderExpectedLine) || !confirmedSku || confirmedSku !== matchedSku) return sendJson(res, 409, { error: "The barcode match changed. Scan the item again before saving." });
+      if (audit.reason === "purchase_order_receipt" && product && !(lookup.purchaseOrderExpectedLine || purchaseOrderAuditExpectedLine(audit, product, barcode))) return sendJson(res, 409, { error: "This SKU is not on the selected PO. Open the correct PO before receiving it." });
+      const count = Number(body.quantity);
+      const uom = normalizedUomCode(body.countUom);
+      const unitsPerPack = uom === "EA" ? 1 : Number(body.unitsPerPack);
+      const clientScanId = String(body.clientScanId || "").trim();
+      const submittedMaster = String(body.masterBarcode || "").trim();
+      const masterBarcode = warehousePackBarcodeKey(submittedMaster);
+      if (!clientScanId || clientScanId.length > 100 || !Object.hasOwn(UOM_DEFINITIONS, uom)) return sendJson(res, 400, { error: "Select a unit of measure and scan the item again." });
+      if (!Number.isSafeInteger(count) || count < 1 || !Number.isSafeInteger(unitsPerPack) || unitsPerPack < 1 || count * unitsPerPack > 100000) return sendJson(res, 400, { error: "Use whole numbers and a total of 1 to 100,000 pieces." });
+      if (submittedMaster) {
+        if (!product?.id || uom === "EA") return sendJson(res, 400, { error: "Choose a packaged unit and a catalog SKU before saving a master barcode." });
+        if (!masterBarcode) return sendJson(res, 400, { error: "Scan or type a valid master UPC or GTIN, or clear the field to count without it." });
+        const existing = await postgres.findBarcodeMatches(barcodeLookupForms(masterBarcode));
+        if (existing.products?.length || (masterBarcode === warehousePackBarcodeKey(barcode) && !lookup.packBarcode)) return sendJson(res, 409, { error: "This barcode is already a catalog item barcode. Use a different master barcode or clear the field." });
+      }
+      quantity = count * unitsPerPack;
+      packageScan = { clientScanId, count, uom, unitsPerPack, masterBarcode };
+    }
     const scanSupplierCoverage = product
       ? (await postgres.readVendorCatalogSupplierCoverageBySkus([product.id, product.sku]).catch(() => []))
         .sort((left, right) => Number(right?.supplierCount || 0) - Number(left?.supplierCount || 0))[0] || null
@@ -68318,6 +68356,7 @@ async function handleApi(req, res) {
         sku: lineTemplate.sku,
         locationBin: resolvedLocationBin,
         quantity,
+        packageScan,
         user: receivingActor,
         updatedAt: now,
         line: lineTemplate
@@ -68377,6 +68416,7 @@ async function handleApi(req, res) {
         sku: lineTemplate.sku,
         locationBin: resolvedLocationBin,
         quantity,
+        packageScan,
         user: receivingActor,
         updatedAt: now,
         line: lineTemplate

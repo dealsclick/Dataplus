@@ -15,8 +15,8 @@ const ui = read('android/warehouse/app/src/main/java/com/dataplus/warehouse/Ui.j
 const server = read('server.js')
 
 assert.match(build, /applicationId 'com\.dataplus\.warehouse'/)
-assert.match(build, /versionCode 28/)
-assert.match(build, /versionName '2\.4\.17'/)
+assert.match(build, /versionCode 29/)
+assert.match(build, /versionName '2\.4\.18'/)
 assert.doesNotMatch(build, /android-browser-helper|trusted-web-activity/i)
 
 assert.match(manifest, /android:name="\.LauncherActivity"/)
@@ -147,7 +147,7 @@ assert.match(photoCapture, /CAMERA_PREFERENCE[\s\S]*putString\(CAMERA_PREFERENCE
 assert.match(photoCapture, /Rear[\s\S]*monochrome \/ scanner[\s\S]*recommended/)
 
 assert.match(api, /https:\/\/dataplusapp\.duckdns\.org/)
-assert.match(api, /DataPlus-Warehouse-Android\/2\.4\.17/)
+assert.match(api, /DataPlus-Warehouse-Android\/2\.4\.18/)
 assert.match(api, /CookieManager\.getInstance\(\)/)
 assert.match(api, /setRequestProperty\("Cookie", cookies\)/)
 assert.match(api, /setCookie\(BASE_URL, cookie\)/)
@@ -168,7 +168,7 @@ assert.match(launcher, /switchWarehouseOperator[\s\S]*credentialType[\s\S]*wareh
 
 assert.match(webFallback, /TRUSTED_ORIGIN/)
 assert.match(webFallback, /MIXED_CONTENT_NEVER_ALLOW/)
-assert.match(webFallback, /setUserAgentString[\s\S]*DataPlusWarehouse\/2\.4\.17/)
+assert.match(webFallback, /setUserAgentString[\s\S]*DataPlusWarehouse\/2\.4\.18/)
 assert.match(webFallback, /setAllowFileAccess\(false\)/)
 assert.match(webFallback, /setAllowContentAccess\(false\)/)
 assert.match(webFallback, /PermissionRequest\.RESOURCE_VIDEO_CAPTURE/)

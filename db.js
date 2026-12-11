@@ -650,6 +650,22 @@ async function initRelationalSchema() {
     create index if not exists warehouse_audit_lines_sku_idx on warehouse_audit_lines (lower(sku));
     create index if not exists warehouse_audit_lines_barcode_idx on warehouse_audit_lines (barcode);
 
+    create table if not exists warehouse_pack_barcodes (
+      gtin text primary key,
+      product_id text not null,
+      uom text not null,
+      units_per_pack integer not null check (units_per_pack > 0),
+      created_by text not null,
+      created_at timestamptz not null default now()
+    );
+    create table if not exists warehouse_audit_package_scans (
+      audit_id text not null references warehouse_audits(audit_id) on delete cascade,
+      client_scan_id text not null,
+      evidence jsonb not null,
+      scanned_at timestamptz not null default now(),
+      primary key (audit_id, client_scan_id)
+    );
+
     create table if not exists warehouse_audit_media (
       audit_id text not null,
       line_id text not null,
@@ -4028,6 +4044,14 @@ async function touchWarehouseAuditReceivingParticipant(auditId = "", user = "", 
   }
 }
 
+async function readWarehousePackBarcode(gtin = "") {
+  const pool = getPool();
+  if (!pool || !gtin) return null;
+  await initRelationalSchema();
+  const { rows } = await pool.query("select product_id as \"productId\", uom, units_per_pack as \"unitsPerPack\" from warehouse_pack_barcodes where gtin = $1", [gtin]);
+  return rows[0] || null;
+}
+
 async function applyWarehouseAuditScan(auditId = "", input = {}) {
   const pool = getPool();
   const normalizedAuditId = nullableString(auditId);
@@ -4043,7 +4067,7 @@ async function applyWarehouseAuditScan(auditId = "", input = {}) {
   const client = await pool.connect();
   try {
     await client.query("begin");
-    const auditResult = await client.query("select audit_payload from warehouse_audits where audit_id = $1 for update", [normalizedAuditId]);
+    const auditResult = await client.query("select status, audit_payload from warehouse_audits where audit_id = $1 for update", [normalizedAuditId]);
     if (!auditResult.rows.length) {
       await client.query("rollback");
       return null;
@@ -4051,6 +4075,26 @@ async function applyWarehouseAuditScan(auditId = "", input = {}) {
     const auditPayload = auditResult.rows[0].audit_payload && typeof auditResult.rows[0].audit_payload === "object"
       ? { ...auditResult.rows[0].audit_payload }
       : {};
+    if (String(auditResult.rows[0].status || auditPayload.status || "") !== "in_progress") throw Object.assign(new Error("This warehouse audit is closed."), { statusCode: 409 });
+    const scan = input.packageScan;
+    if (scan) {
+      const evidence = { ...scan, productId, sku, barcode: template.barcode, locationBin, pieces: quantity, actor };
+      const action = await client.query("insert into warehouse_audit_package_scans (audit_id, client_scan_id, evidence, scanned_at) values ($1, $2, $3::jsonb, $4) on conflict do nothing",
+        [normalizedAuditId, scan.clientScanId, JSON.stringify(evidence), scannedAt]);
+      if (!action.rowCount) {
+        await client.query("rollback");
+        return { duplicatePackageScan: true };
+      }
+      if (scan.masterBarcode) {
+        await client.query("insert into warehouse_pack_barcodes (gtin, product_id, uom, units_per_pack, created_by) values ($1, $2, $3, $4, $5) on conflict do nothing",
+          [scan.masterBarcode, productId, scan.uom, scan.unitsPerPack, actor]);
+        const { rows: [mapping] } = await client.query("select product_id, uom, units_per_pack from warehouse_pack_barcodes where gtin = $1", [scan.masterBarcode]);
+        if (mapping?.product_id !== productId || mapping.uom !== scan.uom || mapping.units_per_pack !== scan.unitsPerPack) {
+          throw Object.assign(new Error("This master barcode is already linked to a different SKU or pack size. Clear it to save this scan without a barcode."), { statusCode: 409 });
+        }
+      }
+      template.lastPackageScan = { uom: scan.uom, count: scan.count, unitsPerPack: scan.unitsPerPack, pieces: quantity };
+    }
     touchWarehouseAuditReceivingParticipantPayload(auditPayload, actor, { at: scannedAt, scannedUnits: quantity });
     const existing = await client.query(`
       select line_id, position, line_payload
@@ -22188,7 +22232,7 @@ async function salesShippingReportingShipments(options = {}) {
   };
 }
 
-async function findBarcodeMatches(values = []) {
+async function findBarcodeMatches(values = [], { exactOnly = false } = {}) {
   const client = getPool();
   if (!client) return { products: [], sourceItems: [] };
   await initRelationalSchema();
@@ -22213,8 +22257,8 @@ async function findBarcodeMatches(values = []) {
   // Product scans overwhelmingly target approved catalog SKUs. Resolve that
   // indexed path first instead of waiting on the much larger source catalog.
   let productRows = await queryMatches("products", exactWhere);
-  if (!productRows.rows.length) productRows = await queryMatches("products", normalizedWhere);
-  if (productRows.rows.length) return { products: productRows.rows.map(productRowToState), sourceItems: [] };
+  if (!exactOnly && !productRows.rows.length) productRows = await queryMatches("products", normalizedWhere);
+  if (productRows.rows.length || exactOnly) return { products: productRows.rows.map(productRowToState), sourceItems: [] };
 
   const sourceRows = await queryMatches("vendor_catalog_items", exactWhere);
   // Do not normalize every source-catalog row for an unknown scan. That table
@@ -24448,6 +24492,7 @@ module.exports = {
   mutateLiveSessionsAtomically,
   saveWarehouseAuditMetadata,
   touchWarehouseAuditReceivingParticipant,
+  readWarehousePackBarcode,
   applyWarehouseAuditScan,
   recordWarehouseAuditUnknownScan,
   saveWarehouseAuditLine,

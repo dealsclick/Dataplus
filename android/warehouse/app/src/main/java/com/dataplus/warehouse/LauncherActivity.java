@@ -1448,7 +1448,10 @@ public class LauncherActivity extends Activity {
             TextView title = Ui.text(this, line.optString("title", "Counted item"), 13, Ui.MUTED, false);
             Ui.margin(title, 0, 6, 0, 0);
             card.addView(title);
-            String detail = "UOM " + line.optString("uomName", line.optString("uom", "Each"));
+            JSONObject lastScan = line.optJSONObject("lastPackageScan");
+            String detail = lastScan == null ? "UOM " + line.optString("uomName", line.optString("uom", "Each"))
+                : "Last scan · " + lastScan.optInt("count") + " " + lastScan.optString("uom")
+                    + ("EA".equals(lastScan.optString("uom")) ? "" : " × " + lastScan.optInt("unitsPerPack") + " = " + lastScan.optInt("pieces") + " pieces");
             if (!line.optString("locationBin").isEmpty()) detail += " · Bin " + line.optString("locationBin");
             TextView metadata = Ui.text(this, detail, 12, Ui.MUTED, false);
             Ui.margin(metadata, 0, 7, 0, 0);
@@ -1734,7 +1737,7 @@ public class LauncherActivity extends Activity {
         busy = true;
         scannerMessage("Looking up " + barcode + "…", true);
         JSONObject body = new JSONObject();
-        try { body.put("barcode", barcode); } catch (Exception ignored) {}
+        try { body.put("barcode", barcode).put("packagingAware", true); } catch (Exception ignored) {}
         api.post("/api/warehouse-audits/" + Uri.encode(currentAudit.optString("id")) + "/lookup", body, new ApiClient.Callback() {
             @Override public void onSuccess(JSONObject response) {
                 busy = false;
@@ -1911,15 +1914,38 @@ public class LauncherActivity extends Activity {
         productParams.setMargins(0, Ui.dp(this, 16), 0, 0);
         sheet.addView(productCard, productParams);
 
-        LinearLayout facts = Ui.row(this);
-        facts.addView(factCard("Unit of measure", product.optString("uomName", "Each") + " (" + product.optString("uom", "EA") + ")"), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        View spacer = new Space(this);
-        facts.addView(spacer, new LinearLayout.LayoutParams(Ui.dp(this, 8), 1));
-        facts.addView(factCard("Case pack", String.valueOf(Math.max(1, product.optInt("casePack", 1)))), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        LinearLayout.LayoutParams factsParams = Ui.matchWrap();
-        factsParams.setMargins(0, Ui.dp(this, 10), 0, 0);
-        sheet.addView(facts, factsParams);
+        JSONArray unitOptions = response.optJSONArray("packagingUnits");
+        JSONObject savedPack = response.optJSONObject("packBarcode");
+        boolean packagingEnabled = unitOptions != null && unitOptions.length() > 0;
+        String suggestedUom = savedPack == null ? product.optString("uom", "EA") : savedPack.optString("uom", "EA");
+        String defaultUom = warehouseCountUomLabel(unitOptions, suggestedUom) == null ? "EA" : suggestedUom;
+        int defaultPack = Math.max(1, savedPack == null ? product.optInt("casePack", 1) : savedPack.optInt("unitsPerPack", 1));
+        TextView unitLabel = Ui.text(this, "Unit of measure", 14, Ui.TEXT, true);
+        Ui.margin(unitLabel, 0, 10, 0, 4);
+        sheet.addView(unitLabel);
+        String defaultLabel = warehouseCountUomLabel(unitOptions, defaultUom);
+        Button uom = Ui.button(this, (defaultLabel == null ? "Each (EA)" : defaultLabel) + " ▾", false);
+        uom.setTag(defaultUom);
+        uom.setEnabled(packagingEnabled);
+        sheet.addView(uom);
 
+        LinearLayout packFields = Ui.column(this, 0);
+        EditText packSize = quickSkuField(packFields, "Pieces per unit", String.valueOf(defaultPack), InputType.TYPE_CLASS_NUMBER);
+        Button addMasterBarcode = Ui.button(this, "Add master barcode", false);
+        packFields.addView(addMasterBarcode);
+        LinearLayout masterField = Ui.column(this, 0);
+        EditText masterBarcode = quickSkuField(masterField, "Master UPC or GTIN (optional)", "", InputType.TYPE_CLASS_TEXT);
+        masterBarcode.setSingleLine(true);
+        masterBarcode.setOnEditorActionListener((view, action, event) -> true);
+        masterField.setVisibility(View.GONE);
+        packFields.addView(masterField);
+        addMasterBarcode.setVisibility(savedPack != null || !response.optBoolean("catalogResolved", true) ? View.GONE : View.VISIBLE);
+        addMasterBarcode.setOnClickListener(view -> {
+            addMasterBarcode.setVisibility(View.GONE);
+            masterField.setVisibility(View.VISIBLE);
+            masterBarcode.requestFocus();
+        });
+        sheet.addView(packFields);
         TextView quantityLabel = Ui.text(this, isReceivingReason(currentAudit.optString("reason")) ? "Quantity to receive" : "Counted quantity", 16, Ui.TEXT, true);
         Ui.margin(quantityLabel, 0, 20, 0, 3);
         sheet.addView(quantityLabel);
@@ -1945,6 +1971,47 @@ public class LauncherActivity extends Activity {
         minus.setOnClickListener(view -> quantity.setText(String.valueOf(Math.max(1, parseQuantity(quantity) - 1))));
         plus.setOnClickListener(view -> quantity.setText(String.valueOf(Math.min(100000, parseQuantity(quantity) + 1))));
 
+        TextView total = Ui.text(this, "", 15, Ui.SUCCESS, true);
+        total.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        Ui.margin(total, 0, 8, 0, 0);
+        sheet.addView(total);
+        Runnable updateTotal = () -> {
+            boolean each = "EA".equals(uom.getTag());
+            packFields.setVisibility(each ? View.GONE : View.VISIBLE);
+            int count = quickSkuWholeNumber(quantity);
+            int pack = each ? 1 : quickSkuWholeNumber(packSize);
+            long pieces = (long) count * pack;
+            total.setText(pieces > 0 ? (each ? "" : count + " × " + pack + " = ") + pieces + (pieces == 1 ? " piece" : " pieces") : "Enter quantity and pieces per unit.");
+        };
+        TextWatcher countWatcher = new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence value, int start, int before, int count) { updateTotal.run(); }
+            @Override public void afterTextChanged(Editable value) {}
+        };
+        quantity.addTextChangedListener(countWatcher);
+        packSize.addTextChangedListener(countWatcher);
+        uom.setOnClickListener(view -> {
+            PopupMenu options = new PopupMenu(this, uom);
+            for (int index = 0; index < unitOptions.length(); index++) {
+                JSONObject option = unitOptions.optJSONObject(index);
+                if (option != null) options.getMenu().add(0, index + 1, index, option.optString("label") + " (" + option.optString("code") + ")");
+            }
+            options.setOnMenuItemClickListener(item -> {
+                JSONObject option = unitOptions.optJSONObject(item.getItemId() - 1);
+                if (option == null) return false;
+                String code = option.optString("code");
+                if (!code.equals(uom.getTag())) {
+                    uom.setTag(code);
+                    uom.setText(item.getTitle() + " ▾");
+                    packSize.setText(code.equals(defaultUom) ? String.valueOf(defaultPack) : "");
+                }
+                updateTotal.run();
+                return true;
+            });
+            options.show();
+        });
+        updateTotal.run();
+
         TextView errorText = Ui.text(this, "", 13, Ui.ERROR, true);
         errorText.setVisibility(View.GONE);
         Ui.margin(errorText, 0, 10, 0, 0);
@@ -1958,22 +2025,49 @@ public class LauncherActivity extends Activity {
         confirmParams.setMargins(Ui.dp(this, 8), 0, 0, 0);
         actions.addView(confirm, confirmParams);
         Ui.margin(actions, 0, 18, 0, 0);
-        sheet.addView(actions);
         cancel.setOnClickListener(view -> dialog.dismiss());
+        String clientScanId = UUID.randomUUID().toString();
         confirm.setOnClickListener(view -> {
-            int count = parseQuantity(quantity);
-            if (count < 1) {
-                errorText.setText("Enter a quantity of at least 1.");
+            String countUom = String.valueOf(uom.getTag());
+            boolean each = "EA".equals(countUom);
+            int count = quickSkuWholeNumber(quantity);
+            int piecesPerUnit = each ? 1 : quickSkuWholeNumber(packSize);
+            if (count < 1 || piecesPerUnit < 1 || (long) count * piecesPerUnit > 100000) {
+                errorText.setText("Use whole numbers and a total of 1 to 100,000 pieces.");
                 errorText.setVisibility(View.VISIBLE);
                 return;
             }
             cancel.setEnabled(false);
             confirm.setEnabled(false);
             confirm.setText("Saving…");
-            saveScan(barcode, count, dialog, errorText, cancel, confirm);
+            JSONObject body = new JSONObject();
+            try {
+                body.put("barcode", barcode).put("quantity", count).put("locationBin", selectedBin);
+                if (packagingEnabled) body.put("packagingAware", true).put("clientScanId", clientScanId)
+                    .put("confirmedSku", product.optString("sku")).put("countUom", countUom).put("unitsPerPack", piecesPerUnit)
+                    .put("masterBarcode", each ? "" : masterBarcode.getText().toString().trim());
+            } catch (Exception invalid) {
+                cancel.setEnabled(true);
+                confirm.setEnabled(true);
+                confirm.setText(isReceivingReason(currentAudit.optString("reason")) ? "Receive quantity" : "Add count");
+                errorText.setText("The scan details could not be prepared.");
+                errorText.setVisibility(View.VISIBLE);
+                return;
+            }
+            dialog.setCancelable(false);
+            saveScan(body, dialog, errorText, cancel, confirm);
         });
 
-        dialog.setContentView(sheet);
+        LinearLayout layout = Ui.column(this, 0);
+        layout.setPadding(Ui.dp(this, 20), 0, Ui.dp(this, 20), Ui.dp(this, 18));
+        layout.setBackground(Ui.rounded(Ui.SURFACE, 24, this));
+        sheet.setPadding(0, Ui.dp(this, 12), 0, 0);
+        sheet.setBackgroundColor(Color.TRANSPARENT);
+        ScrollView content = new ScrollView(this);
+        content.addView(sheet);
+        layout.addView(content, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        layout.addView(actions);
+        dialog.setContentView(layout);
         dialog.setOnDismissListener(value -> {
             modalOpen = false;
             busy = false;
@@ -1981,6 +2075,15 @@ public class LauncherActivity extends Activity {
         });
         dialog.show();
         sizeBottomDialog(dialog);
+        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+    }
+
+    private String warehouseCountUomLabel(JSONArray options, String code) {
+        if (options != null) for (int index = 0; index < options.length(); index++) {
+            JSONObject option = options.optJSONObject(index);
+            if (option != null && code.equals(option.optString("code"))) return option.optString("label") + " (" + code + ")";
+        }
+        return null;
     }
 
     private LinearLayout factCard(String label, String value) {
@@ -1999,15 +2102,8 @@ public class LauncherActivity extends Activity {
         catch (Exception ignored) { return 1; }
     }
 
-    private void saveScan(String barcode, int quantity, Dialog dialog, TextView errorText, Button cancel, Button confirm) {
+    private void saveScan(JSONObject body, Dialog dialog, TextView errorText, Button cancel, Button confirm) {
         busy = true;
-        JSONObject body = new JSONObject();
-        try {
-            body.put("barcode", barcode);
-            body.put("quantity", quantity);
-            body.put("locationBin", selectedBin);
-            body.put("user", user == null ? "Warehouse" : user.optString("name", user.optString("username", "Warehouse")));
-        } catch (Exception ignored) {}
         api.post("/api/warehouse-audits/" + Uri.encode(currentAudit.optString("id")) + "/scan", body, new ApiClient.Callback() {
             @Override public void onSuccess(JSONObject response) {
                 busy = false;
@@ -2028,6 +2124,7 @@ public class LauncherActivity extends Activity {
                 feedback(false);
                 errorText.setText(error.getMessage());
                 errorText.setVisibility(View.VISIBLE);
+                dialog.setCancelable(true);
                 cancel.setEnabled(true);
                 confirm.setEnabled(true);
                 confirm.setText(isReceivingReason(currentAudit.optString("reason")) ? "Receive quantity" : "Add count");
@@ -4869,7 +4966,7 @@ public class LauncherActivity extends Activity {
         page.addView(subtitle);
 
         LinearLayout card = Ui.card(this);
-        card.addView(Ui.text(this, "DataPlus Warehouse 2.4.17", 17, Ui.TEXT, true));
+        card.addView(Ui.text(this, "DataPlus Warehouse 2.4.18", 17, Ui.TEXT, true));
         TextView device = Ui.text(this, "Optimized for G47 · Android " + Build.VERSION.RELEASE, 13, Ui.MUTED, false);
         Ui.margin(device, 0, 5, 0, 15);
         card.addView(device);

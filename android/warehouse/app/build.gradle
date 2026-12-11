@@ -10,8 +10,8 @@ android {
         applicationId 'com.dataplus.warehouse'
         minSdk 24
         targetSdk 36
-        versionCode 28
-        versionName '2.4.17'
+        versionCode 29
+        versionName '2.4.18'
     }
 
     buildTypes {
