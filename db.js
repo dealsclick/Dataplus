@@ -28,7 +28,7 @@ let relationalSchemaReady = false;
 let relationalSchemaPromise = null;
 let returnsWorkspaceSummaryCache = null;
 const RELATIONAL_SCHEMA_VERSION = "2026-10-29-shipping-report-facts-v1";
-const RUNTIME_SCHEMA_ENSURES_VERSION = "2026-12-08-public-audit-range-export-v1";
+const RUNTIME_SCHEMA_ENSURES_VERSION = "2026-12-11-warehouse-package-scans-v1";
 
 function getDatabaseUrl() {
   const databaseUrl = process.env.DATABASE_URL || "";
@@ -507,6 +507,26 @@ async function ensureSupplierCoverageRebuildSchema(client) {
   `);
 }
 
+async function ensureWarehousePackageScanSchema(client) {
+  await client.query(`
+    create table if not exists warehouse_pack_barcodes (
+      gtin text primary key,
+      product_id text not null,
+      uom text not null,
+      units_per_pack integer not null check (units_per_pack > 0),
+      created_by text not null,
+      created_at timestamptz not null default now()
+    );
+    create table if not exists warehouse_audit_package_scans (
+      audit_id text not null references warehouse_audits(audit_id) on delete cascade,
+      client_scan_id text not null,
+      evidence jsonb not null,
+      scanned_at timestamptz not null default now(),
+      primary key (audit_id, client_scan_id)
+    );
+  `);
+}
+
 async function initRelationalSchema() {
   const dbPool = getPool();
   if (!dbPool) return false;
@@ -535,6 +555,7 @@ async function initRelationalSchema() {
             await ensureOutboundAuditSchema(client);
             await ensureSupplierCoverageRebuildSchema(client);
             await ensureAuditRangeExportSchema(client);
+            await ensureWarehousePackageScanSchema(client);
             await client.query(
               "insert into schema_migrations (name) values ($1) on conflict (name) do nothing",
               [RUNTIME_SCHEMA_ENSURES_VERSION]
@@ -649,22 +670,6 @@ async function initRelationalSchema() {
     );
     create index if not exists warehouse_audit_lines_sku_idx on warehouse_audit_lines (lower(sku));
     create index if not exists warehouse_audit_lines_barcode_idx on warehouse_audit_lines (barcode);
-
-    create table if not exists warehouse_pack_barcodes (
-      gtin text primary key,
-      product_id text not null,
-      uom text not null,
-      units_per_pack integer not null check (units_per_pack > 0),
-      created_by text not null,
-      created_at timestamptz not null default now()
-    );
-    create table if not exists warehouse_audit_package_scans (
-      audit_id text not null references warehouse_audits(audit_id) on delete cascade,
-      client_scan_id text not null,
-      evidence jsonb not null,
-      scanned_at timestamptz not null default now(),
-      primary key (audit_id, client_scan_id)
-    );
 
     create table if not exists warehouse_audit_media (
       audit_id text not null,
@@ -2902,6 +2907,7 @@ async function initRelationalSchema() {
       await require('./lib/status-inventory-schema').installStatusInventoryTriggers(client);
       await ensureOutboundAuditSchema(client);
       await ensureAuditRangeExportSchema(client);
+      await ensureWarehousePackageScanSchema(client);
       await ensureProductShadowSkuSchema(client);
       await ensureReturnWorkspaceSchema(client);
       await client.query(
