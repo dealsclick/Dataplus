@@ -178,7 +178,7 @@ function MerchantSkuCard({ sku, mapping, onSaved }: { sku: string; mapping: Merc
   </Card>
 }
 
-export function MasterProductPanel({ sku, active }: { sku: string; active: boolean }) {
+export function MasterProductPanel({ sku, active, onMasterSkuChange }: { sku: string; active: boolean; onMasterSkuChange: (sku: string) => void }) {
   const [data, setData] = useState<MasterProductData | null>(null)
   const [loading, setLoading] = useState(false)
   const [working, setWorking] = useState("")
@@ -187,7 +187,9 @@ export function MasterProductPanel({ sku, active }: { sku: string; active: boole
   const load = async () => {
     setLoading(true)
     try {
-      setData(await request<MasterProductData>(endpoint))
+      const result = await request<MasterProductData>(endpoint)
+      setData(result)
+      onMasterSkuChange(result.master?.masterSku || "")
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Unable to load the master product identity.")
     } finally {
@@ -204,6 +206,7 @@ export function MasterProductPanel({ sku, active }: { sku: string; active: boole
     try {
       const result = await request<MasterProductData>(`${endpoint}/ensure`, { method: "POST", body: "{}" })
       setData(result)
+      onMasterSkuChange(result.master?.masterSku || "")
       toast.success(`Created master SKU ${result.master?.masterSku}. Existing SKUs and orders were not changed.`)
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Unable to create the master identity.")

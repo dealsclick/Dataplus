@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { Pool } = require("pg");
+const { createCatalogMasterHttp } = require("../lib/catalog-master-http");
 const {
   createCatalogMasterService,
   normalizeGtin,
@@ -63,6 +64,30 @@ test("exports use channel Merchant SKU fields and disambiguate multiple accounts
 });
 
 const connectionString = process.env.CATALOG_MASTER_TEST_DATABASE_URL;
+
+test("catalog lookup routes read only the requested identity", async () => {
+  const scope = { tenantId: "organization-default", companyId: "linq-usa" };
+  const calls = [];
+  const replies = [];
+  const handle = createCatalogMasterHttp({
+    service: { lookup: async (requestScope, key) => {
+      calls.push({ scope: requestScope, key });
+      return key.masterSku ? { masterSku: "DP10000", primarySku: "BUS76655RJS" } : { masterSku: "DP10000" };
+    } },
+    readProduct: () => assert.fail("Catalog lookup must not use the operational product resolver"),
+    readConnections: () => assert.fail("Catalog lookup must not load or write channel connections"),
+    sendJson: (_res, status, body) => replies.push({ status, body }),
+    scope,
+  });
+  await handle({ method: "GET" }, {}, new URL("https://dataplus.test/api/catalog/master-products/dp10000/lookup"));
+  await handle({ method: "GET" }, {}, new URL("https://dataplus.test/api/catalog/master-products/p2/identity"));
+  assert.deepEqual(calls, [{ scope, key: { masterSku: "dp10000" } }, { scope, key: { productId: "p2" } }]);
+  assert.deepEqual(replies, [
+    { status: 200, body: { master: { masterSku: "DP10000", primarySku: "BUS76655RJS" } } },
+    { status: 200, body: { master: { masterSku: "DP10000" } } },
+  ]);
+});
+
 test("master membership merges safely and channel accounts retain separate Merchant SKU shadows", { skip: !connectionString }, async () => {
   const url = new URL(connectionString);
   assert.ok(["127.0.0.1", "localhost"].includes(url.hostname) && url.pathname.endsWith("_catalog_master_test"), "Use an isolated local catalog master test database only.");
@@ -89,9 +114,13 @@ test("master membership merges safely and channel accounts retain separate Merch
     insert into products values
       ('p1','BUS76655RJS','Drill','RJ Schinner Company','BUS76655RJS','08-285','030772082850','Each',1,25.81,3,true,false,'{}'),
       ('p2','BUS512845653RZ','Drill','ZORO','BUS512845653RZ','08 285','030772082850','Each',1,30.69,1,true,false,'{}');`);
+    assert.equal(await service.lookup(scope, { productId: first.id }), null);
     const firstMaster = await service.ensure(scope, first, actor);
     const secondMaster = await service.ensure(scope, second, actor);
     assert.notEqual(firstMaster.masterSku, secondMaster.masterSku);
+    const primary = { masterSku: firstMaster.masterSku, primarySku: first.sku };
+    assert.deepEqual(await service.lookup(scope, { masterSku: firstMaster.masterSku.toLowerCase() }), primary);
+    assert.equal(await service.lookup({ ...scope, tenantId: "other-tenant" }, { masterSku: firstMaster.masterSku }), null);
     await service.scanCandidates(scope, first, actor);
     let state = await service.read(scope, first, connections);
     const candidate = state.candidates.find((row) => row.sku === second.sku);
@@ -100,6 +129,8 @@ test("master membership merges safely and channel accounts retain separate Merch
     state = await service.read(scope, first, connections);
     assert.equal(state.members.length, 2);
     assert.equal((await pool.query("select status,merged_into_master_id from catalog_master_products where master_id=$1", [secondMaster.masterId])).rows[0].status, "merged");
+    assert.deepEqual(await service.lookup(scope, { masterSku: secondMaster.masterSku }), primary);
+    assert.deepEqual(await service.lookup(scope, { productId: second.id }), { masterSku: firstMaster.masterSku });
     await service.saveMerchantSku(scope, first, "temu-main", { merchantSku: first.sku, status: "live", remoteIds: { productId: "temu-product-1" }, mappingSource: "existing-detected" }, actor);
     await service.saveMerchantSku(scope, first, "temu-second", { merchantSku: firstMaster.masterSku, status: "mapped", remoteIds: {}, mappingSource: "new-master-default" }, actor);
     state = await service.read(scope, first, connections);

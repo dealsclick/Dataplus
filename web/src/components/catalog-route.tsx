@@ -27,6 +27,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { CatalogCreationDateFilter } from "./catalog-creation-date-filter"
 import { BulkSearchActions } from "./bulk-search-csv-button"
 import { readWorkspaceCache, writeWorkspaceCache } from "../lib/workspace-cache"
+import { findCatalogMaster } from "../lib/catalog-master-lookup"
 import { api, dateLabel, moneyLabel, numberLabel } from "../lib/client-api"
 import { normalizePastedSearch, parseSearchTerms } from "../lib/multi-search"
 import { channelFilterLabel, marketplaceChannelKey } from "../lib/catalog-channel-utils"
@@ -81,6 +82,8 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
   })
   const [facets, setFacets] = useState<{ suppliers?: string[]; brands?: string[]; manufacturers?: string[]; categories?: string[] }>({})
   const [rows, setRows] = useState<ProductItem[]>([])
+  const [masterResult, setMasterResult] = useState<{ query: string; masterSku: string; primarySku: string } | null>(null)
+  const masterMatch = masterResult?.query === query.trim().toUpperCase() ? masterResult : null
   const [total, setTotal] = useState(0)
   const [totalQty, setTotalQty] = useState(0)
   const [hasMore, setHasMore] = useState(false)
@@ -169,7 +172,22 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
     const normalizedFilters = normalizeUnifiedCatalogFilters(nextFilters)
     const useManagedRecords = unifiedCatalogUsesManagedRecords(normalizedFilters)
     setAllFiltered(false)
+    setMasterResult(null)
     try {
+      if (useManagedRecords) {
+        const master = await findCatalogMaster(query, controller.signal)
+        if (controller.signal.aborted || catalogRequest.current !== controller) return
+        if (master) {
+          setRows([])
+          setTotal(0)
+          setTotalQty(0)
+          setHasMore(false)
+          setPage(1)
+          setCountStatus("ready")
+          setMasterResult({ query: query.trim().toUpperCase(), ...master })
+          return
+        }
+      }
       const params = new URLSearchParams({ q: query, page: String(nextPage), limit: String(nextPageSize), fastPage: "true", includeTotal: "true", sort: nextSort.key, sortDirection: nextSort.direction })
       const requestFilters = useManagedRecords ? { ...normalizedFilters } : unifiedCatalogSourceFilters(normalizedFilters)
       delete requestFilters.catalogStatus
@@ -762,7 +780,7 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
               <Search className="absolute left-2 top-2.5 size-4 text-muted-foreground" />
               <Input
                 className="w-full pl-8 pr-20 sm:w-[360px]"
-                placeholder="Search or paste SKUs, UPCs, aliases..."
+                placeholder="Search SKUs, master SKUs, UPCs, aliases…"
                 value={query}
                 onPaste={(event) => normalizePastedSearch(event, query, setQuery)}
                 onChange={(event) => {
@@ -1116,7 +1134,7 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
               </Button>
             </div>
           </div>
-          {readinessChannels.length > 0 && managedCatalogView && (
+          {readinessChannels.length > 0 && managedCatalogView && !masterMatch && (
             <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/35 px-3 py-2">
               <span className="text-xs font-semibold text-foreground">Ready to launch</span>
               <span className="text-xs text-muted-foreground">Check a channel when needed. Readiness uses the current filters and never publishes automatically.</span>
@@ -1132,14 +1150,14 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
             </div>
           )}
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <span>
+            {masterMatch ? <span>1 master product</span> : <span>
               {countStatus === "ready" ? `${numberLabel(total)} filtered` : countStatus === "loading" ? "Counting matches..." : "Count could not finish"}
               {countStatus === "unavailable" && <Button size="sm" variant="ghost" onClick={() => retryCatalogCount.current?.()} disabled={!retryCatalogCount.current}><RefreshCw className="size-3" />Retry count</Button>} |{" "}
               {rows.length
                 ? `${numberLabel((page - 1) * pageSize + 1)}-${numberLabel((page - 1) * pageSize + rows.length)}`
                 : "0"}{" "}
               shown | page {page}
-            </span>
+            </span>}
             {Object.entries(filters).filter(([key]) => key !== "stockQtyOperator").map(([key, value]) => (
               <Badge
                 key={key}
@@ -1254,7 +1272,12 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
           )}
         </CardHeader>
         <CardContent className="p-0">
-          {loading ? (
+          {masterMatch ? (
+            <a className="flex flex-wrap items-center gap-x-4 gap-y-1 p-4 hover:bg-muted/50" href={`/products/master/${encodeURIComponent(masterMatch.masterSku)}`}>
+              <span className="font-mono text-sm font-semibold text-primary">Master SKU {masterMatch.masterSku}</span>
+              <span className="text-sm text-muted-foreground">Primary product SKU {masterMatch.primarySku}</span>
+            </a>
+          ) : loading ? (
             <div className="grid gap-2 p-4">
               <Skeleton className="h-12" />
               <Skeleton className="h-12" />
@@ -1749,7 +1772,7 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
             </>
           )}
         </CardContent>
-        <div className="grid gap-3 border-t p-3 sm:flex sm:flex-wrap sm:items-center sm:justify-between">
+        {!masterMatch && <div className="grid gap-3 border-t p-3 sm:flex sm:flex-wrap sm:items-center sm:justify-between">
           <div className="grid grid-cols-2 gap-2 sm:flex">
             <Button
               size="sm"
@@ -1831,7 +1854,7 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
               Next
             </Button>
           </div>
-        </div>
+        </div>}
       </Card>
       <Dialog open={ebayLaunchOpen} onOpenChange={setEbayLaunchOpen}>
         <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden sm:max-w-4xl">
