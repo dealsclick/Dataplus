@@ -29669,6 +29669,40 @@ async function verifyTemuCatalogListingVariant(accountId, body) {
   return { ...body, merchantSku, unitsPerPack, status: observed.status === "active" ? "live" : observed.status === "inactive" ? "inactive" : "mapped", mappingSource: "existing-verified" };
 }
 
+async function readEbayListingActivity(db, listingId, merchantSku) {
+  if (!/^\d+$/.test(listingId) || !merchantSku) {
+    throw Object.assign(new Error("A mapped eBay listing is required to check this account."), { statusCode: 409 });
+  }
+  const payload = await ebayTradingRequest(db, "GetItem", `<?xml version="1.0" encoding="utf-8"?>
+<GetItemRequest xmlns="urn:ebay:apis:eBLBaseComponents">
+  <ItemID>${listingId}</ItemID>
+  <DetailLevel>ReturnAll</DetailLevel>
+  <OutputSelector>Item.ItemID</OutputSelector>
+  <OutputSelector>Item.SKU</OutputSelector>
+  <OutputSelector>Item.SellingStatus</OutputSelector>
+  <OutputSelector>Item.Quantity</OutputSelector>
+  <OutputSelector>Item.QuantityAvailable</OutputSelector>
+  <OutputSelector>Item.Variations</OutputSelector>
+</GetItemRequest>`, { operation: "Check mapped eBay listing", timeoutMs: 8500 });
+  const item = payload.Item;
+  const variations = ebayTradingArray(item?.Variations?.Variation);
+  const matches = (variations.length ? variations : [item]).filter(row => ebayTradingText(row?.SKU) === merchantSku);
+  if (ebayTradingText(item?.ItemID) !== listingId || matches.length !== 1) {
+    throw Object.assign(new Error("eBay could not verify this listing and Merchant SKU. Review its mapping."), { statusCode: 409 });
+  }
+  const [variant] = matches;
+  const price = ebayTradingPrice(variant, item);
+  const available = channelNumber(ebayTradingText(variant.QuantityAvailable ?? variant.SellingStatus?.QuantityAvailable));
+  const total = channelNumber(ebayTradingText(variant.Quantity));
+  const sold = channelNumber(ebayTradingText(variant.SellingStatus?.QuantitySold));
+  return {
+    currentPrice: price.value > 0 ? { amount: price.value, currency: price.currency } : null,
+    currentQuantity: available ?? (total !== null && sold !== null ? Math.max(0, total - sold) : null),
+    status: ebayTradingText(item.SellingStatus?.ListingStatus).toLowerCase(),
+    checkedAt: new Date().toISOString(),
+  };
+}
+
 async function productChannelSyncDetails(product, channelId, accountId, refresh, shadowId = "") {
   const pool = postgres.getPool();
   const db = await postgres.readStateFields(["connections", "connectorState"], { fallbackToLegacy: false });
@@ -29729,17 +29763,37 @@ async function productChannelSyncDetails(product, channelId, accountId, refresh,
   }
   if (key === "ebay") {
     const listing = product.ebayListing || {};
-    const exact = listing.listingId || listing.offerId
-      ? (!mapped.listingId || String(listing.listingId) === mapped.listingId) && (!mapped.offerId || String(listing.offerId) === mapped.offerId)
-      : false;
-    const listingKey = mapped.offerId || (exact ? listing.offerId : "") || mapped.listingId || (exact ? listing.listingId : "");
-    const checkedAt = listing.liveVerifiedAt || listing.importedFromEbayAt;
-    const amount = exact && checkedAt ? channelNumber(listing.price) : null;
+    const variants = Array.isArray(listing.variants) ? listing.variants : [];
+    const local = mapping && (mapped.listingId || mapped.offerId)
+      ? [listing, ...variants].find(row => row && String(row.merchantSku || row.sku || "") === mapping.merchantSku
+        && (!mapped.listingId || String(row.listingId) === mapped.listingId)
+        && (!mapped.offerId || String(row.offerId) === mapped.offerId))
+      : listing;
+    const listingId = String(mapped.listingId || local?.listingId || "");
+    const listingKey = mapped.offerId || local?.offerId || listingId;
+    const recent = await readProductChannelSync(pool, key, channelId, listingKey ? [listingKey] : []);
+    const checkedAt = local?.liveVerifiedAt || local?.importedFromEbayAt || "";
+    if (mapping && mapped.listingId) {
+      const cacheKey = `dataplus:ebay-listing:${crypto.createHash("sha256").update(JSON.stringify([channelId, listingId, mapping.merchantSku])).digest("hex")}`;
+      const cached = await redisCache.getJson(cacheKey);
+      if (refresh && (!cached || Date.now() - Date.parse(cached.checkedAt) >= 60_000)) {
+        try {
+          const snapshot = await readEbayListingActivity(db, listingId, mapping.merchantSku);
+          await redisCache.setJson(cacheKey, snapshot, 86_400);
+          return { ...snapshot, ...recent };
+        } catch (error) {
+          if (error.statusCode) throw error;
+          throw Object.assign(new Error("eBay could not check this listing. Verify the seller connection and try again."), { statusCode: 502 });
+        }
+      }
+      if (cached && (!checkedAt || Date.parse(cached.checkedAt) >= Date.parse(checkedAt))) return { ...cached, ...recent };
+    }
+    const amount = checkedAt ? channelNumber(local?.price) : null;
     return {
-      ...await readProductChannelSync(pool, key, channelId, listingKey ? [listingKey] : []),
-      currentPrice: amount === null ? null : { amount, currency: listing.currency || "" },
-      currentQuantity: exact && checkedAt ? channelNumber(listing.quantity) : null,
-      checkedAt: exact ? checkedAt : "",
+      ...recent,
+      currentPrice: amount === null ? null : { amount, currency: local?.currency || "" },
+      currentQuantity: checkedAt ? channelNumber(local?.quantity) : null,
+      checkedAt,
     };
   }
   if (key === "walmart") return getWalmartMarketplace().productSyncDetails(product, mapping);
