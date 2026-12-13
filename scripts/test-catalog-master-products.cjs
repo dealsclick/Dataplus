@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { Pool } = require("pg");
 const { createCatalogMasterHttp } = require("../lib/catalog-master-http");
+const { ensureProductChannelSyncSchema, recordProductChannelSync, readProductChannelSync, readTemuListingSnapshot } = require("../lib/product-channel-sync");
 const {
   createCatalogMasterService,
   normalizeGtin,
@@ -72,6 +73,33 @@ test("exports use channel Merchant SKU fields and disambiguate multiple accounts
     { channel: "Temu", account: "DealsClick", merchantSku: "BUS76655RJS" },
     { channel: "Temu", account: "Second LLC", merchantSku: "DP10000" },
   ]), { Temu_Dealsclick_merchant_sku: "BUS76655RJS", Temu_SecondLlc_merchant_sku: "DP10000" });
+});
+
+test("Temu observations verify the exact goods and SKU even when an account has not saved the SKU ID yet", async () => {
+  const goods = { goodsId: "42", goodsStatus: "ACTIVE", goodsStatusChangeTime: 1760000000000,
+    skuInfoList: [{ skuId: 11, skuSn: "STORE-A-12", stock: 0 }] };
+  const calls = [];
+  const request = async (name, body) => {
+    calls.push([name, body]);
+    if (name === "temu.local.goods.list.retrieve") return { success: true, result: { goodsList: [goods] } };
+    assert.equal(name, "bg.local.goods.sku.list.price.query");
+    return { success: true, result: { openapiGoodsSupplierPriceDTOList: [{ goodsId: 42, openapiSkuSupplierPriceDTOList: [
+      { skuId: 11, supplierPrice: { amount: "54.12", currency: "USD" } },
+      { skuId: 12, supplierPrice: { amount: "99.00", currency: "USD" } },
+    ] }] } };
+  };
+  const snapshot = await readTemuListingSnapshot(request, { goodsId: "42", merchantSku: "STORE-A-12" });
+  assert.deepEqual(calls, [
+    ["temu.local.goods.list.retrieve", { goodsSearchType: "ALL", outSkuSnList: ["STORE-A-12"], pageSize: 10 }],
+    ["bg.local.goods.sku.list.price.query", { querySupplierPriceBaseList: [{ goodsId: 42, skuIdList: [11] }] }],
+  ]);
+  assert.equal(snapshot.status, "active");
+  assert.equal(snapshot.currentQuantity, 0);
+  assert.deepEqual(snapshot.currentPrice, { amount: 54.12, currency: "USD" });
+  assert.equal(snapshot.skuId, "11");
+  assert.ok(snapshot.checkedAt);
+  assert.equal(snapshot.inventorySent, undefined);
+  await assert.rejects(readTemuListingSnapshot(request, { goodsId: "42", skuId: "12", merchantSku: "STORE-A-12" }), /exact listing/);
 });
 
 const connectionString = process.env.CATALOG_MASTER_TEST_DATABASE_URL;
@@ -170,12 +198,45 @@ test("master membership merges safely and channel accounts retain separate Merch
     assert.equal(state.channelMappings.find(row => row.accountId === "temu-second").detectedExisting, false);
     const savedMain = await service.saveMerchantSku(scope, first, "temu-main", detected, actor);
     await assert.rejects(() => service.saveMerchantSku(scope, first, "temu-second", { ...detected, shadowId: savedMain.shadowId }, actor), { statusCode: 404 });
-    await service.saveMerchantSku(scope, first, "temu-second", { merchantSku: firstMaster.masterSku, status: "mapped", remoteIds: {}, mappingSource: "new-master-default" }, actor);
+    await service.saveMerchantSku(scope, first, "temu-second", {
+      merchantSku: "SECOND-SHOP-TEMU-SKU", status: "live", remoteIds: { productId: "temu-product-2", sellerSkuId: "temu-sku-2" }, mappingSource: "existing-verified",
+    }, actor);
     state = await service.read(scope, first, connections);
     assert.equal(state.normalizedMerchantSkuRows.length, 2);
     assert.equal(state.exportFields.Temu_Dealsclick_merchant_sku, "EXISTING-TEMU-SKU");
-    assert.equal(state.exportFields.Temu_SecondLlc_merchant_sku, firstMaster.masterSku);
+    assert.equal(state.exportFields.Temu_SecondLlc_merchant_sku, "SECOND-SHOP-TEMU-SKU");
     assert.equal(state.channelMappings.find(row => row.accountId === "temu-main").sourceProductId, second.id);
+    assert.equal(state.channelMappings.find(row => row.accountId === "temu-main").exportField, "Temu_Dealsclick_merchant_sku");
+    assert.equal(state.channelMappings.find(row => row.accountId === "temu-second").exportField, "Temu_SecondLlc_merchant_sku");
+    assert.deepEqual(await service.readMerchantSku(scope, first.id, "temu-main"), { merchantSku: "EXISTING-TEMU-SKU", remoteIds: { productId: "temu-product-1" } });
+    assert.deepEqual(await service.readMerchantSku(scope, first.id, "temu-second"), {
+      merchantSku: "SECOND-SHOP-TEMU-SKU", remoteIds: { productId: "temu-product-2", sellerSkuId: "temu-sku-2" },
+    });
+    const http = createCatalogMasterHttp({
+      service, scope, readProduct: key => key === first.sku ? first : null, readConnections: () => [],
+      sendCsv: (res, csv) => { res.csv = csv; }, sendJson: (res, status, body) => Object.assign(res, { status, body }),
+    });
+    const byProduct = {}, byAccount = {};
+    const exportUrl = `https://dataplus.test/api/catalog/master-products/${firstMaster.masterSku}/merchant-skus.csv`;
+    await http({ method: "GET" }, byProduct, new URL(exportUrl));
+    await http({ method: "GET" }, byAccount, new URL(`${exportUrl}?format=normalized`));
+    assert.match(byProduct.csv, /Temu_Dealsclick_merchant_sku,Temu_SecondLlc_merchant_sku\n/);
+    assert.match(byProduct.csv, /,EXISTING-TEMU-SKU,SECOND-SHOP-TEMU-SKU/);
+    assert.match(byAccount.csv, /DealsClick,EXISTING-TEMU-SKU,temu-main/);
+    assert.match(byAccount.csv, /Second LLC,SECOND-SHOP-TEMU-SKU,temu-second/);
+    await ensureProductChannelSyncSchema(pool);
+    const at = "2026-12-12T12:30:00.000Z";
+    const fedAt = "2026-12-12T12:35:00.000Z";
+    await recordProductChannelSync(pool, "temu", "temu-main", [{ listingKey: "shared-id", price: 54.12, currency: "USD", quantity: 10, at }]);
+    await recordProductChannelSync(pool, "temu", "temu-main", [{ listingKey: "shared-id", quantity: 0, at: fedAt }]);
+    await recordProductChannelSync(pool, "temu", "temu-second", [{ listingKey: "shared-id", price: 62, currency: "USD", quantity: 31, at }]);
+    await recordProductChannelSync(pool, "temu", "temu-main", [{ listingKey: "shared-id", quantity: 5, at }]);
+    assert.deepEqual(await readProductChannelSync(pool, "temu", "temu-main", ["shared-id"]), {
+      priceSent: { amount: 54.12, currency: "USD", at }, inventorySent: [{ quantity: 0, destination: "", at: fedAt }],
+    });
+    assert.deepEqual(await readProductChannelSync(pool, "temu", "temu-second", ["shared-id"]), {
+      priceSent: { amount: 62, currency: "USD", at }, inventorySent: [{ quantity: 31, destination: "", at }],
+    });
     await pool.query("insert into products values('p3','UNIQUE-SKU','Unique item','Supplier','UNIQUE-SKU','UNIQUE','000000000001','Each',1,10,5,true,false,'{}',null)");
     assert.equal((await service.backfill(scope.tenantId)).target, 1);
     assert.equal((await service.backfill(scope.tenantId, { apply: true, limit: 1, batchSize: 1 })).created, 1);

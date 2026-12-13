@@ -286,6 +286,7 @@ const { DEFAULT_SHIPPING_RULES, normalizeShippingRules, classifyShipping } = req
 const { retiredSupplier, retirementPhysicalQty, retirementLaunchReason, createRetirementService } = require("./lib/supplier-retirement");
 const { productIsMasterInactive } = require("./lib/product-selling-status");
 const { SUPPORTED_CHANNELS: SKU_CHANNELS, channelKey: skuChannelKey, productChannelInactive, setProductChannelStatus } = require("./lib/channel-selling-status");
+const { optionalNumber: channelNumber, recordProductChannelSync, readProductChannelSync, readTemuListingSnapshot } = require("./lib/product-channel-sync");
 const channelDisplayName = (channel) => ({ ebay: "eBay", shopify: "Shopify", walmart: "Walmart", temu: "Temu", whatnot: "Whatnot", tiktok: "TikTok Shop" }[skuChannelKey(channel)] || String(channel || "Channel"));
 const { channelKey: inactiveInventoryChannelKey, requireInventoryChannel } = require("./lib/inactive-channel-inventory");
 const { addProductPayload: buildTemuAddProductPayload, launchFingerprint: temuLaunchFingerprint, launchResult: normalizeTemuLaunchResult, listingForAccount: temuListingForAccount, productLaunchReadiness: temuProductLaunchReadiness } = require("./lib/temu-products");
@@ -27814,6 +27815,7 @@ async function runShopifyVariantPricePushWorkerJob(job = {}, attrs = {}) {
       : `Sending ${prepared.length.toLocaleString()} changed Shopify variant price update${prepared.length === 1 ? "" : "s"}; ${unchanged.length.toLocaleString()} already match.`
   });
   if (!dryRun && prepared.length) {
+    const syncShop = shopifyAdminConfig().shop.toLowerCase();
     const mutation = `
       mutation DataPlusVariantPricePush($productId: ID!, $variants: [ProductVariantsBulkInput!]!, $allowPartialUpdates: Boolean) {
         productVariantsBulkUpdate(productId: $productId, variants: $variants, allowPartialUpdates: $allowPartialUpdates) {
@@ -27842,6 +27844,11 @@ async function runShopifyVariantPricePushWorkerJob(job = {}, attrs = {}) {
           })));
         }
         report.variantsApplied += Array.isArray(result.productVariants) ? result.productVariants.length : Math.max(0, rows.length - userErrors.length);
+        const at = new Date().toISOString();
+        const expectedPrices = new Map(rows.map(row => [row.variantId, Number(row.price)]));
+        await recordProductChannelSync(postgres.getPool(), "shopify", syncShop, (result.productVariants || [])
+          .filter(variant => expectedPrices.get(variant.id) === channelNumber(variant.price))
+          .map(variant => ({ listingKey: variant.id, price: variant.price, at })));
       } catch (error) {
         report.userErrors.push({ productId, message: error.message || String(error) });
       }
@@ -29633,6 +29640,83 @@ function temuLaunchAccount(db = {}, accountId = "") {
   };
 }
 
+async function productChannelSyncDetails(product, channelId, accountId, refresh) {
+  const pool = postgres.getPool();
+  const db = await postgres.readStateFields(["connections", "connectorState"], { fallbackToLegacy: false });
+  const channel = (db.connections || []).find(row => row.id === channelId);
+  if (!channel || channel.settings?.channelEnabled === false || /^(inactive|disabled)$/i.test(channel.status || "")) {
+    throw Object.assign(new Error("This channel is disabled or unavailable."), { statusCode: 404 });
+  }
+  const key = skuChannelKey(channel.name);
+  if (key === "walmart" && walmartIsSettlementOnly(channel.settings)) {
+    return { priceSent: null, inventorySent: [] };
+  }
+  if (key === "temu" && !publicTemuAccounts(db).accounts.some(row => row.id === accountId && row.configured)) {
+    throw Object.assign(new Error("Choose a connected Temu shop."), { statusCode: 404 });
+  }
+  const mapping = await catalogMasterService.readMerchantSku({ tenantId: LEGACY_TENANT, companyId: LEGACY_COMPANY }, product.id, key === "temu" ? accountId : channelId);
+  const mapped = mapping?.remoteIds || {};
+  if (key === "temu") {
+    const listing = product.temuListings?.[accountId] || (product.temuListing?.accountId === accountId ? product.temuListing : {});
+    const nativeListing = listing.goodsId && (!mapped.productId || (
+      String(listing.goodsId) === mapped.productId && (!listing.skuId || !mapped.sellerSkuId || String(listing.skuId) === mapped.sellerSkuId)
+    ));
+    const goodsId = nativeListing ? listing.goodsId : mapped.productId || listing.goodsId;
+    const skuId = (nativeListing ? listing.skuId : "") || mapped.sellerSkuId;
+    const merchantSku = mapping?.merchantSku && mapped.productId ? mapping.merchantSku : listing.merchantSku;
+    const listingKeys = goodsId && merchantSku ? [`${goodsId}:${merchantSku}`] : [];
+    if (goodsId && skuId) listingKeys.push(`${goodsId}:${skuId}`);
+    const recent = await readProductChannelSync(pool, key, accountId, listingKeys);
+    const redisKey = `dataplus:temu-listing:${crypto.createHash("sha256").update(JSON.stringify([accountId, goodsId, skuId, merchantSku])).digest("hex")}`;
+    const cached = goodsId && merchantSku ? await redisCache.getJson(redisKey) : null;
+    if (!refresh) return { ...cached, ...recent };
+    if (!goodsId || !merchantSku) throw Object.assign(new Error("A mapped Temu listing is required to check this shop."), { statusCode: 409 });
+    if (cached && Date.now() - Date.parse(cached.checkedAt) < 60_000) return { ...cached, ...recent };
+    try {
+      const snapshot = await readTemuListingSnapshot((type, payload) => temuRequest(type, payload, {
+        db, accountId, allowErrorResult: true, timeoutMs: 8_500, maxResponseBytes: 512 * 1024,
+      }), { goodsId, skuId, merchantSku });
+      await redisCache.setJson(redisKey, snapshot, 86_400);
+      return { ...snapshot, ...recent };
+    } catch (error) {
+      throw Object.assign(new Error("Temu could not verify the listing for this shop. Check its Merchant SKU and connection."), { statusCode: 502 });
+    }
+  }
+  if (key === "shopify") {
+    const status = await readShopifyStatusMapStore([product.sku, product.shopifyVariantSku, mapping?.merchantSku].filter(Boolean));
+    const shop = status[String(mapping?.merchantSku || "").toLowerCase()] || status[String(product.shopifyVariantSku || "").toLowerCase()] || status[String(product.sku || "").toLowerCase()] || {};
+    const variantId = normalizeShopifyVariantGid(mapped.variantId || shop.shopifyVariantId || product.shopifyVariantId);
+    const exact = Boolean(variantId && (normalizeShopifyVariantGid(shop.shopifyVariantId) === variantId || normalizeShopifyVariantGid(product.shopifyVariantId) === variantId));
+    const observed = normalizeShopifyVariantGid(shop.shopifyVariantId) === variantId ? shop : product;
+    const amount = exact ? channelNumber(observed.shopifyVariantPrice ?? observed.shopifyLivePrice) : null;
+    return {
+      ...await readProductChannelSync(pool, key, shopifyAdminConfig().shop.toLowerCase(), variantId ? [variantId] : []),
+      currentPrice: amount === null ? null : { amount, currency: "" },
+      currentQuantity: exact ? channelNumber(observed.shopifyVariantInventoryQuantity ?? observed.shopifyLiveInventoryQuantity) : null,
+      updatedAt: exact ? observed.shopifyUpdatedAt : "",
+      checkedAt: exact ? observed.shopifySyncedAt : "",
+    };
+  }
+  if (key === "ebay") {
+    const listing = product.ebayListing || {};
+    const exact = listing.listingId || listing.offerId
+      ? (!mapped.listingId || String(listing.listingId) === mapped.listingId) && (!mapped.offerId || String(listing.offerId) === mapped.offerId)
+      : false;
+    const listingKey = mapped.offerId || (exact ? listing.offerId : "") || mapped.listingId || (exact ? listing.listingId : "");
+    const checkedAt = listing.liveVerifiedAt || listing.importedFromEbayAt;
+    const amount = exact && checkedAt ? channelNumber(listing.price) : null;
+    return {
+      ...await readProductChannelSync(pool, key, channelId, listingKey ? [listingKey] : []),
+      currentPrice: amount === null ? null : { amount, currency: listing.currency || "" },
+      currentQuantity: exact && checkedAt ? channelNumber(listing.quantity) : null,
+      checkedAt: exact ? checkedAt : "",
+    };
+  }
+  if (key === "walmart") return getWalmartMarketplace().productSyncDetails(product, mapping);
+  if (key === "tiktok") return getTikTokMarketplace().productSyncDetails(product);
+  return { priceSent: null, inventorySent: [] };
+}
+
 async function saveTemuProductListing(product = {}, listing = {}) {
   const accountId = String(listing.accountId || "").trim();
   if (!accountId) throw new Error("Choose a Temu shop before saving this listing.");
@@ -29783,6 +29867,10 @@ async function runTemuProductLaunchWorkerJob(job = {}) {
       lastError: ""
     };
     await saveTemuProductListing(product, listing);
+    await recordProductChannelSync(postgres.getPool(), "temu", account.id, [{
+      listingKey: `${result.goodsId}:${listing.merchantSku}`, price: built.readiness.draft.price,
+      currency: built.readiness.draft.currency, quantity: built.readiness.draft.quantity, at: launchedAt,
+    }]);
     appendChannelApiLog({ channel: "Temu", transport: "OpenAPI", method: "POST", path: "temu.local.goods.v3.add", operation: "Temu product launch", statusCode: 200, ok: true, jobId: job.id, message: `${payload.sku} submitted as Temu goods ${result.goodsId} for ${account.accountName || account.mallId}.` });
     return persistWorkerImportJob(job, { status: "success", phase: "complete", processedRows: 1, changed: 1, totalRows: 1, progressPercent: 100, finishedAt: launchedAt, message: `${payload.sku} was submitted to ${account.accountName || account.mallId || account.id} for Temu review as goods ${result.goodsId}.`, details: `Merchant SKU ${built.readiness.draft.merchantSku}. Each Temu shop keeps its own listing identity.` });
   } catch (error) {
@@ -30987,6 +31075,12 @@ async function syncEbayPurchaseUnits(db, item, { updatePrice, updateInventory, j
       if (ok) {
         if (row.priceChanged) row.previous.price = row.child.price;
         if (row.quantityChanged) row.previous.quantity = row.child.quantity;
+        await recordProductChannelSync(postgres.getPool(), "ebay", findChannelByName(db, "eBay")?.id, [{
+          listingKey: row.previous.offerId || row.previous.listingId,
+          price: row.priceChanged ? row.child.price : null,
+          quantity: row.quantityChanged ? row.child.quantity : null,
+          currency: base.currency, at: row.previous.lastPriceInventorySyncAt,
+        }]);
       } else errors.push({ sku: row.child.sku, issue });
       rows.push({ sku: row.child.sku, parent_sku: item.sku, status: ok ? 'updated' : 'failed', price: row.child.price, quantity: row.child.quantity, offer_id: row.previous.offerId, listing_id: row.previous.listingId, error: issue });
     }
@@ -31096,6 +31190,18 @@ async function runEbayPriceInventorySyncWorkerJob(job = {}, attrs = {}) {
     for (const batch of batches) {
       const response = await ebayBulkUpdatePriceQuantity(workDb, batch, job.id);
       const responseRows = Array.isArray(response?.responses) ? response.responses : [];
+      const acknowledgements = new Map(responseRows.map(row => [row.sku, row]));
+      const at = new Date().toISOString();
+      await recordProductChannelSync(postgres.getPool(), "ebay", findChannelByName(workDb, "eBay")?.id, batch.flatMap(entry => {
+        const ack = acknowledgements.get(entry.request.sku);
+        if (!ack || !(Number(ack.statusCode) >= 200 && Number(ack.statusCode) < 300) || ack.errors?.length) return [];
+        return [{
+          listingKey: entry.previous.offerId || entry.previous.listingId,
+          price: entry.priceChanged ? entry.config.price : null,
+          quantity: entry.quantityChanged ? entry.config.quantity : null,
+          currency: entry.config.currency, at,
+        }];
+      }));
       for (let index = 0; index < batch.length; index += 1) {
         const entry = batch[index];
         const responseRow = responseRows[index] || {};
@@ -60834,6 +60940,18 @@ async function handleApi(req, res) {
     if (!userCan(authUser, "catalog.products", permission)) return sendJson(res, 403, { error: `Catalog product ${permission} permission is required.` });
   }
   if (!changingOwnPassword && await catalogMasterHttp(req, res, url, authUser)) return;
+
+  if (!changingOwnPassword && req.method === "GET" && parts[0] === "api" && parts[1] === "inventory" && parts[3] === "channel-sync" && parts.length === 4 && postgres.isPostgresEnabled()) {
+    if (!userCan(authUser, "catalog.products", "view")) return sendJson(res, 403, { error: "Catalog product view permission is required." });
+    const product = await postgres.readProductByKey(parts[2]);
+    if (!product) return notFound(res);
+    try {
+      const details = await productChannelSyncDetails(product, url.searchParams.get("channelId"), url.searchParams.get("accountId"), url.searchParams.get("refresh") === "1");
+      return sendJson(res, 200, details);
+    } catch (error) {
+      return sendJson(res, error.statusCode || 503, { error: error.statusCode ? error.message : "Channel activity could not be loaded." });
+    }
+  }
 
   const auditExportManage = url.pathname.match(/^\/api\/warehouse\/audit-range-exports(?:\/([\da-f-]+))?$/i);
   if (auditExportManage) {

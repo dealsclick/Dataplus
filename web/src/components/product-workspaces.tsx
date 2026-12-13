@@ -111,6 +111,7 @@ import type { MasterProductData, ProductSupplierGroup } from "./master-product-p
 import { ProductCloneDialog } from "./product-clone-dialog"
 import { shipmentDisplayValue,trackingUrlForShipment } from "./shipment-links"
 import { TemuProductWorkspace } from "./temu-product-workspace"
+import { ProductChannelSync } from "./product-channel-sync"
 
 type ProductConsolidationPreview = {
   source: { id: string; sku: string; title: string; supplier?: string; image?: string; barcode?: string; mfrPartNumber?: string; uom?: string; uomQty?: number }
@@ -2020,6 +2021,7 @@ function CompleteProductWorkspace({ product, sku, channels, onBack, onUpdated, i
             </AlertDescription>
           </Alert>
           <ProductPricePolicy sku={productSku} channel={channel} />
+          {key !== "temu" && <ProductChannelSync sku={productSku} channelId={channel.id} />}
           <ProductChannelPanel channel={channel} product={product} section={section} values={values} onEditEbay={key === "ebay" ? () => setEbayEditorOpen(true) : undefined} channelMappings={channelMappings} onMappingSaved={setChannelMappings} />
           {key !== "temu" && <ChannelMerchantSkus sku={productSku} channelId={channel.id} data={channelMappings} onSaved={setChannelMappings} />}
           <Collapsible className="grid min-w-0 gap-3">

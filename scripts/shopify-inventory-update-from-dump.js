@@ -6,6 +6,7 @@ const { Pool } = require("pg");
 const { productIsMasterInactive } = require("../lib/product-selling-status");
 const { productChannelInactive } = require("../lib/channel-selling-status");
 const { replenishableSafeguard, resolveReplenishableInventory } = require("../lib/replenishable-inventory");
+const { recordProductChannelSync } = require("../lib/product-channel-sync");
 
 const ROOT = path.join(__dirname, "..");
 const ENV_FILE = path.join(ROOT, ".env");
@@ -818,6 +819,8 @@ async function main() {
 
   if (apply && updates.length) {
     const reference = `dataplus://shopify-inventory/${new Date().toISOString().slice(0, 10)}`;
+    const receiptPool = process.env.DATABASE_URL ? new Pool({ connectionString: process.env.DATABASE_URL }) : null;
+    const shop = String(process.env.SHOPIFY_STORE_DOMAIN || "").trim().toLowerCase();
     const updatesByLocation = new Map();
     for (const update of updates) updatesByLocation.set(update.locationId || locationId, [...(updatesByLocation.get(update.locationId || locationId) || []), update]);
     for (const [targetLocationId, locationUpdates] of updatesByLocation) for (let index = 0; index < locationUpdates.length; index += batchSize) {
@@ -833,12 +836,19 @@ async function main() {
       const userErrors = result.userErrors || [];
       if (userErrors.length) {
         report.errors.push(...userErrors.map((error) => ({ batch: `${index + 1}-${index + batch.length}`, error })));
-      } else {
+      } else if (result.inventoryAdjustmentGroup) {
         report.variantsApplied += batch.length;
+        const at = new Date().toISOString();
+        await recordProductChannelSync(receiptPool, "shopify", shop, batch.map(row => ({
+          listingKey: row.variantId, quantity: row.quantity, destination: targetLocationId, at,
+        })));
+      } else {
+        report.errors.push({ locationId: targetLocationId, batch: `${index + 1}-${index + batch.length}`, error: "Shopify did not acknowledge the inventory update." });
       }
       process.stderr.write(`Applied ${report.variantsApplied}/${updates.length}\r`);
     }
     process.stderr.write("\n");
+    await receiptPool?.end();
   }
 
   fs.writeFileSync(reportPath, JSON.stringify({ ...report, updates: updates.slice(0, 1000), missingProducts }, null, 2));

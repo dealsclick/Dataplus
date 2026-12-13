@@ -314,7 +314,7 @@ async function main() {
   assert.equal(projected[0].mappings.ebay.categoryId, '123', 'eBay mapping stays unchanged');
   assert.equal(categoryRows[0].mappings.walmart, undefined, 'projection must not mutate the shared category cache');
   const serverSource = fs.readFileSync(path.join(__dirname, '../server.js'), 'utf8');
-  const appSource = fs.readFileSync(path.join(__dirname, '../web/src/App.tsx'), 'utf8');
+  const appSource = fs.readFileSync(path.join(__dirname, '../web/src/components/order-workspaces.tsx'), 'utf8');
   assert.match(serverSource, /workerPayload,feedId.*product-datadump/s, 'datadump freshness is scoped to the universal DataWarehouse feed');
   assert.match(serverSource, /matchSelectionPage[\s\S]{0,900}keysOnly:\s*true/, 'bulk launch selection must not project complete catalog records');
   assert.match(marketplaceSource, /saveIncomingOrder\(mapOrder\(raw\), \{ existingRefresh: true \}\)/, 'targeted and scheduled status refreshes use the bounded existing-order save path');

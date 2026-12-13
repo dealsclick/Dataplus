@@ -15,6 +15,7 @@ const { parseSearchTerms } = require("./lib/multi-search");
 const { recordDatabaseQuery } = require("./lib/performance-context");
 const { normalizeSequentialReturnNumbers, returnSlugBase } = require("./lib/return-identifiers");
 const { barcodeIdentityKeys } = require("./lib/barcode-identifiers");
+const { ensureProductChannelSyncSchema } = require("./lib/product-channel-sync");
 const {
   LEGACY_COMPANY_ID,
   LEGACY_COMPANY_NUMBER,
@@ -28,7 +29,7 @@ let relationalSchemaReady = false;
 let relationalSchemaPromise = null;
 let returnsWorkspaceSummaryCache = null;
 const RELATIONAL_SCHEMA_VERSION = "2026-10-29-shipping-report-facts-v1";
-const RUNTIME_SCHEMA_ENSURES_VERSION = "2026-12-11-warehouse-package-scans-v1";
+const RUNTIME_SCHEMA_ENSURES_VERSION = "2026-12-12-product-channel-sync-v1";
 
 function getDatabaseUrl() {
   const databaseUrl = process.env.DATABASE_URL || "";
@@ -556,6 +557,7 @@ async function initRelationalSchema() {
             await ensureSupplierCoverageRebuildSchema(client);
             await ensureAuditRangeExportSchema(client);
             await ensureWarehousePackageScanSchema(client);
+            await ensureProductChannelSyncSchema(client);
             await client.query(
               "insert into schema_migrations (name) values ($1) on conflict (name) do nothing",
               [RUNTIME_SCHEMA_ENSURES_VERSION]
@@ -2908,6 +2910,7 @@ async function initRelationalSchema() {
       await ensureOutboundAuditSchema(client);
       await ensureAuditRangeExportSchema(client);
       await ensureWarehousePackageScanSchema(client);
+      await ensureProductChannelSyncSchema(client);
       await ensureProductShadowSkuSchema(client);
       await ensureReturnWorkspaceSchema(client);
       await client.query(

@@ -14,6 +14,7 @@ import type { ChannelConnection, ImportJob, ProductItem, TemuProductListing } fr
 import { Field } from "./app-ui"
 import { ChannelMerchantSkus } from "./master-product-panel"
 import type { MasterProductData } from "./master-product-panel"
+import { ProductChannelSync } from "./product-channel-sync"
 
 type TemuAccount = {
   id: string
@@ -85,6 +86,7 @@ export function TemuProductWorkspace({ channel, product, channelMappings, onMapp
   const mappedMerchantSku = mappedListing && listing && mappedListing.goodsId === listing.goodsId &&
     (!mappedListing.skuId || !listing.skuId || mappedListing.skuId === listing.skuId)
     ? mappedListing.merchantSku : undefined
+  const existingMerchantSku = mappedMerchantSku || (listing?.goodsId ? storedListing?.merchantSku || listing.merchantSku : undefined)
 
   useEffect(() => {
     let live = true
@@ -106,8 +108,9 @@ export function TemuProductWorkspace({ channel, product, channelMappings, onMapp
   useEffect(() => {
     if (!accountId || !sku) return
     let live = true
+    const controller = new AbortController()
     setLoading(true)
-    api<TemuPreview>(`/api/temu/products/${encodeURIComponent(sku)}/readiness?accountId=${encodeURIComponent(accountId)}`)
+    api<TemuPreview>(`/api/temu/products/${encodeURIComponent(sku)}/readiness?accountId=${encodeURIComponent(accountId)}`, { signal: controller.signal })
       .then((result) => {
         if (!live) return
         setPreview(result)
@@ -115,7 +118,7 @@ export function TemuProductWorkspace({ channel, product, channelMappings, onMapp
       })
       .catch((error) => { if (live) toast.error(error instanceof Error ? error.message : "Unable to check Temu readiness.") })
       .finally(() => { if (live) setLoading(false) })
-    return () => { live = false }
+    return () => { live = false; controller.abort() }
   }, [accountId, sku])
 
   function payload() {
@@ -123,7 +126,7 @@ export function TemuProductWorkspace({ channel, product, channelMappings, onMapp
       sku,
       accountId,
       draft: {
-        merchantSku: (mappedMerchantSku || draft.merchantSku).trim(),
+        merchantSku: (existingMerchantSku || draft.merchantSku).trim(),
         price: Number(draft.price || 0),
         listPrice: Number(draft.listPrice || 0),
         quantity: Math.max(0, Math.floor(Number(draft.quantity || 0) || 0)),
@@ -183,7 +186,7 @@ export function TemuProductWorkspace({ channel, product, channelMappings, onMapp
             {product.defaultImage && <a href={product.defaultImage} target="_blank" rel="noreferrer" className="block overflow-hidden rounded-md border bg-muted"><img src={product.defaultImage} alt={product.title || sku} className="aspect-square w-full object-contain" /></a>}
           </div>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            <Field label="Merchant SKU"><Input value={mappedMerchantSku || draft.merchantSku} readOnly={Boolean(mappedMerchantSku)} onChange={(event) => setDraft((current) => ({ ...current, merchantSku: event.target.value }))} /></Field>
+            <Field label="Merchant SKU"><Input value={existingMerchantSku || draft.merchantSku} readOnly={Boolean(existingMerchantSku)} onChange={(event) => setDraft((current) => ({ ...current, merchantSku: event.target.value }))} /></Field>
             <Field label="Selling price"><Input type="number" min="0" step="0.01" value={draft.price} onChange={(event) => setDraft((current) => ({ ...current, price: event.target.value }))} /></Field>
             <Field label="List price"><Input type="number" min="0" step="0.01" value={draft.listPrice} onChange={(event) => setDraft((current) => ({ ...current, listPrice: event.target.value }))} /></Field>
             <Field label="Launch quantity"><Input type="number" min="0" step="1" value={draft.quantity} onChange={(event) => setDraft((current) => ({ ...current, quantity: event.target.value }))} /></Field>
@@ -205,6 +208,7 @@ export function TemuProductWorkspace({ channel, product, channelMappings, onMapp
         {!launchEnabled && <p className="text-right text-xs text-amber-600">Enable Launch listings in Temu Channel Settings before publishing.</p>}
       </CardContent>
     </Card>
+    {accountId && <ProductChannelSync key={JSON.stringify([accountId, listing?.goodsId, mappedMerchantSku || listing?.merchantSku])} sku={sku} channelId={channel.id} accountId={accountId} canCheck={Boolean(listing?.goodsId)} />}
     {accountId && onMappingSaved && <ChannelMerchantSkus key={accountId} sku={sku} channelId={channel.id} accountId={accountId} data={channelMappings || null} onSaved={onMappingSaved} />}
     <div className="flex justify-end"><Button variant="link" asChild><a href="/channels?channel=Temu&tab=connection">Manage Temu shops <ExternalLink className="size-4" /></a></Button></div>
   </div>
