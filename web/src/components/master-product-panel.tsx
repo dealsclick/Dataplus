@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useId, useState } from "react"
 import { CheckCircle2, Download, Link2, Loader2, Search, X } from "lucide-react"
 import { toast } from "sonner"
 
@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -58,6 +59,7 @@ export type MerchantSkuMapping = {
   accountStatus: string
   merchantSku: string
   remoteIds: Record<string, string>
+  unitsPerPack?: number | null
   status: "draft" | "mapped" | "live" | "inactive" | "needs_review"
   mappingSource: string
   sourceProductId?: string
@@ -109,14 +111,18 @@ function remoteIdentity(ids: Record<string, string>) {
 }
 
 export function MerchantSkuCard({ sku, mapping, onSaved }: { sku: string; mapping: MerchantSkuMapping; onSaved: (data: MasterProductData) => void }) {
+  const inputId = useId()
+  const isTemu = mapping.channelKey === "temu"
   const [merchantSku, setMerchantSku] = useState(mapping.merchantSku)
   const [status, setStatus] = useState(mapping.status)
   const [saving, setSaving] = useState(false)
+  const [units, setUnits] = useState(String(mapping.unitsPerPack ?? ""))
 
   useEffect(() => {
     setMerchantSku(mapping.merchantSku)
     setStatus(mapping.status)
-  }, [mapping.merchantSku, mapping.status])
+    setUnits(String(mapping.unitsPerPack ?? ""))
+  }, [mapping.merchantSku, mapping.status, mapping.unitsPerPack])
 
   const save = async () => {
     setSaving(true)
@@ -130,6 +136,7 @@ export function MerchantSkuCard({ sku, mapping, onSaved }: { sku: string; mappin
           remoteIds: mapping.remoteIds,
           mappingSource: merchantSku.trim() === mapping.merchantSku ? mapping.mappingSource : "manual",
           sourceProductId: mapping.sourceProductId,
+          ...(isTemu ? { unitsPerPack: units } : {}),
         }),
       })
       onSaved(result)
@@ -156,8 +163,8 @@ export function MerchantSkuCard({ sku, mapping, onSaved }: { sku: string; mappin
       {mapping.mappingSource === "conflicting-listings" && <p className="text-sm text-muted-foreground">This account has multiple listings for this product. Verify the Merchant SKU before saving a mapping.</p>}
       <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_180px_auto] md:items-end">
         <div className="grid gap-1.5">
-          <Label htmlFor={`merchant-sku-${mapping.accountId}`}>Merchant SKU</Label>
-          <Input id={`merchant-sku-${mapping.accountId}`} value={merchantSku} onChange={(event) => setMerchantSku(event.target.value)} placeholder="Channel-facing SKU" />
+          <Label htmlFor={inputId}>Merchant SKU</Label>
+          <Input id={inputId} value={merchantSku} onChange={(event) => setMerchantSku(event.target.value)} placeholder="Channel-facing SKU" />
         </div>
         <div className="grid gap-1.5">
           <Label>Mapping status</Label>
@@ -176,6 +183,10 @@ export function MerchantSkuCard({ sku, mapping, onSaved }: { sku: string; mappin
           {saving ? <Loader2 className="size-4 animate-spin" /> : <Link2 className="size-4" />} Save mapping
         </Button>
       </div>
+      {isTemu && <div className="grid max-w-44 gap-1.5">
+        <Label htmlFor={`${inputId}-units`}>Units per sale</Label>
+        <Input id={`${inputId}-units`} type="number" min={1} step={1} value={units} onChange={event => setUnits(event.target.value)} />
+      </div>}
       <div className="grid gap-2 rounded-md border bg-muted/20 p-3 text-xs sm:grid-cols-2">
         <div className="min-w-0"><span className="font-medium">Remote identity</span><p className="mt-1 break-all text-muted-foreground">{remoteIdentity(mapping.remoteIds)}</p></div>
         <div className="min-w-0"><span className="font-medium">Export field</span><p className="mt-1 break-all font-mono text-muted-foreground">{mapping.exportField || "Assigned after save"}</p></div>
@@ -184,8 +195,58 @@ export function MerchantSkuCard({ sku, mapping, onSaved }: { sku: string; mappin
   </Card>
 }
 
-export function ChannelMerchantSkus({ sku, channelId, accountId, data, onSaved }: {
-  sku: string; channelId: string; accountId?: string; data: MasterProductData | null; onSaved: (data: MasterProductData) => void
+function AddTemuVariant({ sku, accountId, onSaved }: {
+  sku: string; accountId: string; onSaved: (data: MasterProductData) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const id = useId()
+
+  return <Dialog open={open} onOpenChange={value => { if (!saving) setOpen(value) }}>
+    <DialogTrigger asChild><Button size="sm" variant="outline">Add listing variant</Button></DialogTrigger>
+    <DialogContent className="max-h-[90dvh] overflow-y-auto">
+      <DialogHeader>
+        <DialogTitle>Add a Temu listing variant</DialogTitle>
+        <DialogDescription>Save the existing Temu variant to this shop in DataPlus.</DialogDescription>
+      </DialogHeader>
+      <form className="grid gap-4" onSubmit={async event => {
+        event.preventDefault()
+        const values = new FormData(event.currentTarget)
+        setSaving(true)
+        try {
+          const mapped = await requestCatalogGroup<MasterProductData>(`/api/catalog/master-products/${encodeURIComponent(sku)}/merchant-skus/${encodeURIComponent(accountId)}`, {
+            method: "PUT",
+            body: JSON.stringify({
+              addVariant: true,
+              merchantSku: values.get("merchantSku"),
+              unitsPerPack: values.get("unitsPerPack"),
+              remoteIds: { productId: values.get("goodsId"), sellerSkuId: values.get("skuId") },
+              status: "mapped",
+            }),
+          })
+          onSaved(mapped)
+          setOpen(false)
+          toast.success("Temu listing variant saved in DataPlus.")
+        } catch (error) {
+          toast.error(error instanceof Error ? error.message : "Unable to save the Temu listing variant.")
+        } finally {
+          setSaving(false)
+        }
+      }}>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid gap-1.5"><Label htmlFor={`${id}-merchant`}>Merchant SKU</Label><Input id={`${id}-merchant`} name="merchantSku" required maxLength={160} /></div>
+          <div className="grid gap-1.5"><Label htmlFor={`${id}-units`}>Units per sale</Label><Input id={`${id}-units`} name="unitsPerPack" type="number" min={1} step={1} required /></div>
+          <div className="grid gap-1.5"><Label htmlFor={`${id}-goods`}>Temu goods ID</Label><Input id={`${id}-goods`} name="goodsId" inputMode="numeric" pattern="[0-9]+" maxLength={32} required /></div>
+          <div className="grid gap-1.5"><Label htmlFor={`${id}-sku`}>Temu SKU ID</Label><Input id={`${id}-sku`} name="skuId" inputMode="numeric" pattern="[0-9]+" maxLength={32} required /></div>
+        </div>
+        <DialogFooter><Button type="submit" disabled={saving}>{saving && <Loader2 className="size-4 animate-spin" />}Save variant</Button></DialogFooter>
+      </form>
+    </DialogContent>
+  </Dialog>
+}
+
+export function ChannelMerchantSkus({ sku, channelId, accountId, data, onSaved, canAddVariant = false }: {
+  sku: string; channelId: string; accountId?: string; data: MasterProductData | null; onSaved: (data: MasterProductData) => void; canAddVariant?: boolean
 }) {
   const mappings = (data?.channelMappings || []).filter((mapping) => mapping.accountId === (accountId || channelId))
   if (!mappings.length) return null
@@ -193,6 +254,7 @@ export function ChannelMerchantSkus({ sku, channelId, accountId, data, onSaved }
   return <Collapsible className="grid min-w-0 gap-3">
     <div className="flex flex-wrap items-center gap-2">
       <CollapsibleTrigger asChild><Button size="sm" variant="outline"><Link2 className="size-4" /> Manage Merchant SKU mapping</Button></CollapsibleTrigger>
+      {canAddVariant && accountId && <AddTemuVariant sku={sku} accountId={accountId} onSaved={onSaved} />}
     </div>
     <CollapsibleContent className="grid gap-3 data-[state=closed]:hidden">
       {mappings.map((mapping) => <MerchantSkuCard key={`${mapping.accountId}-${mapping.shadowId}`} sku={sku} mapping={mapping} onSaved={onSaved} />)}

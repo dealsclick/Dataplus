@@ -20,10 +20,10 @@ function priceLabel(price?: Price | null) {
   return price ? [price.currency, price.amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })].filter(Boolean).join(" ") : "Unavailable"
 }
 
-export function ProductChannelSync({ sku, channelId, accountId, canCheck = false }: {
-  sku: string; channelId: string; accountId?: string; canCheck?: boolean
+export function ProductChannelSync({ sku, channelId, accountId, shadowId, canCheck = false }: {
+  sku: string; channelId: string; accountId?: string; shadowId?: string; canCheck?: boolean
 }) {
-  const query = new URLSearchParams({ channelId, ...(accountId ? { accountId } : {}) })
+  const query = new URLSearchParams({ channelId, ...(accountId ? { accountId } : {}), ...(shadowId ? { shadowId } : {}) })
   const endpoint = `/api/inventory/${encodeURIComponent(sku)}/channel-sync?${query}`
   const [result, setResult] = useState<{ endpoint: string; data?: ChannelActivity; error?: string }>({ endpoint: "" })
   const [check, setCheck] = useState({ endpoint: "", attempt: 0 })

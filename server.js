@@ -112,6 +112,7 @@ const catalogMasterHttp = createCatalogMasterHttp({
   service: catalogMasterService,
   readProduct: (key) => postgres.readProductByKey(key),
   readConnections: readCatalogMasterConnections,
+  verifyListingVariant: verifyTemuCatalogListingVariant,
   parseBody,
   sendJson,
   sendCsv,
@@ -29640,7 +29641,35 @@ function temuLaunchAccount(db = {}, accountId = "") {
   };
 }
 
-async function productChannelSyncDetails(product, channelId, accountId, refresh) {
+async function verifyTemuCatalogListingVariant(accountId, body) {
+  const { productId, sellerSkuId } = body.remoteIds || {};
+  const merchantSku = String(body.merchantSku || "").trim();
+  const unitsPerPack = Number(body.unitsPerPack);
+  if (!merchantSku || merchantSku.length > 160 || !/^[1-9]\d*$/.test(String(productId || "")) ||
+    !/^[1-9]\d*$/.test(String(sellerSkuId || "")) || !["number", "string"].includes(typeof body.unitsPerPack) ||
+    !Number.isSafeInteger(unitsPerPack) || unitsPerPack < 1) {
+    throw Object.assign(new Error("Enter the existing Temu goods ID, SKU ID, Merchant SKU, and units per sale."), { statusCode: 400 });
+  }
+  const db = await postgres.readStateFields(["connections", "connectorState"], { fallbackToLegacy: false });
+  requireEnabledChannel(db, "Temu");
+  if (!publicTemuAccounts(db).accounts.some(account => account.id === accountId && account.configured)) {
+    throw Object.assign(new Error("Choose a connected Temu shop."), { statusCode: 404 });
+  }
+  let observed;
+  try {
+    observed = await readTemuListingSnapshot((type, payload) => temuRequest(type, payload, {
+      db, accountId, allowErrorResult: true, timeoutMs: 8_500, maxResponseBytes: 512 * 1024,
+    }), { goodsId: productId, skuId: sellerSkuId, merchantSku });
+  } catch (error) {
+    throw Object.assign(new Error("Temu did not verify the Merchant SKU and variant IDs for this shop."), { statusCode: 422 });
+  }
+  if (observed.unitsPerPack !== null && observed.unitsPerPack !== unitsPerPack) {
+    throw Object.assign(new Error(`Temu reports ${observed.unitsPerPack} units per sale for this variant.`), { statusCode: 409 });
+  }
+  return { ...body, merchantSku, unitsPerPack, status: observed.status === "active" ? "live" : observed.status === "inactive" ? "inactive" : "mapped", mappingSource: "existing-verified" };
+}
+
+async function productChannelSyncDetails(product, channelId, accountId, refresh, shadowId = "") {
   const pool = postgres.getPool();
   const db = await postgres.readStateFields(["connections", "connectorState"], { fallbackToLegacy: false });
   const channel = (db.connections || []).find(row => row.id === channelId);
@@ -29654,10 +29683,11 @@ async function productChannelSyncDetails(product, channelId, accountId, refresh)
   if (key === "temu" && !publicTemuAccounts(db).accounts.some(row => row.id === accountId && row.configured)) {
     throw Object.assign(new Error("Choose a connected Temu shop."), { statusCode: 404 });
   }
-  const mapping = await catalogMasterService.readMerchantSku({ tenantId: LEGACY_TENANT, companyId: LEGACY_COMPANY }, product.id, key === "temu" ? accountId : channelId);
+  const mapping = await catalogMasterService.readMerchantSku({ tenantId: LEGACY_TENANT, companyId: LEGACY_COMPANY }, product.id, key === "temu" ? accountId : channelId, shadowId);
+  if (shadowId && !mapping) throw Object.assign(new Error("This listing variant is unavailable for the selected account."), { statusCode: 404 });
   const mapped = mapping?.remoteIds || {};
   if (key === "temu") {
-    const listing = product.temuListings?.[accountId] || (product.temuListing?.accountId === accountId ? product.temuListing : {});
+    const listing = shadowId ? {} : product.temuListings?.[accountId] || (product.temuListing?.accountId === accountId ? product.temuListing : {});
     const nativeListing = listing.goodsId && (!mapped.productId || (
       String(listing.goodsId) === mapped.productId && (!listing.skuId || !mapped.sellerSkuId || String(listing.skuId) === mapped.sellerSkuId)
     ));
@@ -60946,7 +60976,7 @@ async function handleApi(req, res) {
     const product = await postgres.readProductByKey(parts[2]);
     if (!product) return notFound(res);
     try {
-      const details = await productChannelSyncDetails(product, url.searchParams.get("channelId"), url.searchParams.get("accountId"), url.searchParams.get("refresh") === "1");
+      const details = await productChannelSyncDetails(product, url.searchParams.get("channelId"), url.searchParams.get("accountId"), url.searchParams.get("refresh") === "1", url.searchParams.get("shadowId") || "");
       return sendJson(res, 200, details);
     } catch (error) {
       return sendJson(res, error.statusCode || 503, { error: error.statusCode ? error.message : "Channel activity could not be loaded." });

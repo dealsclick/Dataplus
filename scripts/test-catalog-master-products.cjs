@@ -77,7 +77,7 @@ test("exports use channel Merchant SKU fields and disambiguate multiple accounts
 
 test("Temu observations verify the exact goods and SKU even when an account has not saved the SKU ID yet", async () => {
   const goods = { goodsId: "42", goodsStatus: "ACTIVE", goodsStatusChangeTime: 1760000000000,
-    skuInfoList: [{ skuId: 11, skuSn: "STORE-A-12", stock: 0 }] };
+    skuInfoList: [{ skuId: 11, skuSn: "STORE-A-12", stock: 0, specList: [{ parentSpecName: "Quantity", specName: "Pack of 12" }] }] };
   const calls = [];
   const request = async (name, body) => {
     calls.push([name, body]);
@@ -95,6 +95,7 @@ test("Temu observations verify the exact goods and SKU even when an account has 
   ]);
   assert.equal(snapshot.status, "active");
   assert.equal(snapshot.currentQuantity, 0);
+  assert.equal(snapshot.unitsPerPack, 12);
   assert.deepEqual(snapshot.currentPrice, { amount: 54.12, currency: "USD" });
   assert.equal(snapshot.skuId, "11");
   assert.ok(snapshot.checkedAt);
@@ -224,6 +225,40 @@ test("master membership merges safely and channel accounts retain separate Merch
     assert.match(byProduct.csv, /,EXISTING-TEMU-SKU,SECOND-SHOP-TEMU-SKU/);
     assert.match(byAccount.csv, /DealsClick,EXISTING-TEMU-SKU,temu-main/);
     assert.match(byAccount.csv, /Second LLC,SECOND-SHOP-TEMU-SKU,temu-second/);
+    const eachInput = { merchantSku: "EXISTING-TEMU-SKU", remoteIds: { productId: "101", sellerSkuId: "201" }, unitsPerPack: 1 };
+    const each = await service.saveMerchantSku(scope, first, "temu-main", eachInput, actor);
+    assert.equal(each.shadowId, savedMain.shadowId, "A verified variant upgrades the exact old mapping");
+    const packInput = { addVariant: true, merchantSku: "EXISTING-TEMU-SKU-4PC", remoteIds: { productId: "101", sellerSkuId: "204" }, unitsPerPack: 4, status: "live" };
+    const verifyCalls = [];
+    const edit = createCatalogMasterHttp({
+      service, scope, readProduct: () => first, readConnections: () => [],
+      parseBody: req => req.body, sendJson: (res, status, body) => Object.assign(res, { status, body }),
+      verifyListingVariant: async (accountId, body) => {
+        verifyCalls.push({ accountId, body });
+        return { ...body, status: "live", mappingSource: "existing-verified" };
+      },
+    });
+    const added = {};
+    await edit({ method: "PUT", body: packInput }, added, new URL(`https://dataplus.test/api/catalog/master-products/${first.sku}/merchant-skus/temu-main`), { id: actor });
+    assert.equal(added.status, 200);
+    assert.deepEqual(verifyCalls, [{ accountId: "temu-main", body: packInput }]);
+    const pack = added.body.channelMappings.find(row => row.merchantSku === packInput.merchantSku);
+    assert.notEqual(pack.shadowId, each.shadowId, "A second variant in the same shop gets a separate shadow");
+    assert.equal((await service.saveMerchantSku(scope, first, "temu-main", packInput, actor)).shadowId, pack.shadowId);
+    await assert.rejects(service.saveMerchantSku(scope, first, "temu-main", { ...packInput, unitsPerPack: 5 }, actor), { statusCode: 409 });
+    await assert.rejects(service.saveMerchantSku(scope, first, "temu-main", { ...packInput, merchantSku: "DIFFERENT" }, actor), { statusCode: 409 });
+    await assert.rejects(service.saveMerchantSku(scope, first, "temu-main", { merchantSku: "DRAFT" }, actor), { statusCode: 409 });
+    await assert.rejects(service.saveMerchantSku(scope, first, "temu-main", { ...packInput, unitsPerPack: 1.5 }, actor), { statusCode: 400 });
+    await assert.rejects(service.readMerchantSku(scope, second.id, "temu-main"), { statusCode: 409 });
+    assert.deepEqual(await service.readMerchantSku(scope, second.id, "temu-main", pack.shadowId), { merchantSku: packInput.merchantSku, remoteIds: packInput.remoteIds });
+    assert.equal(await service.readMerchantSku(scope, first.id, "temu-second", pack.shadowId), null);
+    assert.equal(await service.readMerchantSku({ ...scope, companyId: "other-company" }, first.id, "temu-main", pack.shadowId), null);
+    await http({ method: "GET" }, byProduct, new URL(exportUrl));
+    await http({ method: "GET" }, byAccount, new URL(`${exportUrl}?format=normalized`));
+    assert.match(byProduct.csv, /Temu_Dealsclick_Each_merchant_sku/);
+    assert.match(byProduct.csv, /Temu_Dealsclick_Pack_4_merchant_sku/);
+    assert.match(byAccount.csv, /DealsClick,EXISTING-TEMU-SKU,temu-main,1,101,201/);
+    assert.match(byAccount.csv, /DealsClick,EXISTING-TEMU-SKU-4PC,temu-main,4,101,204/);
     await ensureProductChannelSyncSchema(pool);
     const at = "2026-12-12T12:30:00.000Z";
     const fedAt = "2026-12-12T12:35:00.000Z";
