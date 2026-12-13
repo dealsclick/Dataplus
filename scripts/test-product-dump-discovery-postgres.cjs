@@ -52,9 +52,14 @@ async function main() {
     { id: "feed-conflict-a", sku: "DP-FEED-REVIEW-A", barcode: "039800016874", mfrPartNumber: "EN92", active: true },
     { id: "feed-conflict-b", sku: "DP-FEED-REVIEW-B", barcode: "039800016874", mfrPartNumber: "EN92", active: true },
   ];
-  await db.upsertProductsFromState([originalMaster, ...conflict], { insertOnly: true });
+  await db.upsertProductsFromState([originalMaster], { insertOnly: true });
   const originalIdentity = await service.ensure(scope, originalMaster, "test");
-  for (const item of conflict) await service.ensure(scope, item, "test");
+  // Preexisting conflicting memberships from before automatic assignment.
+  for (const item of conflict) {
+    await db.getPool().query("insert into products(product_id,sku,barcode,mfr_part_number,active) values($1,$2,$3,$4,true)",
+      [item.id,item.sku,item.barcode,item.mfrPartNumber]);
+    await service.ensure(scope, item, "test");
+  }
   const conn = { id: "feed-ebay-test", name: "eBay", connected: true };
   await service.read(scope, originalMaster, [conn]);
   await service.saveMerchantSku(scope, originalMaster, conn.id, {
@@ -100,14 +105,16 @@ async function main() {
     assert.equal(assignedSku?.remoteId, originalIdentity.masterSku, JSON.stringify(fast));
     assert.notEqual(fast.find(row => row.sku === standaloneSku && row.remoteId)?.remoteId, originalIdentity.masterSku);
     assert.ok(fast.some(row => row.status === "remote_id_review" && row.sourceSkus.includes(conflictAlt)));
+    const conflictId = fast.find(row => row.status === "remote_id_assigned" && row.sku === conflictAlt)?.remoteId;
+    assert.match(conflictId, /^DP\d+$/);
+    for (const item of conflict) assert.notEqual((await service.lookup(scope, { productId: item.id })).masterSku, conflictId);
     const savedGroup = await service.readSupplierGroup(scope, (await db.readProductByKey(siblingSku)).id);
     assert.ok(savedGroup.members.some(row => row.existingProductSku === siblingSku));
     for (const [sku, field, expected] of [[inactiveSku, "active", false], [discontinuedSku, "toBeDiscontinued", true]]) {
       const product = await db.readProductByKey(sku);
-      if (product) {
-        assert.equal(product[field], expected);
-        assert.deepEqual(await service.lookup(scope, { productId: product.id }), { masterSku: originalIdentity.masterSku });
-      }
+      assert.ok(product);
+      assert.equal(product[field], expected);
+      assert.deepEqual(await service.lookup(scope, { productId: product.id }), { masterSku: originalIdentity.masterSku });
     }
     const storedArchived = [
       { id: "feed-stored-inactive", sku: "DP-FEED-STORED-INACTIVE", active: false },
@@ -121,6 +128,12 @@ async function main() {
       assert.equal(saved.active, item.active);
       if (item.toBeDiscontinued) assert.equal(saved.toBeDiscontinued, true);
     }
+    const nonDatadump = { id: "stored-manual-inactive", sku: "MANUAL-INACTIVE", active: false, status: "Inactive" };
+    await db.upsertProductsFromState([nonDatadump]);
+    const manualId = (await service.lookup(scope, { productId: nonDatadump.id })).masterSku;
+    assert.match(manualId, /^DP\d+$/);
+    await db.upsertProductsFromState([{ ...nonDatadump, active: true, status: "Active" }]);
+    assert.deepEqual(await service.lookup(scope, { productId: nonDatadump.id }), { masterSku: manualId });
     assert.equal((await db.readProductByKey(sourceSku)).title, originalMaster.title);
     assert.deepEqual(await service.readMerchantSku(scope, originalMaster.id, conn.id), {
       merchantSku: "PRESERVE-THIS-SKU", remoteIds: { listingId: "555" },

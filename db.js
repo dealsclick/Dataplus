@@ -17,7 +17,7 @@ const { normalizeSequentialReturnNumbers, returnSlugBase } = require("./lib/retu
 const { barcodeIdentityKeys } = require("./lib/barcode-identifiers");
 const { ensureProductChannelSyncSchema } = require("./lib/product-channel-sync");
 const { createCatalogMasterService } = require("./lib/catalog-master-products");
-const { assignDatadumpRemoteIds } = require("./lib/catalog-remote-id-conversion");
+const { lockUnassignedCatalogProducts, assignProductRemoteIds } = require("./lib/catalog-remote-id-conversion");
 const {
   LEGACY_COMPANY_ID,
   LEGACY_COMPANY_NUMBER,
@@ -16594,10 +16594,21 @@ async function readExistingProductSkus(skus = []) {
 }
 
 async function upsertProductsFromState(items = [], options = {}) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await writeProductsFromState(items, options);
+    } catch (error) {
+      if (attempt >= 3 || !["40001", "40P01", "55P03"].includes(error.code)) throw error;
+      await new Promise(resolve => setTimeout(resolve, 100 * attempt));
+    }
+  }
+}
+
+async function writeProductsFromState(items, options) {
   const pool = getPool();
   if (!pool) return { enabled: false, products: 0, inserted: 0, vendors: 0, identifiers: 0, offers: 0 };
   await initRelationalSchema();
-  if (options.datadumpRemoteIds) await catalogMasterService.init();
+  await catalogMasterService.init();
   const client = await pool.connect();
   const productsById = new Map();
   const vendorMap = new Map();
@@ -16631,12 +16642,13 @@ async function upsertProductsFromState(items = [], options = {}) {
   const aliases = [...aliasesById.values()];
   const shadowSkus = [...shadowSkusById.values()];
   const batchSize = Math.max(100, Math.min(2000, Number(options.batchSize || 1000)));
-  await client.query("begin");
   try {
+    await client.query("begin");
     if (options.datadumpRemoteIds) {
       await client.query("set local lock_timeout = '2000ms'");
       await client.query("set local statement_timeout = '12000ms'");
     }
+    const unassignedIds = await lockUnassignedCatalogProducts(client, products);
     const vendors = [...vendorMap.values()];
     for (let i = 0; i < vendors.length; i += batchSize) {
       await client.query(`
@@ -16819,12 +16831,25 @@ async function upsertProductsFromState(items = [], options = {}) {
       `, [JSON.stringify(offers.slice(i, i + batchSize))]);
     }
 
-    if (options.datadumpRemoteIds) {
-      remoteIds = await assignDatadumpRemoteIds(client, [...insertedIds], options.jobId, { unassignedOnly: !options.insertOnly });
+    if (unassignedIds.size || options.datadumpRemoteIds) {
+      const pending = [...insertedIds].filter(id => unassignedIds.has(id));
+      for (let start = 0; !remoteIds || start < pending.length; start += 120) {
+        const result = await assignProductRemoteIds(client, pending.slice(start, start + 120), {
+          datadump: options.datadumpRemoteIds === true, jobId: options.jobId,
+        });
+        if (!remoteIds) remoteIds = result;
+        else {
+          for (const key of ["newMasters", "newMembers", "existingGroups", "reviewGroups", "standaloneReviewMembers"]) {
+            remoteIds[key] += result[key];
+          }
+          remoteIds.review.push(...result.review);
+          remoteIds.assignments.push(...result.assignments);
+        }
+      }
     }
     await client.query("commit");
   } catch (error) {
-    await client.query("rollback");
+    await client.query("rollback").catch(() => {});
     throw error;
   } finally {
     client.release();

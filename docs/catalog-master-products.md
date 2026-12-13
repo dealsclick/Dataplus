@@ -1,6 +1,6 @@
 # Catalog master products and Merchant SKU shadows
 
-This rollout adds an identity layer without renaming existing products or rewriting historical orders.
+Every managed DataPlus SKU has a DP Remote ID regardless of selling status. Product creation and catalog imports assign the ID in the same database transaction as the product. Changing selling status keeps the assigned ID.
 
 ## Identity model
 
@@ -46,9 +46,9 @@ Run the unit tests with `npm run test:catalog-master`. Set `CATALOG_MASTER_TEST_
 
 ## Catalog Remote ID conversion
 
-Run the grouped conversion separately from the original one-to-one backfill. The routine reads active managed products in primary-key order. An identical, check-digit-valid UPC/GTIN and manufacturer part number normalized for punctuation, spaces and case identify one product across suppliers. Leading GTIN zeroes normalize consistently. The listing's selling unit stays on its marketplace mapping.
+Run the grouped conversion separately from the original one-to-one backfill. It reads managed products in primary-key order. An identical, check-digit-valid UPC/GTIN and manufacturer part number normalized for punctuation, spaces and case identify one product across suppliers. Leading GTIN zeroes normalize consistently. The listing's selling unit stays on its marketplace mapping.
 
-The conversion reuses a confirmed DP ID already attached to a matching product. Unmatched active products get their own DP ID. Groups with conflicting existing DP IDs, a rejected match, or too many records for a complete check appear in the review output. The conversion touches only the master, membership and audit tables. Existing supplier records, order lines, and Merchant SKUs keep their identities.
+The conversion reuses a confirmed DP ID already attached to a matching product. Unmatched products get their own DP ID. Groups with conflicting existing DP IDs, a rejected match, or too many records for a complete check appear in the review output. An unassigned SKU in one of those groups gets its own DP ID. The conversion touches only the master, membership and audit tables. Existing supplier records, order lines, and Merchant SKUs keep their identities.
 
 Preview a catalog batch or an explicit SKU:
 
@@ -67,7 +67,7 @@ Each completed batch emits its last source product ID as `after` and the run's h
 
 After the initial pass, run a preview with `--unassigned-only` to find records added or reactivated during the conversion. The scan still checks existing supplier groups before assigning those products.
 
-Use `--archived-only --unassigned-only` for inactive and discontinued catalog records. This mode uses the same identifier match, including active matches with existing DP IDs. If a match is ambiguous, the source SKU receives its own DP ID and the audit records the reason. The source product keeps its original selling status.
+Use `--archived-only --unassigned-only` for inactive and discontinued catalog records. This mode uses the same identifier match, including active matches with existing DP IDs. Use `--active-only` to preview the original active-only matching behavior. The source product keeps its original selling status.
 
 PostgreSQL Datadump discovery writes Remote ID membership with each imported product, including inactive and discontinued records accepted by discovery. Existing IDs stay attached when later feeds update commercial data. See [Datadump supplier discovery](datadump-supplier-discovery.md) for the details reported by the import job.
 

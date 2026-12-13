@@ -20,6 +20,7 @@ async function main() {
     after: { type: "string" },
     through: { type: "string" },
     "archived-only": { type: "boolean" },
+    "active-only": { type: "boolean" },
     "unassigned-only": { type: "boolean" },
     sku: { type: "string", multiple: true },
   } });
@@ -37,6 +38,7 @@ async function main() {
     after: values.after,
     through: values.through,
     archivedOnly: Boolean(values["archived-only"]),
+    activeOnly: Boolean(values["active-only"]),
     unassignedOnly: Boolean(values["unassigned-only"]),
     skus,
     onBatch: batch => console.log(JSON.stringify({ type: "batch", mode: values.apply ? "apply" : "preview", ...batch })),

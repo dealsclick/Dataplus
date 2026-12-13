@@ -447,7 +447,7 @@ test("grouped conversion previews, resumes, and preserves supplier, order and li
     const [sourceBefore,ordersBefore,listingsBefore] = await Promise.all(
       ["products","order_line_items","catalog_listing_shadows"].map(snapshot));
     const previewBatches = [];
-    const initial = await conversion.run({ limit:1, batchSize:1, onBatch: batch => previewBatches.push(batch) });
+    const initial = await conversion.run({ activeOnly:true,limit:1, batchSize:1, onBatch: batch => previewBatches.push(batch) });
     assert.equal(initial.scanned,1);
     assert.equal(initial.after,"p01");
     assert.equal(initial.through,"p25");
@@ -456,12 +456,12 @@ test("grouped conversion previews, resumes, and preserves supplier, order and li
     assert.equal(previewBatches.length,1);
     assert.equal(await service.lookup(scope,{ productId:"p11" }),null);
 
-    const first = await conversion.run({ apply:true,limit:1,batchSize:1 });
+    const first = await conversion.run({ apply:true,activeOnly:true,limit:1,batchSize:1 });
     assert.equal(first.newMembers,1);
     assert.deepEqual(await service.lookup(scope,{ productId:"p11" }),{ masterSku:existing.masterSku });
     assert.deepEqual((await service.readSupplierGroup(scope,"p11")).members.map(row => row.uomQty),[12,1]);
     const next = [];
-    const finish = await conversion.run({ apply:true,through:first.through,after:first.after,batchSize:3,onBatch: batch => next.push(batch) });
+    const finish = await conversion.run({ apply:true,activeOnly:true,through:first.through,after:first.after,batchSize:3,onBatch: batch => next.push(batch) });
     assert.equal(finish.complete,true);
     assert.deepEqual(new Set(next.flatMap(row => row.review.map(review => review.reason))),new Set(["multiple-existing-masters","rejected-match"]));
     assert.equal(await service.lookup(scope,{ productId:"p08" }),null);
@@ -475,18 +475,18 @@ test("grouped conversion previews, resumes, and preserves supplier, order and li
     assert.deepEqual(await snapshot("products"),sourceBefore);
     assert.deepEqual(await snapshot("order_line_items"),ordersBefore);
     assert.deepEqual(await snapshot("catalog_listing_shadows"),listingsBefore);
-    const retry = await conversion.run({ apply:true,batchSize:4 });
+    const retry = await conversion.run({ apply:true,activeOnly:true,batchSize:4 });
     assert.equal(retry.newMembers,0);
     assert.equal(retry.newMasters,0);
     await insert(["p00","NEW-ALT","Another supplier","0/8285","030772082850","EA",1,true,false]);
-    assert.equal((await conversion.run({ unassignedOnly:true,limit:1 })).newMembers,1);
-    const catchUp = await conversion.run({ apply:true,unassignedOnly:true,batchSize:2 });
+    assert.equal((await conversion.run({ activeOnly:true,unassignedOnly:true,limit:1 })).newMembers,1);
+    const catchUp = await conversion.run({ apply:true,activeOnly:true,unassignedOnly:true,batchSize:2 });
     assert.equal(catchUp.newMembers,1);
     assert.equal(catchUp.newMasters,0);
     assert.equal(catchUp.reviewGroups,3);
     assert.deepEqual(await service.lookup(scope,{ productId:"p00" }),{ masterSku:existing.masterSku });
-    assert.equal((await conversion.run({ unassignedOnly:true })).newMembers,0);
-    await assert.rejects(conversion.run({ skus:["DISCONTINUED"] }),/missing or inactive/);
+    assert.equal((await conversion.run({ activeOnly:true,unassignedOnly:true })).newMembers,0);
+    await assert.rejects(conversion.run({ activeOnly:true,skus:["DISCONTINUED"] }),/missing or inactive/);
     const eventCount = await pool.query("select count(*)::int as count from catalog_master_events where actor_id='system:catalog-remote-id-conversion'");
     assert.ok(eventCount.rows[0].count > 0);
 
@@ -515,6 +515,11 @@ test("grouped conversion previews, resumes, and preserves supplier, order and li
     assert.equal((await service.lookup(scope,soloIdentity)).primarySku,"ARCHIVED-SINGLE");
     assert.equal((await service.readExportIdentities(scope,["p08","p27"])).get("p08").catalogRemoteId,existing.masterSku);
     assert.equal((await conversion.run({ apply:true,archivedOnly:true,unassignedOnly:true })).newMembers,0);
+    const allStatuses = await conversion.run({ apply:true,unassignedOnly:true,batchSize:3 });
+    assert.equal(allStatuses.newMembers,3);
+    assert.equal(allStatuses.standaloneReviewMembers,3);
+    for (const id of ["p06","p16","p25"]) assert.match((await service.lookup(scope,{ productId:id })).masterSku,/^DP\d+$/);
+    assert.notDeepEqual(await service.lookup(scope,{ productId:"p06" }),await service.lookup(scope,{ productId:"p16" }));
     assert.deepEqual(await snapshot("products"),beforeArchived);
     assert.deepEqual(await snapshot("order_line_items"),beforeArchivedOrders);
     assert.deepEqual(await snapshot("catalog_listing_shadows"),beforeArchivedListings);
