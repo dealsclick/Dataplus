@@ -107,7 +107,7 @@ import { findCatalogMaster } from "../lib/catalog-master-lookup"
 import { api,dateLabel,moneyLabel,numberLabel } from "../lib/client-api"
 import { Detail,Field } from "./app-ui"
 import { ChannelMerchantSkus, GroupedSuppliers, SupplierGroupReview, requestCatalogGroup } from "./master-product-panel"
-import type { MasterProductData, ProductSupplierGroup } from "./master-product-panel"
+import type { MasterProductData, MerchantSkuMapping, ProductSupplierGroup } from "./master-product-panel"
 import { ProductCloneDialog } from "./product-clone-dialog"
 import { shipmentDisplayValue,trackingUrlForShipment } from "./shipment-links"
 import { TemuProductWorkspace } from "./temu-product-workspace"
@@ -2021,7 +2021,7 @@ function CompleteProductWorkspace({ product, sku, channels, onBack, onUpdated, i
             </AlertDescription>
           </Alert>
           <ProductPricePolicy sku={productSku} channel={channel} />
-          {key !== "temu" && key !== "ebay" && <ProductChannelSync sku={productSku} channelId={channel.id} />}
+          {key !== "temu" && key !== "ebay" && key !== "shopify" && <ProductChannelSync sku={productSku} channelId={channel.id} />}
           <ProductChannelPanel channel={channel} product={product} section={section} values={values} onEditEbay={key === "ebay" ? () => setEbayEditorOpen(true) : undefined} channelMappings={channelMappings} onMappingSaved={setChannelMappings} />
           {key !== "temu" && <ChannelMerchantSkus sku={productSku} channelId={channel.id} data={channelMappings} onSaved={setChannelMappings} />}
           <Collapsible className="grid min-w-0 gap-3">
@@ -2196,6 +2196,22 @@ function ProductPricePolicy({ sku, channel }: { sku: string; channel: ChannelCon
   return <Card><CardHeader><CardTitle className="text-base">{channel.name} pricing rule</CardTitle><CardDescription>{ebayRequired ? "eBay always protects MAP, LAP, and source minimum prices." : "SKU override for this channel only. Applies to its selling variants."}</CardDescription></CardHeader><CardContent className="flex flex-wrap items-center justify-between gap-3"><div className="min-w-0 text-sm">{data ? <><p>{data.effective.mode === "protected" ? "MAP/LAP protected" : "Calculated only"} · Rule source: {data.effective.source}</p><p className="text-xs text-muted-foreground">Saved override: {data.mode}. Source minimum: {moneyLabel(data.floors.floor)} before selling-quantity conversion.</p></> : <p>{error || "Loading pricing rule…"}</p>}</div>{!ebayRequired && <Button variant="outline" disabled={!data} onClick={() => { setMode(data?.mode || "inherit"); setOpen(true) }}>Edit pricing rule</Button>}</CardContent><Dialog open={open} onOpenChange={setOpen}><DialogContent className="max-h-[90dvh] overflow-y-auto"><DialogHeader><DialogTitle>{channel.name} SKU pricing</DialogTitle><DialogDescription>Inherit follows the brand rule, then channel settings. Protected uses the higher of the calculated total and the source minimum. Calculated only ignores MAP/LAP.</DialogDescription></DialogHeader><PriceModeSelect value={mode} onChange={setMode} inherit disabled={saving} /><p className="text-sm text-muted-foreground">Saving changes the next price calculation. It does not publish or update the live listing immediately.</p><DialogFooter><Button variant="outline" onClick={() => setOpen(false)} disabled={saving}>Cancel</Button><Button onClick={() => void save()} disabled={saving}>Save rule</Button></DialogFooter></DialogContent></Dialog></Card>
 }
 
+function ChannelListingSelect({ listings, selected, onSelect }: {
+  listings: MerchantSkuMapping[]; selected: MerchantSkuMapping | undefined; onSelect: (id: string) => void
+}) {
+  if (!selected || listings.length < 2) return null
+  return <div className="min-w-0 rounded-md border p-3">
+    <Field label="Listing variant">
+      <Select value={selected.shadowId} onValueChange={onSelect}>
+        <SelectTrigger className="w-full sm:max-w-sm" aria-label="Listing variant"><SelectValue /></SelectTrigger>
+        <SelectContent>{listings.map(listing => <SelectItem key={listing.shadowId} value={listing.shadowId}>
+          {listing.merchantSku}{listing.unitsPerPack === 1 ? " · Each" : listing.unitsPerPack ? ` · Pack of ${listing.unitsPerPack}` : ""}
+        </SelectItem>)}</SelectContent>
+      </Select>
+    </Field>
+  </div>
+}
+
 function ProductChannelPanel({ channel, product, section, values, onEditEbay, channelMappings, onMappingSaved }: {
   channel: ChannelConnection; product: ProductItem;
   section: (title: string, description: string, children: React.ReactNode) => React.ReactNode;
@@ -2204,31 +2220,61 @@ function ProductChannelPanel({ channel, product, section, values, onEditEbay, ch
 }) {
   const [walmartMatchOpen, setWalmartMatchOpen] = useState(false)
   const [walmartLaunchOpen, setWalmartLaunchOpen] = useState(false)
+  const [selectedListingId, setSelectedListingId] = useState("")
   const name = String(channel.name || "Channel")
   const kind = name.toLowerCase()
+  const listings = (channelMappings?.channelMappings || []).filter(row =>
+    row.channelKey === kind && row.accountId === channel.id && row.saved
+    && row.status !== "inactive" && row.status !== "needs_review"
+    && (kind === "shopify" ? row.remoteIds.variantId : row.remoteIds.listingId || row.remoteIds.offerId),
+  )
+  const mapping = listings.find(row => row.shadowId === selectedListingId)
+    || listings.find(row => row.status === "live") || listings[0]
+  const verifiedListing = mapping?.status === "live" && mapping.verifiedAt
+  const listingSelector = <ChannelListingSelect listings={listings} selected={mapping} onSelect={setSelectedListingId} />
   if (kind === "walmart") {
     const listing = ((product as ProductItem & Record<string, unknown>).walmartListing || {}) as Record<string, unknown>
     const rows: Array<[string, string]> = [["Merchant SKU", String(listing.merchantSku || listing.sku || product.sku || "")], ["Linked by", listing.matchMethod === "sku" ? "Exact SKU" : listing.matchMethod === "upc" ? "UPC/GTIN" : "-"], ["Feed ID", String(listing.feedId || "")], ["Ingestion", String(listing.ingestionStatus || "")], ["Last check", String(listing.checkedAt || "")]]
     return section("Walmart Marketplace", "Feed acceptance and ingestion do not confirm live publication. Verify the seller listing after ingestion.", <><WalmartListingStatus key={product.sku} sku={product.sku || ""} sellerSku={String(listing.sku || product.sku || "")} linked={Boolean(listing.sku)} />{values(rows)}<WalmartCatalogMatch sku={product.sku || ""} refreshKey={walmartMatchOpen} /><WalmartReadiness sku={product.sku || ""} />{listing.ingestionErrors ? <pre className="mt-3 max-h-40 overflow-auto whitespace-pre-wrap break-all text-xs">{JSON.stringify(listing.ingestionErrors, null, 2)}</pre> : null}<div className="mt-4 flex flex-wrap gap-2"><Button variant="outline" onClick={() => setWalmartMatchOpen(true)}><Search className="size-4" />Match on Walmart by UPC</Button><Button onClick={() => void launchWalmartExisting({ skus: [product.sku || ""] })}>Launch against existing Walmart catalog</Button><Button variant="outline" onClick={() => setWalmartLaunchOpen(true)}>Review new-item launch</Button></div><WalmartUpcMatch skus={[product.sku || ""]} open={walmartMatchOpen} onOpenChange={setWalmartMatchOpen} /><WalmartLaunch sku={product.sku || ""} open={walmartLaunchOpen} onOpenChange={setWalmartLaunchOpen} /></>)
   }
   if (kind === "shopify") {
-    const shopifySku = String(product.shopifyLiveVariantSku || product.shopifyVariantSku || "").trim()
+    const shopifySku = mapping?.merchantSku || String(product.shopifyLiveVariantSku || product.shopifyVariantSku || "").trim()
     const normalizedShopifySku = shopifySku.toLowerCase()
     const matchedSystemVariant = (product.systemVariants || []).find((variant) => String(variant.sku || "").trim().toLowerCase() === normalizedShopifySku)
     const matchedPurchaseVariant = (product.shopifyPurchaseVariants || []).find((variant) => String(variant.shopifyVariantSku || variant.sku || "").trim().toLowerCase() === normalizedShopifySku)
-    const matchedLocalSku = normalizedShopifySku && (String(product.sku || "").trim().toLowerCase() === normalizedShopifySku || matchedSystemVariant || matchedPurchaseVariant) ? String(product.sku || "") : ""
-    const productRows: Array<[string, string]> = [["Product ID", product.shopifyId || "Not linked"], ["Variant ID", product.shopifyVariantId || "Not linked"], ["Handle", product.shopifyHandle || ""], ["Merchant SKU", shopifySku], ["Status", product.shopifyStatus || "Not linked"], ["Published", product.shopifyPublished ? "Yes" : "No"], ["Published at", product.shopifyPublishedAt ? dateLabel(product.shopifyPublishedAt) : ""], ["Last Shopify update", product.shopifyUpdatedAt ? dateLabel(product.shopifyUpdatedAt) : ""], ["Last paired", product.shopifySyncedAt ? dateLabel(product.shopifySyncedAt) : ""], ["Sync source", product.shopifySyncSource || ""], ["Product variants", numberLabel(product.shopifyVariantCount)], ["Storefront", product.shopifyOnlineStoreUrl || "Not available"]]
-    const commerceRows: Array<[string, string]> = [["DataPlus price", moneyLabel(product.shopifySystemPrice ?? product.websitePrice ?? product.price)], ["Live Shopify price", moneyLabel(product.shopifyLivePrice)], ["Compare-at price", moneyLabel(product.shopifyLiveCompareAtPrice ?? undefined)], ["Price difference", moneyLabel(product.shopifyPriceDelta ?? undefined)], ["Price match", product.shopifyPriceMismatch ? "Needs review" : "Matched"], ["Live inventory", numberLabel(product.shopifyLiveInventoryQuantity)], ["Inventory variant", product.shopifyLiveVariantSku || ""], ["Selling UOM", product.uomDisplay || "Each"]]
-    return <>{section("Shopify product pair", "The parent product and sellable variant linked to this DataPlus SKU.", <><div className="mb-4 grid gap-3 rounded-md border bg-muted/20 p-3 sm:grid-cols-2"><div><p className="text-xs font-medium text-muted-foreground">Merchant SKU</p><p className="mt-1 font-mono text-sm">{shopifySku || "Not provided"}</p></div><div><p className="text-xs font-medium text-muted-foreground">Matching local SKU</p>{matchedLocalSku ? <a className="mt-1 inline-block font-mono text-sm font-medium text-primary hover:underline" href={`/products/${encodeURIComponent(matchedLocalSku)}`}>{matchedLocalSku}</a> : <p className="mt-1 flex items-center gap-1 text-sm text-amber-700"><AlertCircle className="size-4" /> No local SKU match</p>}</div></div>{values(productRows)}</>)}{section("Shopify commercial values", "Channel-specific price, inventory, and UOM sell-unit information for this product.", <><div className="mb-4">{values(commerceRows)}</div><ProductVariantsTable rows={product.shopifyPurchaseVariants || []} /></>)}</>
+    const sourceSku = channelMappings?.members.find(member => member.productId === mapping?.sourceProductId)?.existingProductSku
+    const localSku = sourceSku || (normalizedShopifySku &&
+      (String(product.sku || "").trim().toLowerCase() === normalizedShopifySku || matchedSystemVariant || matchedPurchaseVariant) ? product.sku : "")
+    const productRows: Array<[string, string]> = mapping ? [
+      ["Merchant SKU", shopifySku],
+      ["Linked supplier SKU", localSku || ""],
+      ["Product ID", mapping.remoteIds.productId || ""],
+      ["Variant ID", mapping.remoteIds.variantId],
+      ["Selling unit", mapping.unitsPerPack === 1 ? "Each" : mapping.unitsPerPack ? `Pack of ${mapping.unitsPerPack}` : ""],
+      ["Status", verifiedListing ? "Active" : mapping.status],
+    ] : [
+      ["Merchant SKU", shopifySku], ["Linked supplier SKU", localSku || ""],
+      ["Product ID", product.shopifyId || "Not linked"], ["Variant ID", product.shopifyVariantId || "Not linked"],
+      ["Handle", product.shopifyHandle || ""], ["Status", product.shopifyStatus || "Not linked"],
+      ["Published", product.shopifyPublished ? "Yes" : "No"],
+      ["Published at", product.shopifyPublishedAt ? dateLabel(product.shopifyPublishedAt) : ""],
+      ["Storefront", product.shopifyOnlineStoreUrl || "Not available"],
+    ]
+    return <>
+      {listingSelector}
+      {section("Shopify listing", "The product and variant associated with this Merchant SKU.", values(productRows))}
+      <ProductChannelSync sku={product.sku || product.id || ""} channelId={channel.id} shadowId={mapping?.shadowId} canCheck={Boolean(mapping?.remoteIds.variantId && channel.connected)} />
+      {section("Shopify pricing", "The DataPlus price and configured product variants.", <>
+        {values([["DataPlus price", moneyLabel(product.shopifySystemPrice ?? product.websitePrice ?? product.price)]])}
+        <ProductVariantsTable rows={product.shopifyPurchaseVariants || []} />
+      </>)}
+    </>
   }
 
   if (kind === "temu") return <TemuProductWorkspace channel={channel} product={product} channelMappings={channelMappings} onMappingSaved={onMappingSaved} />
 
   if (kind === "ebay") {
     const ebay = product.ebayListing || {}
-    const mapping = channelMappings?.channelMappings.find(row =>
-      row.channelKey === "ebay" && row.accountId === channel.id && row.saved,
-    )
     const mappedListingId = mapping?.remoteIds.listingId
     const listingId = mappedListingId || ebay.listingId
     const offerId = mapping?.remoteIds.offerId || (mappedListingId && mappedListingId !== ebay.listingId ? "" : ebay.offerId)
@@ -2236,7 +2282,9 @@ function ProductChannelPanel({ channel, product, section, values, onEditEbay, ch
       ? `https://www.ebay.com/itm/${encodeURIComponent(mappedListingId)}`
       : ebay.listingUrl
     const units = mapping?.unitsPerPack
-    const ebayOperatorState = ebayListingOperatorState(product)
+    const ebayOperatorState = verifiedListing
+      ? { state: "live", label: "Live on eBay", detail: "Verified for this Merchant SKU." }
+      : ebayListingOperatorState(product)
     const settings = channel.settings || {}
     const overrides = ebay.settings || {}
     const usesChannelDefaults = overrides.useChannelDefaults !== false
@@ -2254,7 +2302,7 @@ function ProductChannelPanel({ channel, product, section, values, onEditEbay, ch
     const returnPolicyId = configuredValue("returnPolicyId", "ebayReturnPolicyId")
     const fulfillmentPolicyId = configuredValue("fulfillmentPolicyId", "ebayFulfillmentPolicyId")
     const comparison = product.ebayCategoryComparison
-    const listingRows: Array<[string, string]> = [["Merchant SKU", mapping?.merchantSku || ebay.merchantSku || String(overrides.ebayMerchantSku || product.sku || "")], ["Settings source", usesChannelDefaults ? "Channel defaults" : "SKU override"], ["Operator status", ebayOperatorState.label], ["Blocking reason", ebayOperatorState.state === "attention" ? ebayOperatorState.detail : ""], ["Remote eBay status", ebay.ebayStatus || ebay.status || "Not verified"], ["Last verified live", ebay.liveVerifiedAt ? dateLabel(ebay.liveVerifiedAt) : "Never"], ["Verification source", ebay.liveVerificationSource || ""], ["Block type", ebay.publishBlockCode || ""], ["Block field", ebay.publishBlockField || ""], ["Suggested fix", ebay.publishSuggestedFix || ""], ["Auto retry eligible", ebay.publishRetryable ? "Yes" : ebay.publishBlocked ? "No" : ""], ["Public listing ID", listingId || "Not live"], ["API offer ID", offerId || ""], ["Listing URL", listingUrl || ""], ["Marketplace", String(configuredValue("marketplaceId", "ebayMarketplaceId", "EBAY_US"))], ["Merchant location", locationKey], ["Promotion status", ebay.promotionStatus || (effectiveSettings.ebayPromotedListingsEnabled ? "Pending" : "Disabled")], ["Promotion campaign", ebay.promotionCampaignId || ""], ["Promotion error", ebay.promotionError || ""], ["Local category ID", comparison?.local?.id || String(overrides.ebayCategoryId || "")], ["Local category path", comparison?.local?.path || String(overrides.ebayCategoryPath || "")], ["Live eBay category ID", comparison?.live?.id || ""], ["Live eBay category path", comparison?.live?.path || comparison?.live?.name || ""], ["Taxonomy version", ebay.taxonomyVersion || String(overrides.ebayTaxonomyVersion || "")], ["Condition", String(configuredValue("condition", "ebayDefaultCondition", product.condition || "New"))], ["Last publish error", ebay.publishErrorAt ? dateLabel(ebay.publishErrorAt) : ""], ["Last listing update", ebay.updatedAt ? dateLabel(ebay.updatedAt) : ""], ["Attributes synced", ebay.attributesSyncedAt ? dateLabel(ebay.attributesSyncedAt) : ""]]
+    const listingRows: Array<[string, string]> = [["Merchant SKU", mapping?.merchantSku || ebay.merchantSku || String(overrides.ebayMerchantSku || product.sku || "")], ["Settings source", usesChannelDefaults ? "Channel defaults" : "SKU override"], ["Operator status", ebayOperatorState.label], ["Blocking reason", ebayOperatorState.state === "attention" ? ebayOperatorState.detail : ""], ["Remote eBay status", verifiedListing ? "Active" : ebay.ebayStatus || ebay.status || "Not verified"], ["Last verified live", verifiedListing ? dateLabel(verifiedListing) : ebay.liveVerifiedAt ? dateLabel(ebay.liveVerifiedAt) : "Never"], ["Verification source", verifiedListing ? "eBay active listings" : ebay.liveVerificationSource || ""], ["Block type", ebay.publishBlockCode || ""], ["Block field", ebay.publishBlockField || ""], ["Suggested fix", ebay.publishSuggestedFix || ""], ["Auto retry eligible", ebay.publishRetryable ? "Yes" : ebay.publishBlocked ? "No" : ""], ["Public listing ID", listingId || "Not live"], ["API offer ID", offerId || ""], ["Listing URL", listingUrl || ""], ["Marketplace", String(configuredValue("marketplaceId", "ebayMarketplaceId", "EBAY_US"))], ["Merchant location", locationKey], ["Promotion status", ebay.promotionStatus || (effectiveSettings.ebayPromotedListingsEnabled ? "Pending" : "Disabled")], ["Promotion campaign", ebay.promotionCampaignId || ""], ["Promotion error", ebay.promotionError || ""], ["Local category ID", comparison?.local?.id || String(overrides.ebayCategoryId || "")], ["Local category path", comparison?.local?.path || String(overrides.ebayCategoryPath || "")], ["Live eBay category ID", comparison?.live?.id || ""], ["Live eBay category path", comparison?.live?.path || comparison?.live?.name || ""], ["Taxonomy version", ebay.taxonomyVersion || String(overrides.ebayTaxonomyVersion || "")], ["Condition", String(configuredValue("condition", "ebayDefaultCondition", product.condition || "New"))], ["Last publish error", ebay.publishErrorAt ? dateLabel(ebay.publishErrorAt) : ""], ["Last listing update", ebay.updatedAt ? dateLabel(ebay.updatedAt) : ""], ["Attributes synced", ebay.attributesSyncedAt ? dateLabel(ebay.attributesSyncedAt) : ""]]
     if (units && units > 0) listingRows.splice(1, 0, ["Selling unit", units === 1 ? "Each" : `Pack of ${units}`])
     const promotedRate = effectiveSettings.ebayPromotedListingsEnabled ? Number(effectiveSettings.ebayPromotedListingsRatePercent ?? 2) : 0
     const savedListingPrice = mappedListingId && (mappedListingId !== ebay.listingId || mapping.merchantSku !== ebay.merchantSku)
@@ -2267,7 +2315,7 @@ function ProductChannelPanel({ channel, product, section, values, onEditEbay, ch
       ["Listing quantity", ebay.quantity === undefined ? "Not listed" : numberLabel(ebay.quantity)],
     )
     const policyRows: Array<[string, string]> = [["Merchant location", location ? `${location.name || locationKey}${location.status ? ` / ${location.status}` : ""}` : locationKey || "Not selected"], ["Payment policy", policyLabel(settings.ebayPaymentPolicies, paymentPolicyId, "Not selected")], ["Return policy", policyLabel(settings.ebayReturnPolicies, returnPolicyId, "Not selected")], ["Shipping / fulfillment policy", policyLabel(settings.ebayFulfillmentPolicies, fulfillmentPolicyId, "Not selected")], ["Description source", String(effectiveSettings.ebayDescriptionSource || "longDescription")], ["Maximum images", numberLabel(Number(effectiveSettings.ebayMaxImages ?? 12))]]
-    return <><ProductChannelSync sku={product.sku || product.id || ""} channelId={channel.id} shadowId={mapping?.shadowId} canCheck={Boolean(mappedListingId && channel.connected)} /><div className="flex flex-wrap items-center justify-between gap-3 rounded-md border bg-muted/25 px-4 py-3"><div className="flex flex-wrap items-center gap-2"><Badge variant={ebayOperatorState.state === "live" ? "default" : ebayOperatorState.state === "attention" ? "secondary" : "outline"}>{ebayOperatorState.label}</Badge><Badge variant={usesChannelDefaults ? "outline" : "default"}>{usesChannelDefaults ? "Using eBay defaults" : "SKU override"}</Badge><p className="text-sm text-muted-foreground">{ebayOperatorState.detail}</p></div><div className="flex flex-wrap items-center gap-2">{listingUrl ? <Button asChild type="button" size="sm" variant="outline"><a href={listingUrl} target="_blank" rel="noreferrer"><ExternalLink className="size-4" /> View on eBay</a></Button> : null}{onEditEbay ? <Button type="button" size="sm" variant="outline" onClick={onEditEbay}><Pencil className="size-4" /> Edit eBay settings</Button> : null}</div></div><EbayCategoryComparisonCard comparison={comparison} />{section("eBay SKU controls", "The individual price and inventory behavior DataPlus will send with this offer.", values([["Pricing source", overrides.ebayUseDefaultPricingFormula !== false ? "eBay channel pricing formula" : "SKU eBay price"], ["SKU eBay price", overrides.ebayUseDefaultPricingFormula !== false ? "Not used" : moneyLabel(Number(overrides.ebayPrice ?? overrides.ebayManualPrice ?? 0))], ["Quantity source", overrides.ebayUseChannelDefaultQuantity !== false ? `eBay channel rule (${String(effectiveSettings.ebayQuantityMode || "available")})` : "Actual available inventory"], ["Actual available", numberLabel(Math.max(0, Number(product.qty ?? product.stockQty ?? 0) - Number(product.reserved || 0)))]]))}{section("eBay listing connection", "Public listing state first; API offer ID is shown only for troubleshooting prepared or blocked records.", values(listingRows))}{section("eBay commercial settings", "Product-level pricing, quantity, and publishing behavior used for this listing.", values(commerceRows))}{section("eBay policy bundle", "Imported seller-account policies that will be used when this SKU is created or updated on eBay.", values(policyRows))}</>
+    return <>{listingSelector}<ProductChannelSync sku={product.sku || product.id || ""} channelId={channel.id} shadowId={mapping?.shadowId} canCheck={Boolean(mappedListingId && channel.connected)} /><div className="flex flex-wrap items-center justify-between gap-3 rounded-md border bg-muted/25 px-4 py-3"><div className="flex flex-wrap items-center gap-2"><Badge variant={ebayOperatorState.state === "live" ? "default" : ebayOperatorState.state === "attention" ? "secondary" : "outline"}>{ebayOperatorState.label}</Badge><Badge variant={usesChannelDefaults ? "outline" : "default"}>{usesChannelDefaults ? "Using eBay defaults" : "SKU override"}</Badge><p className="text-sm text-muted-foreground">{ebayOperatorState.detail}</p></div><div className="flex flex-wrap items-center gap-2">{listingUrl ? <Button asChild type="button" size="sm" variant="outline"><a href={listingUrl} target="_blank" rel="noreferrer"><ExternalLink className="size-4" /> View on eBay</a></Button> : null}{onEditEbay ? <Button type="button" size="sm" variant="outline" onClick={onEditEbay}><Pencil className="size-4" /> Edit eBay settings</Button> : null}</div></div><EbayCategoryComparisonCard comparison={comparison} />{section("eBay SKU controls", "The individual price and inventory behavior DataPlus will send with this offer.", values([["Pricing source", overrides.ebayUseDefaultPricingFormula !== false ? "eBay channel pricing formula" : "SKU eBay price"], ["SKU eBay price", overrides.ebayUseDefaultPricingFormula !== false ? "Not used" : moneyLabel(Number(overrides.ebayPrice ?? overrides.ebayManualPrice ?? 0))], ["Quantity source", overrides.ebayUseChannelDefaultQuantity !== false ? `eBay channel rule (${String(effectiveSettings.ebayQuantityMode || "available")})` : "Actual available inventory"], ["Actual available", numberLabel(Math.max(0, Number(product.qty ?? product.stockQty ?? 0) - Number(product.reserved || 0)))]]))}{section("eBay listing connection", "Public listing state first; API offer ID is shown only for troubleshooting prepared or blocked records.", values(listingRows))}{section("eBay commercial settings", "Product-level pricing, quantity, and publishing behavior used for this listing.", values(commerceRows))}{section("eBay policy bundle", "Imported seller-account policies that will be used when this SKU is created or updated on eBay.", values(policyRows))}</>
   }
   const channelRows: Array<[string, string]> = [["Connection", channel.connected ? "Enabled" : "Disabled"], ["Channel status", channel.status || "Active"], ["Default status", String(channel.settings?.defaultShadowStatus || "Draft")], ["Default handling days", String(channel.settings?.defaultHandlingTimeDays ?? "")], ["Default safety quantity", String(channel.settings?.defaultSafetyQty ?? "")], ["Default replenishable quantity", String(channel.settings?.defaultReplenishableQty ?? 1)], ["Default max sellable qty", String(channel.settings?.defaultMaxSellableQty ?? "")], ["Default shipping profile", String(channel.settings?.defaultShippingProfile || "")], ["Default shipping service", String(channel.settings?.defaultShippingService || "")]]
   return section(`${name} channel settings`, "Defaults for this marketplace account.", values(channelRows))

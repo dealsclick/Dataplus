@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { Pool } = require("pg");
 const { createCatalogMasterHttp } = require("../lib/catalog-master-http");
+const { previewLiveListings, applyLiveListings } = require("../lib/catalog-live-listing-mapping");
 const { ensureProductChannelSyncSchema, recordProductChannelSync, readProductChannelSync, readTemuListingSnapshot } = require("../lib/product-channel-sync");
 const {
   createCatalogMasterService,
@@ -104,6 +105,91 @@ test("Temu observations verify the exact goods and SKU even when an account has 
 });
 
 const connectionString = process.env.CATALOG_MASTER_TEST_DATABASE_URL;
+
+test("active listing backfill preserves channel and account identities, observations and existing mappings", { skip: !connectionString }, async () => {
+  const url = new URL(connectionString);
+  assert.ok(["127.0.0.1", "localhost"].includes(url.hostname) && url.pathname.endsWith("_catalog_master_test"));
+  const schema = `listing_mapping_test_${process.pid}`;
+  const admin = new Pool({ connectionString });
+  await admin.query(`create schema ${schema}`);
+  const pool = new Pool({ connectionString, options: `-c search_path=${schema}` });
+  const service = createCatalogMasterService({ getPool: () => pool });
+  const scope = { tenantId: "organization-default", companyId: "linq-usa" };
+  const connections = [
+    { id: "store", name: "Shopify", connected: true },
+    { id: "seller", name: "eBay", connected: true },
+    { id: "mall-a", name: "Temu", connected: true, settings: { accountName: "First Shop" } },
+    { id: "mall-b", name: "Temu", connected: true, settings: { accountName: "Second Shop" } },
+  ];
+  try {
+    await pool.query(`
+      create table products(product_id text primary key,sku text,title text,supplier text,vendor_sku text,mfr_part_number text,
+        barcode text,uom text,uom_qty numeric,cost numeric,qty numeric,active boolean,to_be_discontinued boolean,raw jsonb,supplier_code text);
+      create table product_aliases(product_id text,alias_sku text,active boolean);
+      create table product_identifiers(product_id text,identifier_type text,identifier_value text);
+      create table product_shadow_skus(product_id text,shadow_sku text,merchant_sku text,marketplace_sku text,channel_sku text,marketplace text,active boolean);
+      create table shopify_product_statuses(product_id text,sku text,shopify_id text,shopify_variant_id text);
+      insert into products(product_id,sku,active,raw) values ('p1','BASE',true,'{}'),('p2','OTHER',true,'{}'),('p3','CLOSED',false,'{}');
+      insert into product_aliases values ('p1','Shared-Merchant',true),('p1','RED',true),('p1','BLUE',true);
+      insert into product_identifiers values ('p2','shopify_variant_gid','gid://shopify/ProductVariant/504');
+      insert into shopify_product_statuses values ('p1','base','gid://shopify/Product/400','gid://shopify/ProductVariant/509');
+    `);
+    const product = { id: "p1", sku: "BASE" };
+    const master = await service.ensure(scope, product, "test");
+    await service.ensure(scope, { id: "p2", sku: "OTHER" }, "test");
+    await service.read(scope, product, connections);
+    const shop = (merchantSku, productId, variantId, options = {}) => ({
+      channel: "shopify", accountId: "store", merchantSku, productId: `gid://shopify/Product/${productId}`,
+      variantId: `gid://shopify/ProductVariant/${variantId}`, ...options,
+    });
+    const ebay = (merchantSku, listingId, multiVariation = false) => ({ channel: "ebay", accountId: "seller", merchantSku, listingId, multiVariation });
+    const temu = (accountId, sellerSkuId) => ({ channel: "temu", accountId, merchantSku: "Shared-Merchant", productId: "900", sellerSkuId });
+    const firstShop = await service.saveMerchantSku(scope, product, "mall-a", {
+      merchantSku: "Shared-Merchant", status: "live", unitsPerPack: 12, remoteIds: { productId: "900", sellerSkuId: "901" },
+    }, "test");
+    const listings = [
+      shop("BASE", 401, 501), shop("BASE-3PC", 401, 502), shop("BASE-6PC", 400, 503, { optionLabels: [{ name: "Purchase Unit", value: "Pack of 6" }] }),
+      shop("BASE-9PC", 402, 507), shop("BASE", 401, 504), shop("CLOSED", 403, 505), shop("OTHER", 404, 506),
+      ebay("RED", "1", true), ebay("BLUE", "1", true), ebay("OTHER", "2"), ebay("other", "3"),
+      temu("mall-a", "901"), temu("mall-b", "901"),
+    ].map(row => ({ ...row, price: "12.50", currency: "USD", quantity: 0, observedAt: "2026-12-12T17:00:00Z" }));
+    const preview = await previewLiveListings(pool, listings);
+    const reason = (account, sku) => preview.find(row => row.accountId === account && row.merchantSku === sku)?.reason;
+    assert.equal(reason("store", "BASE"), "duplicate_live_identity");
+    assert.equal(reason("store", "BASE-3PC"), "no_catalog_match");
+    assert.equal(reason("store", "BASE-9PC"), "no_catalog_match");
+    assert.equal(reason("store", "CLOSED"), "catalog_inactive");
+    assert.equal(reason("seller", "OTHER"), "duplicate_live_identity");
+    assert.equal(reason("mall-a", "Shared-Merchant"), "already_live");
+    assert.equal(reason("mall-b", "Shared-Merchant"), "ready");
+    assert.equal(preview.find(row => row.merchantSku === "BASE-6PC").basis, "shopify-confirmed-parent");
+    const applied = await applyLiveListings(pool, preview);
+    assert.equal(applied.reduce((sum, row) => sum + row.added, 0), 5);
+    assert.equal(applied.reduce((sum, row) => sum + row.refreshed, 0), 1);
+    const replay = await applyLiveListings(pool, await previewLiveListings(pool, listings));
+    assert.ok(replay.every(row => row.added === 0 && row.refreshed === 0));
+    const saved = await service.read(scope, product, connections);
+    assert.equal(saved.channelMappings.find(row => row.merchantSku === "BASE-6PC").unitsPerPack, 6);
+    const first = saved.channelMappings.find(row => row.accountId === "mall-a" && row.saved);
+    assert.equal(first.shadowId, firstShop.shadowId);
+    assert.equal(first.unitsPerPack, 12);
+    const second = saved.channelMappings.find(row => row.accountId === "mall-b" && row.saved);
+    assert.equal(second.merchantSku, first.merchantSku);
+    assert.notEqual(second.shadowId, first.shadowId);
+    assert.deepEqual((await service.readMerchantSku(scope, product.id, "mall-b", second.shadowId)).observation.currentPrice, { amount: 12.5, currency: "USD" });
+    assert.equal((await service.readMerchantSku(scope, product.id, "mall-b", second.shadowId)).observation.currentQuantity, 0);
+    const skuFields = (await service.readExportIdentities(scope, [product.id], { merchantSkus: true })).get(product.id);
+    assert.equal(skuFields.catalogRemoteId, master.masterSku);
+    assert.equal(skuFields.Shopify_merchant_sku, "BASE-6PC");
+    assert.deepEqual(JSON.parse(skuFields.Ebay_merchant_sku).map(row => row.merchantSku).sort(), ["BLUE", "RED"]);
+    assert.deepEqual(JSON.parse(skuFields.Temu_merchant_sku).map(row => row.accountId), ["mall-a", "mall-b"]);
+    assert.equal((await pool.query("select count(*)::int as total from catalog_master_events where actor_id='system:catalog-live-listing-mapping'")).rows[0].total, 5);
+  } finally {
+    await pool.end();
+    await admin.query(`drop schema ${schema} cascade`);
+    await admin.end();
+  }
+});
 
 test("catalog lookup and supplier group routes load without touching channel connections", async () => {
   const scope = { tenantId: "organization-default", companyId: "linq-usa" };

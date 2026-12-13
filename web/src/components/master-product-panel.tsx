@@ -62,6 +62,7 @@ export type MerchantSkuMapping = {
   unitsPerPack?: number | null
   status: "draft" | "mapped" | "live" | "inactive" | "needs_review"
   mappingSource: string
+  verifiedAt?: string
   sourceProductId?: string
   detectedExisting?: boolean
   saved: boolean

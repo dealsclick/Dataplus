@@ -80,7 +80,8 @@ export function TemuProductWorkspace({ channel, product, channelMappings, onMapp
   const listingVariants = (channelMappings?.channelMappings || []).filter(mapping =>
     mapping.accountId === accountId && mapping.saved && Boolean(mapping.remoteIds.productId),
   ).sort((left, right) => (left.unitsPerPack ?? Number.MAX_SAFE_INTEGER) - (right.unitsPerPack ?? Number.MAX_SAFE_INTEGER))
-  const activeVariant = listingVariants.find(row => row.shadowId === selectedShadowId) || listingVariants[0]
+  const activeVariant = listingVariants.find(row => row.shadowId === selectedShadowId)
+    || listingVariants.find(row => row.status === "live") || listingVariants[0]
   const hasMappedListing = Boolean(activeVariant)
   const loading = accountsLoading || (!hasMappedListing && readinessLoading)
   const existingMerchantSku = nativeListing?.goodsId ? storedListing?.merchantSku || nativeListing.merchantSku : undefined
@@ -174,7 +175,8 @@ export function TemuProductWorkspace({ channel, product, channelMappings, onMapp
       <CardHeader className="border-b">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div><CardTitle className="flex items-center gap-2 text-base"><Store className="size-4" />Temu shop listings</CardTitle></div>
-          {!activeVariant && <div className="flex items-center gap-2"><Badge variant={listing?.goodsId ? "default" : ready ? "secondary" : "outline"}>{listing?.goodsId ? String(listing.status || "Submitted").replaceAll("_", " ") : ready ? "Ready" : "Draft"}</Badge>{listing?.updatedAt && <span className="text-xs text-muted-foreground">{dateLabel(listing.updatedAt)}</span>}</div>}
+          {activeVariant ? <Badge variant={activeVariant.status === "live" ? "default" : "outline"} className="capitalize">{activeVariant.status.replaceAll("_", " ")}</Badge>
+            : <div className="flex items-center gap-2"><Badge variant={listing?.goodsId ? "default" : ready ? "secondary" : "outline"}>{listing?.goodsId ? String(listing.status || "Submitted").replaceAll("_", " ") : ready ? "Ready" : "Draft"}</Badge>{listing?.updatedAt && <span className="text-xs text-muted-foreground">{dateLabel(listing.updatedAt)}</span>}</div>}
         </div>
       </CardHeader>
       <CardContent className="grid gap-4 pt-4">
