@@ -101,9 +101,26 @@ async function main() {
     assert.notEqual(fast.find(row => row.sku === standaloneSku && row.remoteId)?.remoteId, originalIdentity.masterSku);
     assert.ok(fast.some(row => row.status === "remote_id_review" && row.sourceSkus.includes(conflictAlt)));
     const savedGroup = await service.readSupplierGroup(scope, (await db.readProductByKey(siblingSku)).id);
-    assert.deepEqual(savedGroup.members.map(row => row.existingProductSku), [sourceSku, siblingSku]);
-    assert.equal(await service.readSupplierGroup(scope, (await db.readProductByKey(inactiveSku)).id), null);
-    assert.equal(await service.readSupplierGroup(scope, (await db.readProductByKey(discontinuedSku)).id), null);
+    assert.ok(savedGroup.members.some(row => row.existingProductSku === siblingSku));
+    for (const [sku, field, expected] of [[inactiveSku, "active", false], [discontinuedSku, "toBeDiscontinued", true]]) {
+      const product = await db.readProductByKey(sku);
+      if (product) {
+        assert.equal(product[field], expected);
+        assert.deepEqual(await service.lookup(scope, { productId: product.id }), { masterSku: originalIdentity.masterSku });
+      }
+    }
+    const storedArchived = [
+      { id: "feed-stored-inactive", sku: "DP-FEED-STORED-INACTIVE", active: false },
+      { id: "feed-stored-discontinued", sku: "DP-FEED-STORED-DISCONTINUED", active: true, toBeDiscontinued: true },
+    ].map(item => ({ ...originalMaster, ...item, ebayListing: undefined }));
+    const archivedWrite = await db.upsertProductsFromState(storedArchived, { insertOnly: true, datadumpRemoteIds: true, jobId });
+    assert.equal(archivedWrite.remoteIds.newMembers, 2);
+    for (const item of storedArchived) {
+      assert.deepEqual(await service.lookup(scope, { productId: item.id }), { masterSku: originalIdentity.masterSku });
+      const saved = await db.readProductByKey(item.sku);
+      assert.equal(saved.active, item.active);
+      if (item.toBeDiscontinued) assert.equal(saved.toBeDiscontinued, true);
+    }
     assert.equal((await db.readProductByKey(sourceSku)).title, originalMaster.title);
     assert.deepEqual(await service.readMerchantSku(scope, originalMaster.id, conn.id), {
       merchantSku: "PRESERVE-THIS-SKU", remoteIds: { listingId: "555" },

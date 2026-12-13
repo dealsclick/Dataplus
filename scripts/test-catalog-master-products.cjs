@@ -489,6 +489,35 @@ test("grouped conversion previews, resumes, and preserves supplier, order and li
     await assert.rejects(conversion.run({ skus:["DISCONTINUED"] }),/missing or inactive/);
     const eventCount = await pool.query("select count(*)::int as count from catalog_master_events where actor_id='system:catalog-remote-id-conversion'");
     assert.ok(eventCount.rows[0].count > 0);
+
+    await insert(["p26","ARCHIVED-CONFLICT","Supplier 4","EN-92","039800016874","EA",1,false,false]);
+    await insert(["p27","ARCHIVED-SINGLE","Supplier 5","M-17",null,"EA",1,false,true]);
+    const [beforeArchived, beforeArchivedOrders, beforeArchivedListings] = await Promise.all(
+      ["products","order_line_items","catalog_listing_shadows"].map(snapshot));
+    const archivedPreview = await conversion.run({ archivedOnly:true,unassignedOnly:true,batchSize:2 });
+    assert.equal(archivedPreview.scanned,4);
+    assert.equal(archivedPreview.newMembers,4);
+    assert.equal(archivedPreview.newMasters,2);
+    assert.equal(archivedPreview.standaloneReviewMembers,1);
+    assert.equal(await service.lookup(scope,{ productId:"p26" }),null);
+    const archived = await conversion.run({ apply:true,archivedOnly:true,unassignedOnly:true,batchSize:2 });
+    assert.equal(archived.newMembers,4);
+    assert.equal(archived.standaloneReviewMembers,1);
+    for (const id of ["p08","p09"]) {
+      assert.deepEqual(await service.lookup(scope,{ productId:id }),{ masterSku:existing.masterSku });
+    }
+    const conflictIdentity = await service.lookup(scope,{ productId:"p26" });
+    assert.ok(conflictIdentity.masterSku);
+    assert.notDeepEqual(conflictIdentity,await service.lookup(scope,{ productId:"p05" }));
+    assert.notDeepEqual(conflictIdentity,await service.lookup(scope,{ productId:"p15" }));
+    assert.equal(await service.lookup(scope,{ productId:"p25" }),null);
+    const soloIdentity = await service.lookup(scope,{ productId:"p27" });
+    assert.equal((await service.lookup(scope,soloIdentity)).primarySku,"ARCHIVED-SINGLE");
+    assert.equal((await service.readExportIdentities(scope,["p08","p27"])).get("p08").catalogRemoteId,existing.masterSku);
+    assert.equal((await conversion.run({ apply:true,archivedOnly:true,unassignedOnly:true })).newMembers,0);
+    assert.deepEqual(await snapshot("products"),beforeArchived);
+    assert.deepEqual(await snapshot("order_line_items"),beforeArchivedOrders);
+    assert.deepEqual(await snapshot("catalog_listing_shadows"),beforeArchivedListings);
   } finally {
     await pool.end();
     await admin.query("drop schema " + schema + " cascade");

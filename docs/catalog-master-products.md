@@ -44,7 +44,7 @@ Use `--limit N` for a canary batch. Re-running is idempotent because each existi
 
 Run the unit tests with `npm run test:catalog-master`. Set `CATALOG_MASTER_TEST_DATABASE_URL` to an isolated local database whose name ends in `_catalog_master_test` to include the transaction and constraint tests.
 
-## Active catalog Remote ID conversion
+## Catalog Remote ID conversion
 
 Run the grouped conversion separately from the original one-to-one backfill. The routine reads active managed products in primary-key order. An identical, check-digit-valid UPC/GTIN and manufacturer part number normalized for punctuation, spaces and case identify one product across suppliers. Leading GTIN zeroes normalize consistently. The listing's selling unit stays on its marketplace mapping.
 
@@ -67,7 +67,9 @@ Each completed batch emits its last source product ID as `after` and the run's h
 
 After the initial pass, run a preview with `--unassigned-only` to find records added or reactivated during the conversion. The scan still checks existing supplier groups before assigning those products.
 
-PostgreSQL Datadump discovery uses the same matching and writes Remote ID membership with each new active product. Existing IDs stay attached when later feeds update commercial data. See [Datadump supplier discovery](datadump-supplier-discovery.md) for the details reported by the import job.
+Use `--archived-only --unassigned-only` for inactive and discontinued catalog records. This mode uses the same identifier match, including active matches with existing DP IDs. If a match is ambiguous, the source SKU receives its own DP ID and the audit records the reason. The source product keeps its original selling status.
+
+PostgreSQL Datadump discovery writes Remote ID membership with each imported product, including inactive and discontinued records accepted by discovery. Existing IDs stay attached when later feeds update commercial data. See [Datadump supplier discovery](datadump-supplier-discovery.md) for the details reported by the import job.
 
 Catalog > Products exports the source SKU and `Remote_ID` on each row. Platform fields such as `Ebay_merchant_sku` and `Temu_merchant_sku` use verified live listings from active channel accounts. With multiple listings on a platform, the CSV cell contains a JSON list of account IDs, account names, Merchant SKUs, and units per sale. The product's account-level Merchant SKU export provides dedicated account columns or one row per listing.
 
