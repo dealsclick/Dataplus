@@ -4,6 +4,10 @@ PostgreSQL datadump jobs with discovery enabled create every valid source SKU as
 
 The job's `discovery.ndjson` includes supplier row counts, example SKUs and newly registered profiles. Dry runs report profiles that would be registered without saving them. Supplier participation still controls sourcing and marketplace workflows, but it does not control product identity creation. Similar UPC, MPN, or vendor identifiers add an attention flag while retaining each source SKU independently. This does not publish marketplace listings.
 
+Full and SKU-creation-only PostgreSQL discovery assign a DP Remote ID in the same database transaction as each newly created active, non-discontinued product. Exact valid UPC/GTIN and normalized manufacturer part number reuse a confirmed DP group. An unmatched product receives a new DP ID. A conflict between existing DP IDs, a previously rejected match, or an oversized group is recorded for review. Reimports of the same source SKU reuse its existing identity. The separate PostgreSQL inventory import follows the same rules for rows it creates or reactivates. Commercial refreshes preserve the saved DP identity and continue using the feed SKU for prices, inventory, and supplier records.
+
+The import job reports assignment totals. Its discovery artifact includes `remote_id_assigned` entries for new source SKUs and `remote_id_review` entries for conflicts. Dry runs save neither products nor Remote IDs.
+
 To investigate a missing supplier, audit the exact file used by the relevant job. A MongoDB document does not prove that the downloaded export contains that document.
 
 ```powershell

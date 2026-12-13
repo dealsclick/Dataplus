@@ -949,7 +949,7 @@ function buildProduct(record) {
 
 async function readAppState() {
   const postgresState = await readState();
-  if (postgresState) return { state: postgresState, write: (next) => writeState(next) };
+  if (postgresState) return { state: postgresState, write: (next, writeOptions) => writeState(next, writeOptions) };
 
   const fallbackPath = path.join(ROOT, "data", "db.json");
   if (!fs.existsSync(fallbackPath)) throw new Error("No PostgreSQL state or data/db.json found.");
@@ -1373,6 +1373,7 @@ async function importInventoryState(dumpPath, options) {
   state.warehouses = ensureDataWarehouseLocation(state.warehouses);
   state.catalogImportReviews = normalizeCatalogImportReviews(state.catalogImportReviews);
   const bySku = new Map(state.inventory.map((item, index) => [String(item.sku || "").toLowerCase(), { item, index }]));
+  const datadumpProductIds = new Set();
   const stats = { read: 0, importable: 0, created: 0, updated: 0, skipped: 0 };
   const errorRows = [];
 
@@ -1394,11 +1395,20 @@ async function importInventoryState(dumpPath, options) {
       const key = product.sku.toLowerCase();
       const existing = bySku.get(key);
       if (existing) {
-        if (!options.dryRun) state.inventory[existing.index] = mergeProduct(existing.item, product, state);
+        if (!options.dryRun) {
+          const previous = state.inventory[existing.index];
+          const next = mergeProduct(previous, product, state);
+          state.inventory[existing.index] = next;
+          if ((previous.active === false || previous.toBeDiscontinued === true)
+            && next.active !== false && next.toBeDiscontinued !== true) datadumpProductIds.add(next.id);
+        }
         stats.updated += 1;
       } else {
         const next = upsertDataWarehouseStock({ id: crypto.randomUUID(), ...product }, product.stockQty ?? product.qty ?? 0, product.productDumpUpdatedAt || product.updatedAt);
-        if (!options.dryRun) state.inventory.push(next);
+        if (!options.dryRun) {
+          state.inventory.push(next);
+          if (next.active !== false && next.toBeDiscontinued !== true) datadumpProductIds.add(next.id);
+        }
         bySku.set(key, { item: next, index: options.dryRun ? state.inventory.length : state.inventory.length - 1 });
         stats.created += 1;
       }
@@ -1408,7 +1418,7 @@ async function importInventoryState(dumpPath, options) {
     });
     if (stats.read >= 10000) process.stderr.write("\n");
 
-    if (!options.dryRun) await write(state);
+    if (!options.dryRun) await write(state, { datadumpProductIds, jobId: options.jobId || job?.id });
   } catch (error) {
     await finishDumpImportJob(job, {
       status: "failed",
@@ -1506,6 +1516,7 @@ async function discoverCatalogProducts(dumpPath, options) {
   ensureParentDir(reportPath);
   const writer = fs.createWriteStream(reportPath);
   const done = finished(writer);
+  const report = (row) => writeLine(writer, JSON.stringify(row) + "\n");
   const discovery = createDiscovery({
     settings,
     lookup: (rows) => postgres.readProductDiscoveryMatches(rows),
@@ -1532,10 +1543,9 @@ async function discoverCatalogProducts(dumpPath, options) {
     save: async (rows, sources) => {
       if (options.dryRun) return { products: rows.length };
       await upsertVendorCatalogItemsFromProducts(discoveryRunId, sources, { source: "product_dump", syncMode: "catalog", skipSnapshots: true, leanRaw: true });
-      const result = await postgres.upsertProductsFromState(rows, { insertOnly: true });
-      return result;
+      return saveDiscoveredProductsWithRemoteIds(postgres, rows, options.jobId, discovery.counts, report);
     },
-    report: (row) => writeLine(writer, JSON.stringify(row) + "\n")
+    report
   });
   const supplierInventory = require("../lib/datadump-suppliers").createSupplierInventory();
   const batch = [];
@@ -1586,6 +1596,35 @@ async function discoverCatalogProducts(dumpPath, options) {
   console.log(`Discovery complete: ${discovery.counts.added} catalog additions, ${discovery.counts.needsReview} identifier candidates, ${read} records scanned in ${Date.now() - started} ms.`);
 }
 
+async function saveDiscoveredProductsWithRemoteIds(postgres, rows, jobId, counts, report) {
+  let products = 0;
+  // The fast discovery scanner reads up to 10,000 rows. Keep each identity
+  // transaction bounded even when the file contains that many new SKUs.
+  for (let start = 0; start < rows.length; start += 120) {
+    const batch = rows.slice(start, start + 120);
+    let result;
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        result = await postgres.upsertProductsFromState(batch, { insertOnly: true, datadumpRemoteIds: true, jobId });
+        break;
+      } catch (error) {
+        if (attempt >= 4 || !["40001", "40P01", "55P03"].includes(error.code)) throw error;
+        await new Promise(resolve => setTimeout(resolve, 200 * attempt));
+      }
+    }
+    products += result.products;
+    counts.remoteIdsCreated = (counts.remoteIdsCreated || 0) + result.remoteIds.newMasters;
+    counts.remoteIdMembersAdded = (counts.remoteIdMembersAdded || 0) + result.remoteIds.newMembers;
+    counts.remoteIdReviews = (counts.remoteIdReviews || 0) + result.remoteIds.reviewGroups;
+    const skus = new Map(batch.map(row => [row.id, row.sku]));
+    for (const [productId, remoteId] of result.remoteIds.assignments) {
+      if (skus.has(productId)) await report({ sku: skus.get(productId), status: "remote_id_assigned", remoteId });
+    }
+    for (const review of result.remoteIds.review) await report({ status: "remote_id_review", ...review });
+  }
+  return { products };
+}
+
 async function discoverCatalogSkusFast(dumpPath, options) {
   const postgres = require("../db");
   const { createSkuCreationScanner } = require("../lib/product-dump-discovery");
@@ -1598,6 +1637,7 @@ async function discoverCatalogSkusFast(dumpPath, options) {
   ensureParentDir(reportPath);
   const writer = fs.createWriteStream(reportPath);
   const done = finished(writer);
+  const report = (row) => writeLine(writer, JSON.stringify(row) + "\n");
   const normalize = (entry) => {
     const row = buildProduct(entry.source);
     if (!row) return null;
@@ -1624,10 +1664,10 @@ async function discoverCatalogSkusFast(dumpPath, options) {
     enabled: settings.catalogImportNewSkusEnabled !== false,
     lookup: (skus) => postgres.readExistingProductSkus(skus),
     normalize,
-    save: async (rows) => options.dryRun
+    save: (rows) => options.dryRun
       ? { products: rows.length }
-      : postgres.upsertProductsFromState(rows, { insertOnly: true, batchSize: 2000 }),
-    report: (row) => writeLine(writer, JSON.stringify(row) + "\n")
+      : saveDiscoveredProductsWithRemoteIds(postgres, rows, options.jobId, scanner.counts, report),
+    report
   });
   const batch = [];
   const requestedBatchSize = Math.max(1, Number(options.batchSize || 1000) || 1000);

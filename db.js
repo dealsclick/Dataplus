@@ -16,6 +16,8 @@ const { recordDatabaseQuery } = require("./lib/performance-context");
 const { normalizeSequentialReturnNumbers, returnSlugBase } = require("./lib/return-identifiers");
 const { barcodeIdentityKeys } = require("./lib/barcode-identifiers");
 const { ensureProductChannelSyncSchema } = require("./lib/product-channel-sync");
+const { createCatalogMasterService } = require("./lib/catalog-master-products");
+const { assignDatadumpRemoteIds } = require("./lib/catalog-remote-id-conversion");
 const {
   LEGACY_COMPANY_ID,
   LEGACY_COMPANY_NUMBER,
@@ -28,6 +30,7 @@ let pool;
 let relationalSchemaReady = false;
 let relationalSchemaPromise = null;
 let returnsWorkspaceSummaryCache = null;
+const catalogMasterService = createCatalogMasterService({ getPool });
 const RELATIONAL_SCHEMA_VERSION = "2026-10-29-shipping-report-facts-v1";
 const RUNTIME_SCHEMA_ENSURES_VERSION = "2026-12-12-product-channel-sync-v1";
 
@@ -4617,10 +4620,10 @@ async function readCategoryState() {
   return result.rows[0]?.data || null;
 }
 
-async function writeState(data) {
+async function writeState(data, options = {}) {
   const client = getPool();
   if (!client) return false;
-  return writeRelationalState(data);
+  return writeRelationalState(data, options);
 }
 
 async function writeLegacyState(data) {
@@ -7200,14 +7203,26 @@ async function readRelationalState(options = {}) {
   };
 }
 
-async function writeRelationalState(state = {}) {
+async function writeRelationalState(state = {}, { datadumpProductIds, jobId = "" } = {}) {
   const client = getPool();
   if (!client) return false;
   await initRelationalSchema();
   // Category workflows own these records. General state may be empty or stale.
   const { ebayTaxonomyIndexes, categorySettings, ...generalState } = state;
   await writeStateDocuments(generalState);
-  if (Array.isArray(state.inventory)) await upsertProductsFromState(state.inventory);
+  if (Array.isArray(state.inventory)) {
+    if (datadumpProductIds?.size) {
+      // Preserve the normal bulk save for the rest of the snapshot. Only
+      // source rows created or reactivated by this file need a DP assignment.
+      await upsertProductsFromState(state.inventory.filter(item => !datadumpProductIds.has(item.id)));
+      const changed = state.inventory.filter(item => datadumpProductIds.has(item.id));
+      for (let start = 0; start < changed.length; start += 120) {
+        await upsertProductsFromState(changed.slice(start, start + 120), { datadumpRemoteIds: true, jobId });
+      }
+    } else {
+      await upsertProductsFromState(state.inventory);
+    }
+  }
   if (Array.isArray(state.inventory)) await upsertInventoryLevelsFromProducts(state.inventory);
   if (Array.isArray(state.orders)) await upsertOrdersFromState(state.orders, { replace: false });
   if (Array.isArray(state.purchaseOrders)) await upsertPurchaseOrdersFromState(state.purchaseOrders, { replace: false });
@@ -16582,6 +16597,7 @@ async function upsertProductsFromState(items = [], options = {}) {
   const pool = getPool();
   if (!pool) return { enabled: false, products: 0, inserted: 0, vendors: 0, identifiers: 0, offers: 0 };
   await initRelationalSchema();
+  if (options.datadumpRemoteIds) await catalogMasterService.init();
   const client = await pool.connect();
   const productsById = new Map();
   const vendorMap = new Map();
@@ -16590,6 +16606,7 @@ async function upsertProductsFromState(items = [], options = {}) {
   const aliasesById = new Map();
   const shadowSkusById = new Map();
   const insertedIds = new Set();
+  let remoteIds;
   for (const item of Array.isArray(items) ? items : []) {
     const product = productRecordFromState(item);
     if (!product) continue;
@@ -16616,6 +16633,10 @@ async function upsertProductsFromState(items = [], options = {}) {
   const batchSize = Math.max(100, Math.min(2000, Number(options.batchSize || 1000)));
   await client.query("begin");
   try {
+    if (options.datadumpRemoteIds) {
+      await client.query("set local lock_timeout = '2000ms'");
+      await client.query("set local statement_timeout = '12000ms'");
+    }
     const vendors = [...vendorMap.values()];
     for (let i = 0; i < vendors.length; i += batchSize) {
       await client.query(`
@@ -16798,6 +16819,9 @@ async function upsertProductsFromState(items = [], options = {}) {
       `, [JSON.stringify(offers.slice(i, i + batchSize))]);
     }
 
+    if (options.datadumpRemoteIds) {
+      remoteIds = await assignDatadumpRemoteIds(client, [...insertedIds], options.jobId, { unassignedOnly: !options.insertOnly });
+    }
     await client.query("commit");
   } catch (error) {
     await client.query("rollback");
@@ -16813,7 +16837,8 @@ async function upsertProductsFromState(items = [], options = {}) {
     vendors: vendorMap.size,
     identifiers: identifiers.length,
     aliases: aliases.length,
-    offers: offers.length
+    offers: offers.length,
+    ...(remoteIds ? { remoteIds } : {})
   };
 }
 

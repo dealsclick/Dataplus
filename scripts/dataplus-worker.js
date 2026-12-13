@@ -2507,6 +2507,9 @@ async function runProductDumpImportJob(job) {
     }
   }
   const followOn = [];
+  if (Number(discoverySummary.remoteIdMembersAdded || 0) || Number(discoverySummary.remoteIdReviews || 0)) {
+    followOn.push(`DP Remote IDs assigned to ${Number(discoverySummary.remoteIdMembersAdded || 0).toLocaleString()} supplier records, with ${Number(discoverySummary.remoteIdReviews || 0).toLocaleString()} groups flagged for review.`);
+  }
   const discoveredProducts = Math.max(0, Number(current.discovery?.added || 0));
   if (importType !== "sku-creation" && discoveredProducts > 0) {
     const stateDb = dataplus.normalizeDb(await dataplus.readDbFast({ skipInventory: true }));
