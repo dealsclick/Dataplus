@@ -19,6 +19,7 @@ async function main() {
     "batch-size": { type: "string" },
     after: { type: "string" },
     through: { type: "string" },
+    "unassigned-only": { type: "boolean" },
     sku: { type: "string", multiple: true },
   } });
   if (!postgres.isPostgresEnabled()) throw new Error("DATABASE_URL is required for the DP Remote ID conversion.");
@@ -34,6 +35,7 @@ async function main() {
     batchSize: numberOption(values["batch-size"], "--batch-size"),
     after: values.after,
     through: values.through,
+    unassignedOnly: Boolean(values["unassigned-only"]),
     skus,
     onBatch: batch => console.log(JSON.stringify({ type: "batch", mode: values.apply ? "apply" : "preview", ...batch })),
   });

@@ -392,6 +392,14 @@ test("grouped conversion previews, resumes, and preserves supplier, order and li
     const retry = await conversion.run({ apply:true,batchSize:4 });
     assert.equal(retry.newMembers,0);
     assert.equal(retry.newMasters,0);
+    await insert(["p00","NEW-ALT","Another supplier","0/8285","030772082850","EA",1,true,false]);
+    assert.equal((await conversion.run({ unassignedOnly:true,limit:1 })).newMembers,1);
+    const catchUp = await conversion.run({ apply:true,unassignedOnly:true,batchSize:2 });
+    assert.equal(catchUp.newMembers,1);
+    assert.equal(catchUp.newMasters,0);
+    assert.equal(catchUp.reviewGroups,3);
+    assert.deepEqual(await service.lookup(scope,{ productId:"p00" }),{ masterSku:existing.masterSku });
+    assert.equal((await conversion.run({ unassignedOnly:true })).newMembers,0);
     await assert.rejects(conversion.run({ skus:["DISCONTINUED"] }),/missing or inactive/);
     const eventCount = await pool.query("select count(*)::int as count from catalog_master_events where actor_id='system:catalog-remote-id-conversion'");
     assert.ok(eventCount.rows[0].count > 0);
