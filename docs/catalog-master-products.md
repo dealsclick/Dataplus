@@ -44,6 +44,29 @@ Use `--limit N` for a canary batch. Re-running is idempotent because each existi
 
 Run the unit tests with `npm run test:catalog-master`. Set `CATALOG_MASTER_TEST_DATABASE_URL` to an isolated local database whose name ends in `_catalog_master_test` to include the transaction and constraint tests.
 
+## Active catalog Remote ID conversion
+
+Run the grouped conversion separately from the original one-to-one backfill. The routine reads active managed products in primary-key order. An identical, check-digit-valid UPC/GTIN and manufacturer part number normalized for punctuation, spaces and case identify one product across suppliers. Leading GTIN zeroes normalize consistently. The listing's selling unit stays on its marketplace mapping.
+
+The conversion reuses a confirmed DP ID already attached to a matching product. Unmatched active products get their own DP ID. Groups with conflicting existing DP IDs, a rejected match, or too many records for a complete check appear in the review output. The conversion touches only the master, membership and audit tables. Existing supplier records, order lines, and Merchant SKUs keep their identities.
+
+Preview a catalog batch or an explicit SKU:
+
+```powershell
+npm run catalog:remote-id-conversion -- --limit 1000
+npm run catalog:remote-id-conversion -- --sku BUS76655RJS
+```
+
+Apply the agreed scope in bounded transactions:
+
+```powershell
+npm run catalog:remote-id-conversion -- --apply --confirm CONVERT-DP-REMOTE-IDS --limit 1000
+```
+
+Each completed batch emits its last source product ID as `after` and the run's high-water mark as `through`. Pass both values as `--after` and `--through` to continue a stopped run. The `--limit` counts scanned source rows. A complete identifier group can extend past that page. Repeating a completed pass keeps the same master IDs.
+
+Catalog > Products exports the source SKU and `Remote_ID` on each row. Platform fields such as `Ebay_merchant_sku` and `Temu_merchant_sku` use verified live listings from active channel accounts. With multiple listings on a platform, the CSV cell contains a JSON list of account IDs, account names, Merchant SKUs, and units per sale. The product's account-level Merchant SKU export provides dedicated account columns or one row per listing.
+
 ## Safety boundaries
 
 - PostgreSQL is required; there is no JSON fallback.

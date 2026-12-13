@@ -82,7 +82,7 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
   })
   const [facets, setFacets] = useState<{ suppliers?: string[]; brands?: string[]; manufacturers?: string[]; categories?: string[] }>({})
   const [rows, setRows] = useState<ProductItem[]>([])
-  const [masterResult, setMasterResult] = useState<{ query: string; masterSku: string; title?: string | null } | null>(null)
+  const [masterResult, setMasterResult] = useState<{ query: string; masterSku: string; primarySku: string; title?: string | null } | null>(null)
   const masterMatch = masterResult?.query === query.trim().toUpperCase() ? masterResult : null
   const [total, setTotal] = useState(0)
   const [totalQty, setTotalQty] = useState(0)
@@ -643,7 +643,8 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
     } catch (error) { toast.error(error instanceof Error ? error.message : "Unable to refresh Shopify status.") }
   }
   async function exportProducts() {
-    const skus = allFiltered ? [] : rows.filter((item) => selectedIds.has(String(item.id || item.sku || ""))).map((item) => String(item.sku || "")).filter(Boolean)
+    const skus = masterMatch ? [masterMatch.primarySku]
+      : allFiltered ? [] : rows.filter((item) => selectedIds.has(String(item.id || item.sku || ""))).map((item) => String(item.sku || "")).filter(Boolean)
     const scope = skus.length ? `${skus.length} selected product${skus.length === 1 ? "" : "s"}` : "the current filtered products"
     try {
       const result = await api<{ queued?: boolean; job?: ImportJob; message?: string; filename?: string; csv?: string; productCount?: number }>("/api/export-mappings/custom-export", {
@@ -652,13 +653,14 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
           skus,
           query: skus.length ? "" : query,
           filters: skus.length ? {} : filters,
-          forceJob: allFiltered || total > 5000,
+          forceJob: !skus.length && (allFiltered || total > 5000),
           dataFileName: "dataplus-products.csv",
           template: {
             name: "DataPlus Products",
             source: "DataPlus",
             mappings: [
               { externalColumn: "SKU", productField: "sku" },
+              { externalColumn: "Remote_ID", productField: "catalogRemoteId" },
               { externalColumn: "Title", productField: "title" },
               { externalColumn: "Supplier", productField: "supplier" },
               { externalColumn: "Brand", productField: "brand" },
@@ -667,6 +669,10 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
               { externalColumn: "Price", productField: "price" },
               { externalColumn: "Available", productField: "available" },
               { externalColumn: "UPC", productField: "barcode" },
+              ...["Ebay", "Temu", "Amazon", "Shopify", "Walmart", "TikTokShop"].map((channel) => {
+                const field = `${channel}_merchant_sku`
+                return { externalColumn: field, productField: field }
+              }),
             ],
           },
         }),
@@ -679,7 +685,8 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
       link.download = result.filename || "dataplus-products.csv"
       link.click()
       URL.revokeObjectURL(url)
-      toast.success(`Exported ${numberLabel(result.productCount || 0)} products.`)
+      const count = result.productCount || 0
+      toast.success(`Exported ${numberLabel(count)} product${count === 1 ? "" : "s"}.`)
     } catch (error) { toast.error(error instanceof Error ? error.message : "Unable to export products.") }
   }
   const readiness = (item: ProductItem) => {

@@ -213,6 +213,18 @@ test("master membership merges safely and channel accounts retain separate Merch
     assert.deepEqual(await service.readMerchantSku(scope, first.id, "temu-second"), {
       merchantSku: "SECOND-SHOP-TEMU-SKU", remoteIds: { productId: "temu-product-2", sellerSkuId: "temu-sku-2" },
     });
+    await pool.query("update catalog_listing_shadows set status='live' where listing_shadow_id=$1", [savedMain.shadowId]);
+    const exportRows = await service.readExportIdentities(scope, [first.id, second.id, "missing"], { merchantSkus: true });
+    assert.equal(exportRows.get(first.id).catalogRemoteId, firstMaster.masterSku);
+    assert.deepEqual(exportRows.get(second.id), exportRows.get(first.id));
+    assert.equal(exportRows.has("missing"), false);
+    assert.deepEqual(JSON.parse(exportRows.get(first.id).Temu_merchant_sku), [
+      { accountId: "temu-main", account: "DealsClick", merchantSku: "EXISTING-TEMU-SKU", unitsPerSale: null },
+      { accountId: "temu-second", account: "Second LLC", merchantSku: "SECOND-SHOP-TEMU-SKU", unitsPerSale: null },
+    ]);
+    assert.deepEqual((await service.readExportIdentities({ ...scope, companyId: "other-company" }, [first.id], { merchantSkus: true })).get(first.id),
+      { catalogRemoteId: firstMaster.masterSku });
+    assert.equal((await service.readExportIdentities({ ...scope, tenantId: "other-tenant" }, [first.id], { merchantSkus: true })).size, 0);
     const http = createCatalogMasterHttp({
       service, scope, readProduct: key => key === first.sku ? first : null, readConnections: () => [],
       sendCsv: (res, csv) => { res.csv = csv; }, sendJson: (res, status, body) => Object.assign(res, { status, body }),
@@ -279,6 +291,113 @@ test("master membership merges safely and channel accounts retain separate Merch
   } finally {
     await pool.end();
     await admin.query(`drop schema ${schema} cascade`);
+    await admin.end();
+  }
+});
+
+
+const { canonicalCatalogGtin, createCatalogRemoteIdConversion } = require("../lib/catalog-remote-id-conversion");
+
+test("catalog conversion compares check-digit-valid GTINs without losing package identity", () => {
+  assert.equal(canonicalCatalogGtin("030-772 082850"), "00030772082850");
+  assert.equal(canonicalCatalogGtin("0030772082850"), "00030772082850");
+  assert.equal(canonicalCatalogGtin("30039800016851"), "30039800016851");
+  assert.equal(canonicalCatalogGtin("030772082851"), "");
+  assert.equal(canonicalCatalogGtin("000000000000"), "");
+  assert.equal(canonicalCatalogGtin("423P12"), "");
+});
+
+test("grouped conversion previews, resumes, and preserves supplier, order and live listing identities", { skip: !connectionString }, async () => {
+  const url = new URL(connectionString);
+  assert.ok(["127.0.0.1", "localhost"].includes(url.hostname) && url.pathname.endsWith("_catalog_master_test"), "Use an isolated catalog master test database.");
+  const schema = "catalog_conversion_test_" + process.pid;
+  const admin = new Pool({ connectionString });
+  await admin.query("create schema " + schema);
+  const pool = new Pool({ connectionString, options: "-c search_path=" + schema });
+  const service = createCatalogMasterService({ getPool: () => pool });
+  const conversion = createCatalogRemoteIdConversion({ pool, normalizeMpn });
+  const scope = { tenantId: "organization-default", companyId: "linq-usa" };
+  try {
+    await pool.query("create table products(product_id text primary key,sku text unique,title text,supplier text,vendor_sku text,mfr_part_number text,"
+      + "barcode text,uom text,uom_qty numeric,cost numeric,qty numeric,active boolean,to_be_discontinued boolean,"
+      + "raw jsonb not null default '{}',supplier_code text,updated_at timestamptz not null default now())");
+    await pool.query("create table order_line_items(line_id text primary key,sku text,original_sku text,quantity integer)");
+    await pool.query("insert into order_line_items values ('order-line-1','ALT-DP','LEGACY-EBAY-PACK',2)");
+    await service.init();
+
+    const rows = [
+      ["p01","PILOT-PRIMARY","RJ Schinner", "08285", "030772082850","CS",12,true,false],
+      ["p11","PILOT-ALT","Zoro","08-28 / 5","0030772082850","PK",1,true,false],
+      ["p02","SAME-UPC-OTHER-MODEL","Supplier","08285X","030772082850","EA",1,true,false],
+      ["p03","PACK-DIFF","Supplier","EN91","039800011312","EA",1,true,false],
+      ["p13","CARTON-DIFF","Supplier","EN91","30039800011313","CT",36,true,false],
+      ["p04","ALT-DP","Vendor X","E 92","30039800016851","PK",4,true,false],
+      ["p14","OTHER-SOURCE","Vendor Y","E-92","30039800016851","CT",144,true,false],
+      ["p05","CONFLICT-ONE","Supplier 1","EN92","039800016874","EA",1,true,false],
+      ["p15","CONFLICT-TWO","Supplier 2","EN92","039800016874","EA",1,true,false],
+      ["p25","CONFLICT-THREE","Supplier 3","EN92","039800016874","EA",1,true,false],
+      ["p06","REJECTED-A","Supplier 1","IT5","050197054058","EA",1,true,false],
+      ["p16","REJECTED-B","Supplier 2","IT5","050197054058","EA",1,true,false],
+      ["p07","UPC-MISSING","Supplier","IT5",null,"EA",1,true,false],
+      ["p08","DISCONTINUED","Supplier","08285","030772082850","EA",1,true,true],
+      ["p09","INACTIVE","Supplier","08285","030772082850","EA",1,false,false],
+      ["p10","BAD-GTIN-A","Supplier 1","IV","111111111111","EA",1,true,false],
+      ["p20","BAD-GTIN-B","Supplier 2","IV","111111111111","EA",1,true,false],
+    ];
+    const insert = row => pool.query(
+      "insert into products(product_id,sku,supplier,vendor_sku,mfr_part_number,barcode,uom,uom_qty,active,to_be_discontinued)"
+      + " values($1,$2,$3,$2,$4,$5,$6,$7,$8,$9)", row,
+    );
+    for (const row of rows) await insert(row);
+    const existing = await service.ensure(scope, { id:"p01", sku:"PILOT-PRIMARY" }, "seed");
+    await service.ensure(scope, { id:"p05", sku:"CONFLICT-ONE" }, "seed");
+    await service.ensure(scope, { id:"p15", sku:"CONFLICT-TWO" }, "seed");
+    await pool.query("insert into catalog_master_match_reviews(tenant_id,review_id,product_a_id,product_b_id,match_basis,status)"
+      + " values($1,'prior-rejection','p06','p16','exact-upc','rejected')", [scope.tenantId]);
+    await service.read(scope, { id:"p01", sku:"PILOT-PRIMARY" }, [{ id:"ebay-live", name:"eBay", connected:true }]);
+    await service.saveMerchantSku(scope, { id:"p01",sku:"PILOT-PRIMARY" }, "ebay-live",
+      { merchantSku:"LEGACY-EBAY-PACK",status:"live",unitsPerPack:12,remoteIds:{listingId:"123456789"} }, "seed");
+    const snapshot = table => pool.query("select * from " + table + " order by 1").then(result => result.rows);
+    const [sourceBefore,ordersBefore,listingsBefore] = await Promise.all(
+      ["products","order_line_items","catalog_listing_shadows"].map(snapshot));
+    const previewBatches = [];
+    const initial = await conversion.run({ limit:1, batchSize:1, onBatch: batch => previewBatches.push(batch) });
+    assert.equal(initial.scanned,1);
+    assert.equal(initial.after,"p01");
+    assert.equal(initial.through,"p25");
+    assert.equal(initial.newMasters,0);
+    assert.equal(initial.newMembers,1);
+    assert.equal(previewBatches.length,1);
+    assert.equal(await service.lookup(scope,{ productId:"p11" }),null);
+
+    const first = await conversion.run({ apply:true,limit:1,batchSize:1 });
+    assert.equal(first.newMembers,1);
+    assert.deepEqual(await service.lookup(scope,{ productId:"p11" }),{ masterSku:existing.masterSku });
+    assert.deepEqual((await service.readSupplierGroup(scope,"p11")).members.map(row => row.uomQty),[12,1]);
+    const next = [];
+    const finish = await conversion.run({ apply:true,through:first.through,after:first.after,batchSize:3,onBatch: batch => next.push(batch) });
+    assert.equal(finish.complete,true);
+    assert.deepEqual(new Set(next.flatMap(row => row.review.map(review => review.reason))),new Set(["multiple-existing-masters","rejected-match"]));
+    assert.equal(await service.lookup(scope,{ productId:"p08" }),null);
+    assert.equal(await service.lookup(scope,{ productId:"p09" }),null);
+    assert.equal(await service.lookup(scope,{ productId:"p25" }),null);
+    assert.equal(await service.lookup(scope,{ productId:"p16" }),null);
+    assert.notDeepEqual(await service.lookup(scope,{productId:"p02"}),await service.lookup(scope,{productId:"p01"}));
+    assert.notDeepEqual(await service.lookup(scope,{productId:"p03"}),await service.lookup(scope,{productId:"p13"}));
+    assert.notDeepEqual(await service.lookup(scope,{productId:"p10"}),await service.lookup(scope,{productId:"p20"}));
+    assert.deepEqual(await service.lookup(scope,{productId:"p04"}),await service.lookup(scope,{productId:"p14"}));
+    assert.deepEqual(await snapshot("products"),sourceBefore);
+    assert.deepEqual(await snapshot("order_line_items"),ordersBefore);
+    assert.deepEqual(await snapshot("catalog_listing_shadows"),listingsBefore);
+    const retry = await conversion.run({ apply:true,batchSize:4 });
+    assert.equal(retry.newMembers,0);
+    assert.equal(retry.newMasters,0);
+    await assert.rejects(conversion.run({ skus:["DISCONTINUED"] }),/missing or inactive/);
+    const eventCount = await pool.query("select count(*)::int as count from catalog_master_events where actor_id='system:catalog-remote-id-conversion'");
+    assert.ok(eventCount.rows[0].count > 0);
+  } finally {
+    await pool.end();
+    await admin.query("drop schema " + schema + " cascade");
     await admin.end();
   }
 });

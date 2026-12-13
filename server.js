@@ -21,7 +21,7 @@ const ftp = require("basic-ftp");
 const { XMLParser, XMLBuilder } = require("fast-xml-parser");
 const postgres = require("./db");
 const { createCompanyStore, LEGACY_TENANT, LEGACY_COMPANY } = require("./lib/company-workspaces");
-const { createCatalogMasterService, expandChannelAccounts } = require("./lib/catalog-master-products");
+const { createCatalogMasterService, expandChannelAccounts, CATALOG_MERCHANT_SKU_FIELDS } = require("./lib/catalog-master-products");
 const { createCatalogMasterHttp } = require("./lib/catalog-master-http");
 const { buildOrderIdentity } = require("./lib/order-identity");
 const liveSessionLedger = require("./lib/live-sessions");
@@ -7029,6 +7029,8 @@ function authAreaForPath(pathname = "") {
 function authRequirementForRequest(req, url, parts = []) {
   const pathname = url.pathname || "";
   const method = req.method || "GET";
+  if (/^\/api\/export-mappings\/(?:custom-export|[^/]+\/export)$/.test(pathname)
+    && (method === "GET" || method === "POST")) return { area: "catalog.products", action: "export" };
   if (method === "POST" && /^\/api\/inventory\/[^/]+\/clone$/.test(pathname)) return { area: "catalog.products", action: "create" };
   if (/^\/api\/inventory\/[^/]+\/consolidation$/.test(pathname)) return { area: "catalog.products", action: method === "GET" || method === "HEAD" ? "view" : "edit" };
   if (pathname === "/api/system/releases" || pathname.startsWith("/api/system/extensions")) return { area: "overview", action: "view" };
@@ -8585,6 +8587,7 @@ function productExportTags(item = {}, settings = {}) {
 }
 
 function productFieldValue(db, item, field, mapping = {}) {
+  if (field === "catalogRemoteId" || CATALOG_MERCHANT_SKU_FIELDS.has(field)) return mapping.catalogIdentity?.[field] || "";
   const column = String(mapping.externalColumn || "").trim();
   const source = String(mapping.templateSource || mapping.source || "").trim().toLowerCase();
   const variant = item.__shopifyVariant || null;
@@ -9994,6 +9997,11 @@ async function mappedProductsCsvPostgresFileAsync(db, template, filePath, option
   const mappings = exportMappingsForTemplate(template);
   const headers = mappings.map((mapping) => mapping.externalColumn);
   const templateSource = exportValueTemplateSource(template);
+  const merchantSkus = mappings.some(mapping => CATALOG_MERCHANT_SKU_FIELDS.has(mapping.productField));
+  const includeCatalogIdentity = merchantSkus || mappings.some(mapping => mapping.productField === "catalogRemoteId");
+  const readExportIdentities = (items) => includeCatalogIdentity
+    ? catalogMasterService.readExportIdentities({ tenantId: LEGACY_TENANT, companyId: LEGACY_COMPANY }, items.map(item => item.id).filter(Boolean), { merchantSkus })
+    : null;
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const stream = fs.createWriteStream(filePath, { encoding: "utf8" });
   const shopifyTemplate = isShopifyTemplate(template);
@@ -10023,7 +10031,7 @@ async function mappedProductsCsvPostgresFileAsync(db, template, filePath, option
     await new Promise((resolve) => setImmediate(resolve));
     if (isCanceled()) throw new Error("Job was canceled.");
   };
-  const writeProduct = async (sourceItem, sourceFallbackMap = null) => {
+  const writeProduct = async (sourceItem, sourceFallbackMap, catalogIdentity) => {
     const enrichedItem = shopifyTemplate
       ? withShopifyStatus(sourceEnrichedItem(sourceItem, sourceEnrichmentMap), shopifyStatusMap, db)
       : sourceEnrichedItem(sourceItem, sourceEnrichmentMap);
@@ -10035,7 +10043,7 @@ async function mappedProductsCsvPostgresFileAsync(db, template, filePath, option
       : [item];
     for (const exportItem of exportItems) {
       const row = mappings.map((mapping) => {
-        const value = productFieldValue(db, exportItem, mapping.productField, { ...mapping, templateSource, templateId: template.id });
+        const value = productFieldValue(db, exportItem, mapping.productField, { ...mapping, templateSource, templateId: template.id, catalogIdentity });
         const formatted = formatMappedExportValue(value, mapping, exportItem);
         return formatted === "" || formatted === undefined || formatted === null ? mapping.defaultValue || "" : formatted;
       });
@@ -10052,15 +10060,22 @@ async function mappedProductsCsvPostgresFileAsync(db, template, filePath, option
     await writeStreamText(stream, `${headers.map(escapeCsv).join(",")}\n`);
     if (selectedSkus.length) {
       const selectedFallbackMap = shopifyTemplate ? await sourceCatalogExportFallbackMap(selectedSkus.map((sku) => ({ sku }))) : null;
-      for (const sku of selectedSkus) {
-        if (isCanceled()) throw new Error("Job was canceled.");
-        const item = await postgres.readProductByKey(sku);
-        if (!item) continue;
-        await writeProduct(item, selectedFallbackMap);
-        processedProducts += 1;
-        if (processedProducts % yieldEvery === 0) await checkpoint(totalProducts);
-        if (processedProducts === totalProducts || processedProducts % batchSize === 0) {
-          await checkpoint(totalProducts);
+      const selectedBatchSize = includeCatalogIdentity ? batchSize : 1;
+      for (let start = 0; start < selectedSkus.length; start += selectedBatchSize) {
+        const items = [];
+        for (const sku of selectedSkus.slice(start, start + selectedBatchSize)) {
+          if (isCanceled()) throw new Error("Job was canceled.");
+          const item = await postgres.readProductByKey(sku);
+          if (item) items.push(item);
+        }
+        const identities = await readExportIdentities(items);
+        for (const item of items) {
+          if (isCanceled()) throw new Error("Job was canceled.");
+          await writeProduct(item, selectedFallbackMap, identities?.get(item.id));
+          processedProducts += 1;
+          if (processedProducts % yieldEvery === 0 || processedProducts === totalProducts || processedProducts % batchSize === 0) {
+            await checkpoint(totalProducts);
+          }
         }
       }
     } else {
@@ -10070,9 +10085,10 @@ async function mappedProductsCsvPostgresFileAsync(db, template, filePath, option
         const items = result?.items || result?.inventory || [];
         if (!items.length) break;
         const pageFallbackMap = shopifyTemplate ? await sourceCatalogExportFallbackMap(items) : null;
+        const identities = await readExportIdentities(items);
         for (const item of items) {
           if (isCanceled()) throw new Error("Job was canceled.");
-          await writeProduct(item, pageFallbackMap);
+          await writeProduct(item, pageFallbackMap, identities?.get(item.id));
           processedProducts += 1;
           if (processedProducts % yieldEvery === 0) await checkpoint(result.total || totalProducts);
         }
