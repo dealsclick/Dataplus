@@ -82,7 +82,7 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
   })
   const [facets, setFacets] = useState<{ suppliers?: string[]; brands?: string[]; manufacturers?: string[]; categories?: string[] }>({})
   const [rows, setRows] = useState<ProductItem[]>([])
-  const [masterResult, setMasterResult] = useState<{ query: string; masterSku: string; primarySku: string } | null>(null)
+  const [masterResult, setMasterResult] = useState<{ query: string; masterSku: string; title?: string | null } | null>(null)
   const masterMatch = masterResult?.query === query.trim().toUpperCase() ? masterResult : null
   const [total, setTotal] = useState(0)
   const [totalQty, setTotalQty] = useState(0)
@@ -126,7 +126,7 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
   const [sort, setSort] = useState<{ key: string; direction: "asc" | "desc" }>({ key: "", direction: "asc" })
   const [compact, setCompact] = useState(() => window.localStorage.getItem("dataplus-products-density") === "compact")
   const [visible, setVisible] = useState<Record<string, boolean>>(() => {
-    const defaults = { readiness: true, catalogStatus: false, suppliers: true, stock: true, price: true, brand: true, category: true, channels: true, images: true, updated: true, created: false, verified: false, hazardous: false, shopifySynced: false, manufacturer: false, vendorSku: false, status: false, shadows: false, uom: false, shipping: true }
+    const defaults = { readiness: true, catalogStatus: false, suppliers: true, stock: true, price: true, brand: true, category: true, channels: true, images: true, updated: true, created: false, verified: false, hazardous: false, shopifySynced: false, manufacturer: false, vendorSku: false, status: false, uom: false, shipping: true }
     try { return { ...defaults, ...JSON.parse(window.localStorage.getItem("dataplus-products-columns") || "{}") } } catch { return defaults }
   })
   const ebayChannel = channels.find((channel) => String(channel.name || "").toLowerCase() === "ebay")
@@ -140,7 +140,7 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
   const ebayItemSpecificTemplates = Array.isArray(ebaySettings.ebayItemSpecificTemplates) ? ebaySettings.ebayItemSpecificTemplates : []
   const ebayLifecycleLabel: Record<string, string> = { launch: "Publish eligible listings", review: "Run eBay launch preflight", compliance: "Run compliance audit", revise: "Queue listing revisions", relist: "Relist eligible listings", end: "End active listings" }
   const columns = [
-    ["readiness", "Readiness"], ["catalogStatus", "Catalog status"], ["suppliers", "Suppliers"], ["stock", "Stock"], ["price", "Price"], ["brand", "Brand"], ["category", "Category"], ["channels", "Channels"], ["images", "Images"], ["updated", "Updated"], ["created", "Created"], ["verified", "Category verified"], ["hazardous", "Hazardous"], ["shopifySynced", "Shopify synced"], ["manufacturer", "Manufacturer"], ["vendorSku", "Vendor SKU"], ["status", "Status"], ["shadows", "Shadows"], ["uom", "UOM"], ["shipping", "Shipping"],
+    ["readiness", "Readiness"], ["catalogStatus", "Catalog status"], ["suppliers", "Suppliers"], ["stock", "Stock"], ["price", "Price"], ["brand", "Brand"], ["category", "Category"], ["channels", "Channels"], ["images", "Images"], ["updated", "Updated"], ["created", "Created"], ["verified", "Category verified"], ["hazardous", "Hazardous"], ["shopifySynced", "Shopify synced"], ["manufacturer", "Manufacturer"], ["vendorSku", "Vendor SKU"], ["status", "Status"], ["uom", "UOM"], ["shipping", "Shipping"],
   ] as const
   const filterDefinitions: Record<string, { label: string; values: string[]; display: (value: string) => string }> = {
     shippingClass: { label: "Shipping type", values: ["parcel", "ltl", "missing_measurements"], display: (value) => ({ parcel: "FedEx Ground eligible", ltl: "LTL freight", missing_measurements: "Shipping review (missing measurements)" }[value] || value) },
@@ -359,7 +359,7 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
   const setDensity = (next: boolean) => { setCompact(next); window.localStorage.setItem("dataplus-products-density", next ? "compact" : "regular") }
   const toggleColumn = (key: string) => setVisible((current) => { const next = { ...current, [key]: !current[key] }; window.localStorage.setItem("dataplus-products-columns", JSON.stringify(next)); return next })
   const resetColumns = () => {
-    const defaults = { readiness: true, catalogStatus: false, suppliers: true, stock: true, price: true, brand: true, category: true, channels: true, images: true, updated: true, created: false, verified: false, hazardous: false, shopifySynced: false, manufacturer: false, vendorSku: false, status: false, shadows: false, uom: false, shipping: true }
+    const defaults = { readiness: true, catalogStatus: false, suppliers: true, stock: true, price: true, brand: true, category: true, channels: true, images: true, updated: true, created: false, verified: false, hazardous: false, shopifySynced: false, manufacturer: false, vendorSku: false, status: false, uom: false, shipping: true }
     setVisible(defaults)
     window.localStorage.setItem("dataplus-products-columns", JSON.stringify(defaults))
   }
@@ -780,7 +780,7 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
               <Search className="absolute left-2 top-2.5 size-4 text-muted-foreground" />
               <Input
                 className="w-full pl-8 pr-20 sm:w-[360px]"
-                placeholder="Search SKUs, master SKUs, UPCs, aliases…"
+                placeholder="Search SKUs, UPCs, or aliases…"
                 value={query}
                 onPaste={(event) => normalizePastedSearch(event, query, setQuery)}
                 onChange={(event) => {
@@ -1150,7 +1150,7 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
             </div>
           )}
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            {masterMatch ? <span>1 master product</span> : <span>
+            {masterMatch ? <span>1 product</span> : <span>
               {countStatus === "ready" ? `${numberLabel(total)} filtered` : countStatus === "loading" ? "Counting matches..." : "Count could not finish"}
               {countStatus === "unavailable" && <Button size="sm" variant="ghost" onClick={() => retryCatalogCount.current?.()} disabled={!retryCatalogCount.current}><RefreshCw className="size-3" />Retry count</Button>} |{" "}
               {rows.length
@@ -1274,8 +1274,8 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
         <CardContent className="p-0">
           {masterMatch ? (
             <a className="flex flex-wrap items-center gap-x-4 gap-y-1 p-4 hover:bg-muted/50" href={`/products/master/${encodeURIComponent(masterMatch.masterSku)}`}>
-              <span className="font-mono text-sm font-semibold text-primary">Master SKU {masterMatch.masterSku}</span>
-              <span className="text-sm text-muted-foreground">Primary product SKU {masterMatch.primarySku}</span>
+              <span className="font-mono text-sm font-semibold text-primary">{masterMatch.masterSku}</span>
+              {masterMatch.title && <span className="min-w-0 break-words text-sm text-muted-foreground">{masterMatch.title}</span>}
             </a>
           ) : loading ? (
             <div className="grid gap-2 p-4">
@@ -1475,7 +1475,6 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
                         </Button>
                       </TableHead>
                     )}
-                    {visible.shadows && <TableHead>Shadows</TableHead>}
                     {visible.uom && <TableHead>UOM</TableHead>}
                     {visible.shipping && <TableHead>Shipping</TableHead>}
                     <TableHead className="sticky right-0 z-20 w-12 min-w-12 bg-background text-right shadow-[-8px_0_12px_-10px_hsl(var(--foreground)/0.6)]"><span className="sr-only">Actions</span></TableHead>
@@ -1639,11 +1638,6 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
                               {item.status ||
                                 (item.active === false ? "Inactive" : "Active")}
                             </Badge>
-                          </TableCell>
-                        )}
-                        {visible.shadows && (
-                          <TableCell>
-                            {numberLabel(item.shadowSkuCount)}
                           </TableCell>
                         )}
                         {visible.uom && (

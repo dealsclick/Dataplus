@@ -12,6 +12,8 @@ import { Separator } from "@/components/ui/separator"
 import { api, dateLabel, moneyLabel } from "../lib/client-api"
 import type { ChannelConnection, ImportJob, ProductItem, TemuProductListing } from "../App"
 import { Field } from "./app-ui"
+import { ChannelMerchantSkus } from "./master-product-panel"
+import type { MasterProductData } from "./master-product-panel"
 
 type TemuAccount = {
   id: string
@@ -57,7 +59,9 @@ function draftFrom(value: Record<string, unknown> | undefined, product: ProductI
   }
 }
 
-export function TemuProductWorkspace({ channel, product }: { channel: ChannelConnection; product: ProductItem }) {
+export function TemuProductWorkspace({ channel, product, channelMappings, onMappingSaved }: {
+  channel: ChannelConnection; product: ProductItem; channelMappings?: MasterProductData | null; onMappingSaved?: (data: MasterProductData) => void
+}) {
   const [accounts, setAccounts] = useState<TemuAccount[]>([])
   const [accountId, setAccountId] = useState("")
   const [draft, setDraft] = useState<TemuDraft>(emptyDraft)
@@ -163,7 +167,7 @@ export function TemuProductWorkspace({ channel, product }: { channel: ChannelCon
       <CardContent className="grid gap-4 pt-4">
         <div className="grid gap-4 lg:grid-cols-[minmax(220px,320px)_1fr]">
           <div className="grid gap-3">
-            <Field label="Temu shop"><Select value={accountId} onValueChange={setAccountId} disabled={loading || !accounts.length}><SelectTrigger><SelectValue placeholder="Select a Temu shop" /></SelectTrigger><SelectContent>{accounts.map((account) => <SelectItem key={account.id} value={account.id}>{account.label || account.mallName || account.mallId || account.id}{account.configured ? "" : " (reconnect)"}</SelectItem>)}</SelectContent></Select></Field>
+            <Field label="Temu shop"><Select value={accountId} onValueChange={(value) => { setPreview(null); setAccountId(value) }} disabled={loading || saving || launching || !accounts.length}><SelectTrigger><SelectValue placeholder="Select a Temu shop" /></SelectTrigger><SelectContent>{accounts.map((account) => <SelectItem key={account.id} value={account.id}>{account.label || account.mallName || account.mallId || account.id}{account.configured ? "" : " (reconnect)"}</SelectItem>)}</SelectContent></Select></Field>
             <div className="rounded-md border bg-muted/20 p-3 text-xs text-muted-foreground"><p className="font-medium text-foreground">{selectedAccount?.label || selectedAccount?.mallName || "No shop selected"}</p><p className="mt-1 break-all">Account ID {selectedAccount?.id || "-"}</p><p className="break-all">Mall ID {selectedAccount?.mallId || "-"}</p></div>
             {product.defaultImage && <a href={product.defaultImage} target="_blank" rel="noreferrer" className="block overflow-hidden rounded-md border bg-muted"><img src={product.defaultImage} alt={product.title || sku} className="aspect-square w-full object-contain" /></a>}
           </div>
@@ -190,6 +194,7 @@ export function TemuProductWorkspace({ channel, product }: { channel: ChannelCon
         {!launchEnabled && <p className="text-right text-xs text-amber-600">Enable Launch listings in Temu Channel Settings before publishing.</p>}
       </CardContent>
     </Card>
+    {accountId && onMappingSaved && <ChannelMerchantSkus key={accountId} sku={sku} channelId={channel.id} accountId={accountId} data={channelMappings || null} onSaved={onMappingSaved} />}
     <div className="flex justify-end"><Button variant="link" asChild><a href="/channels?channel=Temu&tab=connection">Manage Temu shops <ExternalLink className="size-4" /></a></Button></div>
   </div>
 }

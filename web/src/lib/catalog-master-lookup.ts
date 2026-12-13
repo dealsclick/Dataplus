@@ -7,6 +7,6 @@ export async function findCatalogMaster(value: string, signal: AbortSignal) {
   )
   if ([401, 403, 404, 409].includes(response.status)) return null
   if (!response.ok) throw new Error("Unable to look up the master SKU.")
-  const result: { master: { masterSku: string; primarySku: string } | null } = await response.json()
+  const result: { master: { masterSku: string; primarySku: string; title?: string | null } | null } = await response.json()
   return result.master
 }

@@ -14,13 +14,13 @@ A second marketplace account is another channel account, even if it belongs to a
 
 ## Product workflow
 
-Open a product in the new React application and use **Master & channels**:
+Search a DP SKU in **Catalog → Products** or open a supplier SKU from the catalog. Grouped items show their DP SKU as the product SKU and list the confirmed supplier records on **Overview** and **Suppliers**.
 
-1. Create the DP master identity. This adds a mapping only.
-2. Run **Find matching SKUs**.
+1. In **Suppliers**, open **Review supplier matches**. **Create supplier group** assigns a DP SKU to a product that needs one.
+2. Run **Find matching SKUs** to build the review queue.
 3. Review candidates. Approving a candidate moves its master membership under the surviving DP identity and retains the old DP identity as a merged redirect. It does not edit the candidate's existing SKU.
-4. Save the Merchant SKU for every channel account. Existing remote listings default to their detected SKU; a channel with no detected listing defaults to the DP master SKU.
-5. Export a wide CSV or the normalized multi-account CSV from the same tab.
+4. In the existing marketplace tab, use **Manage Merchant SKU mapping** for the connected account. In Temu, the shop selector determines which mapping is shown.
+5. Use the product CSV or account CSV from the mapping controls.
 
 Wide exports use names such as `Ebay_merchant_sku`, `Temu_merchant_sku`, and `Amazon_merchant_sku`. If a company has multiple accounts on the same channel, the normalized account name is included, for example `Temu_Dealsclick_merchant_sku` and `Temu_SecondLlc_merchant_sku`.
 
