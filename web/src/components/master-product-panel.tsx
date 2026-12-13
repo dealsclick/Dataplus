@@ -19,6 +19,7 @@ type MasterMember = {
   existingProductSku: string
   title: string
   supplier: string
+  supplierCode: string
   supplierSku: string
   mfrPartNumber: string
   barcode: string
@@ -203,7 +204,7 @@ export function ChannelMerchantSkus({ sku, channelId, accountId, data, onSaved }
   </Collapsible>
 }
 
-export function GroupedSuppliers({ group, action }: { group: ProductSupplierGroup; action?: React.ReactNode }) {
+export function GroupedSuppliers({ group, action, showSupplierCodes = false }: { group: ProductSupplierGroup; action?: React.ReactNode; showSupplierCodes?: boolean }) {
   const suppliers = new Set(group.members.map((member) => member.supplier.trim().toLowerCase()).filter(Boolean))
   const pack = (member: MasterMember) => [member.uom, member.uomQty].filter(value => value != null && value !== "").join(" · ") || "—"
   return <Card className="min-w-0">
@@ -218,6 +219,7 @@ export function GroupedSuppliers({ group, action }: { group: ProductSupplierGrou
           <dl className="grid grid-cols-2 gap-2 text-xs">
             <div><dt className="text-muted-foreground">Supplier SKU</dt><dd className="break-all font-mono">{member.supplierSku || "—"}</dd></div>
             <div><dt className="text-muted-foreground">Product SKU</dt><dd className="break-all font-mono">{member.existingProductSku || "—"}</dd></div>
+            {showSupplierCodes && member.supplierCode && <div><dt className="text-muted-foreground">Supplier code</dt><dd className="break-all font-mono">{member.supplierCode}</dd></div>}
             <div><dt className="text-muted-foreground">Pack</dt><dd>{pack(member)}</dd></div>
             <div><dt className="text-muted-foreground">Supplier stock</dt><dd>{quantity(member.supplierStock)}</dd></div>
             <div><dt className="text-muted-foreground">Cost</dt><dd>{money(member.cost)}</dd></div>
@@ -228,7 +230,10 @@ export function GroupedSuppliers({ group, action }: { group: ProductSupplierGrou
         <Table>
           <TableHeader><TableRow><TableHead>Supplier</TableHead><TableHead>Supplier SKU</TableHead><TableHead>Product SKU</TableHead><TableHead>Pack</TableHead><TableHead className="text-right">Cost</TableHead><TableHead className="text-right">Supplier stock</TableHead></TableRow></TableHeader>
           <TableBody>{group.members.map((member) => <TableRow key={member.productId}>
-            <TableCell className="whitespace-normal"><span className="font-medium">{member.supplier || "Unknown supplier"}</span>{!member.active && <Badge variant="outline" className="ml-2">Inactive</Badge>}</TableCell>
+            <TableCell className="whitespace-normal">
+              <span className="font-medium">{member.supplier || "Unknown supplier"}</span>{!member.active && <Badge variant="outline" className="ml-2">Inactive</Badge>}
+              {showSupplierCodes && member.supplierCode && <p className="break-all text-xs text-muted-foreground">Supplier code {member.supplierCode}</p>}
+            </TableCell>
             <TableCell className="font-mono text-xs">{member.supplierSku || "—"}</TableCell>
             <TableCell className="font-mono text-xs">{member.existingProductSku || "—"}</TableCell>
             <TableCell>{pack(member)}</TableCell>

@@ -126,13 +126,14 @@ test("master membership merges safely and channel accounts retain separate Merch
   try {
     await pool.query(`create table products(
       product_id text primary key,sku text unique,title text,supplier text,vendor_sku text,mfr_part_number text,
-      barcode text,uom text,uom_qty numeric,cost numeric,qty numeric,active boolean,to_be_discontinued boolean,raw jsonb not null default '{}'
+      barcode text,uom text,uom_qty numeric,cost numeric,qty numeric,active boolean,to_be_discontinued boolean,raw jsonb not null default '{}',
+      supplier_code text
     );
     create table product_identifiers(product_id text,identifier_type text,identifier_value text);
     create table product_aliases(product_id text,alias_sku text,active boolean);
     insert into products values
-      ('p1','BUS76655RJS','Drill','RJ Schinner Company','BUS76655RJS','08-285','030772082850','Each',1,25.81,3,true,false,'{}'),
-      ('p2','BUS512845653RZ','Drill','ZORO','BUS512845653RZ','08 285','030772082850','Each',1,30.69,1,true,false,'{}');`);
+      ('p1','BUS76655RJS','Drill','RJ Schinner Company','BUS76655RJS','08-285','030772082850','Each',1,25.81,3,true,false,'{}','RJS'),
+      ('p2','BUS512845653RZ','Drill','ZORO','BUS512845653RZ','08 285','030772082850','Each',1,30.69,1,true,false,'{"supplierCode":"RZ"}',null);`);
     assert.equal(await service.lookup(scope, { productId: first.id }), null);
     assert.equal(await service.readSupplierGroup(scope, first.id), null);
     const firstMaster = await service.ensure(scope, first, actor);
@@ -152,9 +153,9 @@ test("master membership merges safely and channel accounts retain separate Merch
     assert.deepEqual(await service.readSupplierGroup(scope, second.id), group);
     assert.equal(await service.readSupplierGroup({ ...scope, tenantId: "other-tenant" }, second.id), null);
     assert.equal(group.sku, firstMaster.masterSku);
-    assert.deepEqual(group.members.map(member => [member.supplier, member.existingProductSku, member.supplierStock]), [
-      ["RJ Schinner Company", first.sku, 3],
-      ["ZORO", second.sku, 1],
+    assert.deepEqual(group.members.map(member => [member.supplier, member.supplierCode, member.existingProductSku, member.supplierStock]), [
+      ["RJ Schinner Company", "RJS", first.sku, 3],
+      ["ZORO", "RZ", second.sku, 1],
     ]);
     assert.equal((await pool.query("select status,merged_into_master_id from catalog_master_products where master_id=$1", [secondMaster.masterId])).rows[0].status, "merged");
     assert.deepEqual(await service.lookup(scope, { masterSku: secondMaster.masterSku }), primary);
@@ -175,7 +176,7 @@ test("master membership merges safely and channel accounts retain separate Merch
     assert.equal(state.exportFields.Temu_Dealsclick_merchant_sku, "EXISTING-TEMU-SKU");
     assert.equal(state.exportFields.Temu_SecondLlc_merchant_sku, firstMaster.masterSku);
     assert.equal(state.channelMappings.find(row => row.accountId === "temu-main").sourceProductId, second.id);
-    await pool.query("insert into products values('p3','UNIQUE-SKU','Unique item','Supplier','UNIQUE-SKU','UNIQUE','000000000001','Each',1,10,5,true,false,'{}')");
+    await pool.query("insert into products values('p3','UNIQUE-SKU','Unique item','Supplier','UNIQUE-SKU','UNIQUE','000000000001','Each',1,10,5,true,false,'{}',null)");
     assert.equal((await service.backfill(scope.tenantId)).target, 1);
     assert.equal((await service.backfill(scope.tenantId, { apply: true, limit: 1, batchSize: 1 })).created, 1);
     assert.equal((await service.backfill(scope.tenantId)).remaining, 0);

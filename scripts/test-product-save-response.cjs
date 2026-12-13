@@ -9,7 +9,7 @@ const end = source.indexOf('\n  }', start) + 4;
 const route = source.slice(start, end);
 async function run(search, options = {}) {
   const events = [];
-  const item = { id: 'product-1', sku: 'TEST', qty: 3, reserved: 0, title: 'Old' };
+  const item = { id: 'product-1', sku: 'TEST', supplierCode: 'RJS', qty: 3, reserved: 0, title: 'Old' };
   const context = {
     req: { method: 'PATCH' }, res: {}, parts: ['api','inventory','TEST'],
     url: new URL(`https://example.test/api/inventory/TEST${search}`),
@@ -21,6 +21,7 @@ async function run(search, options = {}) {
       readOperationalSummary: async () => { events.push('summary'); return { inventoryCount: 999 }; },
     },
     applyInventoryPatch: (row, body) => Object.assign(row, body),
+    packageDimensionsChanged: () => false,
     formatCategoryName: value => String(value).trim(),
     publicCategoriesFast: async () => ({ categories: [] }),
     redisCache: { deleteByPrefix: async key => events.push(key) },
@@ -36,6 +37,7 @@ async function run(search, options = {}) {
   const lean = await run('?response=item');
   assert.equal(lean.response.status, 200);
   assert.equal(lean.response.body.item.title, 'Changed');
+  assert.equal(lean.response.body.item.supplierCode, 'RJS');
   assert.equal(lean.response.body.summary, undefined);
   assert.ok(!lean.events.includes('summary'));
   assert.equal(lean.events[0], 'persist');
@@ -47,7 +49,7 @@ async function run(search, options = {}) {
   assert.equal((await run('?response=item', { missing: true })).response.status, 404);
   assert.equal((await run('?response=item', { body: { mainCategory: 'Unknown' } })).response.status, 400);
   await assert.rejects(run('?response=item', { fail: true }), /write failed/);
-  const ui = fs.readFileSync('web/src/App.tsx', 'utf8');
+  const ui = fs.readFileSync('web/src/components/product-workspaces.tsx', 'utf8');
   assert.match(ui, /encodeURIComponent\(product\.sku \|\| sku \|\| product\.id \|\| ""\)\}\?response=item/);
   console.log('Product save response: 6 route cases and React request contract passed.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

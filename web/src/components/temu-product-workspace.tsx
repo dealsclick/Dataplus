@@ -73,7 +73,18 @@ export function TemuProductWorkspace({ channel, product, channelMappings, onMapp
   const launchEnabled = channel.settings?.temuListingLaunchEnabled === true
   const selectedAccount = accounts.find((account) => account.id === accountId)
   const storedListing = product.temuListings?.[accountId] || (product.temuListing?.accountId === accountId ? product.temuListing : undefined)
-  const listing = preview?.listing || storedListing
+  const nativeListing = preview?.listing || storedListing
+  const accountMapping = channelMappings?.channelMappings.find((mapping) => mapping.accountId === accountId && mapping.saved)
+  const mappedListing: TemuProductListing | undefined = accountMapping?.remoteIds.productId ? {
+    goodsId: accountMapping.remoteIds.productId,
+    skuId: accountMapping.remoteIds.sellerSkuId,
+    merchantSku: accountMapping.merchantSku,
+    status: accountMapping.status,
+  } : undefined
+  const listing = nativeListing?.goodsId ? nativeListing : mappedListing || nativeListing
+  const mappedMerchantSku = mappedListing && listing && mappedListing.goodsId === listing.goodsId &&
+    (!mappedListing.skuId || !listing.skuId || mappedListing.skuId === listing.skuId)
+    ? mappedListing.merchantSku : undefined
 
   useEffect(() => {
     let live = true
@@ -112,7 +123,7 @@ export function TemuProductWorkspace({ channel, product, channelMappings, onMapp
       sku,
       accountId,
       draft: {
-        merchantSku: draft.merchantSku.trim(),
+        merchantSku: (mappedMerchantSku || draft.merchantSku).trim(),
         price: Number(draft.price || 0),
         listPrice: Number(draft.listPrice || 0),
         quantity: Math.max(0, Math.floor(Number(draft.quantity || 0) || 0)),
@@ -167,12 +178,12 @@ export function TemuProductWorkspace({ channel, product, channelMappings, onMapp
       <CardContent className="grid gap-4 pt-4">
         <div className="grid gap-4 lg:grid-cols-[minmax(220px,320px)_1fr]">
           <div className="grid gap-3">
-            <Field label="Temu shop"><Select value={accountId} onValueChange={(value) => { setPreview(null); setAccountId(value) }} disabled={loading || saving || launching || !accounts.length}><SelectTrigger><SelectValue placeholder="Select a Temu shop" /></SelectTrigger><SelectContent>{accounts.map((account) => <SelectItem key={account.id} value={account.id}>{account.label || account.mallName || account.mallId || account.id}{account.configured ? "" : " (reconnect)"}</SelectItem>)}</SelectContent></Select></Field>
+            <Field label="Temu shop"><Select value={accountId} onValueChange={(value) => { setPreview(null); setDraft(emptyDraft); setAccountId(value) }} disabled={loading || saving || launching || !accounts.length}><SelectTrigger><SelectValue placeholder="Select a Temu shop" /></SelectTrigger><SelectContent>{accounts.map((account) => <SelectItem key={account.id} value={account.id}>{account.label || account.mallName || account.mallId || account.id}{account.configured ? "" : " (reconnect)"}</SelectItem>)}</SelectContent></Select></Field>
             <div className="rounded-md border bg-muted/20 p-3 text-xs text-muted-foreground"><p className="font-medium text-foreground">{selectedAccount?.label || selectedAccount?.mallName || "No shop selected"}</p><p className="mt-1 break-all">Account ID {selectedAccount?.id || "-"}</p><p className="break-all">Mall ID {selectedAccount?.mallId || "-"}</p></div>
             {product.defaultImage && <a href={product.defaultImage} target="_blank" rel="noreferrer" className="block overflow-hidden rounded-md border bg-muted"><img src={product.defaultImage} alt={product.title || sku} className="aspect-square w-full object-contain" /></a>}
           </div>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            <Field label="Merchant SKU"><Input value={draft.merchantSku} onChange={(event) => setDraft((current) => ({ ...current, merchantSku: event.target.value }))} /></Field>
+            <Field label="Merchant SKU"><Input value={mappedMerchantSku || draft.merchantSku} readOnly={Boolean(mappedMerchantSku)} onChange={(event) => setDraft((current) => ({ ...current, merchantSku: event.target.value }))} /></Field>
             <Field label="Selling price"><Input type="number" min="0" step="0.01" value={draft.price} onChange={(event) => setDraft((current) => ({ ...current, price: event.target.value }))} /></Field>
             <Field label="List price"><Input type="number" min="0" step="0.01" value={draft.listPrice} onChange={(event) => setDraft((current) => ({ ...current, listPrice: event.target.value }))} /></Field>
             <Field label="Launch quantity"><Input type="number" min="0" step="1" value={draft.quantity} onChange={(event) => setDraft((current) => ({ ...current, quantity: event.target.value }))} /></Field>
@@ -184,12 +195,12 @@ export function TemuProductWorkspace({ channel, product, channelMappings, onMapp
         </div>
         <Separator />
         {loading ? <div className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" />Checking this shop...</div> : !accounts.length ? <Alert variant="destructive"><AlertCircle className="size-4" /><AlertTitle>No Temu shop connected</AlertTitle><AlertDescription>Connect a shop under Channel Settings before creating a listing.</AlertDescription></Alert> : <div className="grid gap-2">
-          {ready && !blockers.length && <Alert className="border-emerald-500/40 bg-emerald-500/10"><CheckCircle2 className="size-4" /><AlertTitle>Ready for reviewed launch</AlertTitle><AlertDescription>The product will be submitted only to {selectedAccount?.label || selectedAccount?.mallName || "the selected shop"}.</AlertDescription></Alert>}
+          {ready && !blockers.length && !listing?.goodsId && <Alert className="border-emerald-500/40 bg-emerald-500/10"><CheckCircle2 className="size-4" /><AlertTitle>Ready for reviewed launch</AlertTitle><AlertDescription>The product will be submitted only to {selectedAccount?.label || selectedAccount?.mallName || "the selected shop"}.</AlertDescription></Alert>}
           {blockers.map((issue, index) => <Alert key={`${issue.code}-${index}`} variant="destructive"><AlertCircle className="size-4" /><AlertTitle>{String(issue.field || "Launch requirement").replaceAll("_", " ")}</AlertTitle><AlertDescription>{issue.message}</AlertDescription></Alert>)}
           {warnings.map((issue, index) => <Alert key={`${issue.code}-${index}`}><AlertCircle className="size-4" /><AlertTitle>{String(issue.field || "Review note").replaceAll("_", " ")}</AlertTitle><AlertDescription>{issue.message}</AlertDescription></Alert>)}
         </div>}
         {listing?.lastError && <Alert variant="destructive"><AlertCircle className="size-4" /><AlertTitle>Verify before retrying</AlertTitle><AlertDescription>{listing.lastError}</AlertDescription></Alert>}
-        {listing?.goodsId && <div className="grid gap-2 rounded-md border bg-muted/20 p-3 text-sm sm:grid-cols-3"><div><p className="text-xs text-muted-foreground">Temu goods ID</p><p className="font-medium">{listing.goodsId}</p></div><div><p className="text-xs text-muted-foreground">Temu SKU ID</p><p className="font-medium">{listing.skuId || "Pending catalog refresh"}</p></div><div><p className="text-xs text-muted-foreground">Merchant SKU</p><p className="font-medium">{listing.merchantSku || draft.merchantSku}</p></div></div>}
+        {listing?.goodsId && <div className="grid gap-2 rounded-md border bg-muted/20 p-3 text-sm sm:grid-cols-3"><div><p className="text-xs text-muted-foreground">Temu goods ID</p><p className="font-medium">{listing.goodsId}</p></div><div><p className="text-xs text-muted-foreground">Temu SKU ID</p><p className="font-medium">{listing.skuId || "Pending catalog refresh"}</p></div><div><p className="text-xs text-muted-foreground">Merchant SKU</p><p className="font-medium">{mappedMerchantSku || listing.merchantSku || draft.merchantSku}</p></div></div>}
         <div className="flex flex-wrap justify-end gap-2"><Button variant="outline" onClick={() => void saveAndReview()} disabled={saving || launching || !accountId}>{saving ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />}Save and review</Button><Button onClick={() => void launch()} disabled={saving || launching || !accountId || !launchEnabled || Boolean(listing?.goodsId) || !ready}>{launching ? <Loader2 className="size-4 animate-spin" /> : <PackagePlus className="size-4" />}Launch to selected shop</Button></div>
         {!launchEnabled && <p className="text-right text-xs text-amber-600">Enable Launch listings in Temu Channel Settings before publishing.</p>}
       </CardContent>
