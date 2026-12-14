@@ -28,6 +28,7 @@ import { CatalogCreationDateFilter } from "./catalog-creation-date-filter"
 import { BulkSearchActions } from "./bulk-search-csv-button"
 import { readWorkspaceCache, writeWorkspaceCache } from "../lib/workspace-cache"
 import { ProductSearchChannels, ProductSearchIdentifiers, ProductSearchInventory, ProductSearchThumbnail } from "./product-search-result"
+import { CatalogSearchSuppliers } from "./catalog-search-suppliers"
 import { api, dateLabel, moneyLabel, numberLabel } from "../lib/client-api"
 import { normalizePastedSearch, parseSearchTerms } from "../lib/multi-search"
 import { channelFilterLabel, marketplaceChannelKey } from "../lib/catalog-channel-utils"
@@ -1298,8 +1299,11 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
                     {summary ? <ProductSearchThumbnail image={summary.image} /> : item.defaultImage ? <img src={item.defaultImage} alt="" className="max-h-full max-w-full object-contain" /> : <Boxes className="size-5 text-muted-foreground" />}
                   </button>
                   <div className="min-w-0">
-                    <a className="block break-all font-mono text-xs font-semibold text-primary hover:underline" href={summary?.href || `/products/${encodeURIComponent(managedSku)}`}>{summary?.remoteId || item.sku}</a>
-                    {summary?.remoteId && <p className="break-all font-mono text-xs text-muted-foreground">SKU {summary.sku}</p>}
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                      <a className="break-all font-mono text-xs font-semibold text-primary hover:underline" href={summary?.href || `/products/${encodeURIComponent(managedSku)}`}>{summary?.remoteId || item.sku}</a>
+                      {summary?.remoteId && <CatalogSearchSuppliers key={summary.remoteId} productId={id} remoteId={summary.remoteId} />}
+                    </div>
+                    {summary?.remoteId && <p className="break-all font-mono text-xs text-muted-foreground">Source SKU {summary.sku}</p>}
                     {summary?.catalogStatus && <Badge variant="outline" className="mt-1 px-1.5 py-0"><span>{summary.catalogStatus}</span></Badge>}
                     <p className="line-clamp-2 text-sm font-semibold leading-5">{productTitle}</p>
                     {summary && <ProductSearchIdentifiers product={summary} />}
@@ -1332,9 +1336,9 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
                     <span className="text-xs font-semibold">{moneyLabel(item.websitePrice ?? item.price)}</span>
                   </div>
                   <dl className="col-start-2 col-end-5 grid min-w-0 grid-cols-2 gap-x-3 gap-y-1 rounded-md bg-muted/35 p-2 text-xs">
-                    <div className="min-w-0"><dt className="text-muted-foreground">Supplier</dt><dd className="truncate font-medium">{item.supplier || item.vendor || "Unassigned"}</dd></div>
+                    {!summary?.remoteId && <div className="min-w-0"><dt className="text-muted-foreground">Supplier</dt><dd className="truncate font-medium">{item.supplier || item.vendor || "Unassigned"}</dd></div>}
                     <div className="min-w-0"><dt className="text-muted-foreground">Brand</dt><dd className="truncate font-medium">{item.brand || "No brand"}</dd></div>
-                    <div className="col-span-2 min-w-0"><dt className="text-muted-foreground">Category</dt><dd className="truncate font-medium">{catalogCategoryLeaf(mainCategoryPath) || "Uncategorized"}</dd></div>
+                    <div className={cn("min-w-0", !summary?.remoteId && "col-span-2")}><dt className="text-muted-foreground">Category</dt><dd className="truncate font-medium">{catalogCategoryLeaf(mainCategoryPath) || "Uncategorized"}</dd></div>
                   </dl>
                   {showChannels ? <div className="col-start-2 col-end-5 flex min-w-0 flex-wrap items-center gap-2"><span className="text-xs text-muted-foreground">Channels</span>{summary ? <ProductSearchChannels product={summary} /> : <CatalogChannelMarks item={item} channels={channels} />}</div> : null}
                 </article>
@@ -1515,9 +1519,10 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
                         <TableCell className="w-32 min-w-32 max-w-32">
                           <div className="group flex min-w-0 items-center gap-1">
                             <a className="break-all font-mono text-xs font-semibold hover:text-primary hover:underline" href={summary?.href || `/products/${encodeURIComponent(managedSku)}`}>{summary?.remoteId || item.sku}</a>
+                            {summary?.remoteId && !visible.suppliers && <CatalogSearchSuppliers key={summary.remoteId} productId={id} remoteId={summary.remoteId} iconOnly />}
                             <Tooltip><TooltipTrigger asChild><Button size="icon" variant="ghost" className="size-6 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100" onClick={() => setSelected(item)} aria-label={`Quick view ${item.sku}`}><Eye className="size-3.5" /></Button></TooltipTrigger><TooltipContent>Quick view</TooltipContent></Tooltip>
                           </div>
-                          {summary?.remoteId && <p className="break-all font-mono text-xs text-muted-foreground">SKU {summary.sku}</p>}
+                          {summary?.remoteId && <p className="break-all font-mono text-xs text-muted-foreground">Source SKU {summary.sku}</p>}
                           {summary?.catalogStatus && <Badge variant="outline" className="mt-1 px-1.5 py-0"><span>{summary.catalogStatus}</span></Badge>}
                         </TableCell>
                         <TableCell className="w-56 min-w-56 max-w-56">
@@ -1546,7 +1551,9 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
                             {isManagedItem ? <div className="grid gap-1"><Badge variant="outline" className="w-fit border-emerald-500/35 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300">Managed</Badge>{!compact && item.productCatalogDiffs?.length ? <p className="max-w-36 truncate text-xs text-amber-700 dark:text-amber-300" title={item.productCatalogDiffs.join(", ")}>Source changes: {item.productCatalogDiffs.join(", ")}</p> : null}</div> : <Badge variant="outline" className="border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-300">Needs review</Badge>}
                           </TableCell>
                         )}
-                        {visible.suppliers && <TableCell className="w-36 max-w-36"><CatalogSupplierCoverage item={item} /></TableCell>}
+                        {visible.suppliers && <TableCell className="w-36 max-w-36">
+                          {summary?.remoteId ? <CatalogSearchSuppliers key={summary.remoteId} productId={id} remoteId={summary.remoteId} /> : <CatalogSupplierCoverage item={item} />}
+                        </TableCell>}
                         {showStock && (
                           <TableCell
                             className={
