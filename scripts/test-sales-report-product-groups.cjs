@@ -25,6 +25,20 @@ test("sales reporting resolves DP product groups without rewriting historical or
   assert.match(summary, /skuPerformance: skuPerformanceResult\.rows/, "the API data layer returns the SKU breakdown separately from DP groups");
 });
 
+test("sales reporting materializes expensive inputs once and uses indexed identity lookups", () => {
+  const start = db.indexOf("async function salesReportingSummary");
+  const end = db.indexOf("async function salesReportingOrders", start);
+  const summary = db.slice(start, end);
+
+  assert.equal((summary.match(/\$\{filteredOrders\}/g) || []).length, 1, "shipment and settlement enrichment is materialized once per report");
+  assert.match(summary, /create temp table sales_report_filtered_orders[\s\S]*select \* from filtered_orders/, "the filtered order population is reused by line and order scopes");
+  assert.match(summary, /sales_report_filtered_orders_order_idx/, "the reusable order scope has an indexed join key");
+  assert.match(summary, /sales_report_lines_order_idx/, "line-to-order report joins use a temporary index");
+  assert.match(summary, /sales_report_scope_order_idx/, "breakdown queries join the final scope through an indexed order key");
+  assert.match(summary, /fallback_master\.master_sku = upper\(coalesce\(/, "DP Remote ID fallback uses the catalog master unique index");
+  assert.doesNotMatch(summary, /lower\(fallback_master\.master_sku\)/, "DP Remote ID fallback never scans masters through an unindexed lowercase expression");
+});
+
 test("the React sales workspace displays and exports both identity levels", () => {
   assert.match(server, /skuPerformance: normalizeRows\(report\.skuPerformance\)/, "the HTTP response keeps the SKU breakdown");
   assert.match(server, /"selling_units", "pieces", "source_sku_count"/, "new numeric metrics are normalized for the browser");

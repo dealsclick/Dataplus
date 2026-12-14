@@ -20756,7 +20756,7 @@ async function salesReportingSummary(options = {}) {
       ) settlement_financials on true
       where ${where.join(" and ")}
     )`;
-  const lineSalesCte = `${filteredOrders}, line_sales as (
+  const lineSalesCte = `with line_sales as (
     select
       li.line_id,
       fo.order_id,
@@ -20792,7 +20792,7 @@ async function salesReportingSummary(options = {}) {
       end as line_cost,
       coalesce(nullif(p.brand, ''), 'Unbranded') as brand,
       coalesce(nullif(p.supplier, ''), 'Unassigned') as supplier
-    from filtered_orders fo
+    from sales_report_filtered_orders fo
     join order_line_items li on li.order_id = fo.order_id
     left join lateral (
       select candidate.product_id
@@ -20849,7 +20849,7 @@ async function salesReportingSummary(options = {}) {
           join catalog_master_members fallback_member using(tenant_id, master_id)
           where fallback_master.tenant_id = 'organization-default' and fallback_master.status = 'active'
             and fallback_member.membership_status = 'confirmed'
-            and lower(fallback_master.master_sku) = lower(coalesce(
+            and fallback_master.master_sku = upper(coalesce(
               nullif(li.raw -> 'catalogIdentityMatch' ->> 'remoteId', ''),
               case when coalesce(nullif(li.mapped_sku, ''), nullif(li.sku, ''), nullif(li.original_sku, '')) ~* '^DP[0-9]+$'
                 then coalesce(nullif(li.mapped_sku, ''), nullif(li.sku, ''), nullif(li.original_sku, '')) end
@@ -20880,13 +20880,13 @@ async function salesReportingSummary(options = {}) {
       limit 1
     ) variant_cost on true
   )`;
-  const lineCte = `${filteredOrders}, order_costs as (
+  const lineCte = `with order_costs as (
     select
       fo.order_id,
       coalesce(sum(line_sales.qty * line_sales.line_cost), 0) as estimated_product_cost,
       count(line_sales.line_id) as line_count,
       count(line_sales.line_id) filter (where line_sales.line_cost > 0) as cost_covered_line_count
-    from filtered_orders fo
+    from sales_report_filtered_orders fo
     left join sales_report_lines line_sales on line_sales.order_id = fo.order_id
     group by fo.order_id
   ), report_orders as (
@@ -20895,7 +20895,7 @@ async function salesReportingSummary(options = {}) {
       order_costs.estimated_product_cost,
       order_costs.line_count,
       order_costs.cost_covered_line_count
-    from filtered_orders fo
+    from sales_report_filtered_orders fo
     join order_costs on order_costs.order_id = fo.order_id
   ), cost_scored_orders as (
     select report_orders.*,
@@ -20946,13 +20946,22 @@ async function salesReportingSummary(options = {}) {
     // request-local temporary materialization below as a write operation.
     await client.query("begin read write");
     await client.query("set local statement_timeout = '45s'");
-    // Build the expensive order/line cost view once. The reporting cards share
-    // the same filtered population, so recomputing it for every breakdown can
+    // Materialize the filtered orders before resolving their catalog lines. The
+    // order projection includes shipment, settlement, and channel financials;
+    // rebuilding it for both the line and order scopes doubles the most
+    // expensive part of the report.
+    await client.query(`create temp table sales_report_filtered_orders on commit drop as ${filteredOrders}
+      select * from filtered_orders`, params);
+    await client.query("create unique index sales_report_filtered_orders_order_idx on sales_report_filtered_orders(order_id)");
+    // Build the catalog-aware line view once. The reporting cards share the
+    // same filtered population, so recomputing it for every breakdown can
     // exceed the web gateway timeout on a full-year report.
     await client.query(`create temp table sales_report_lines on commit drop as ${lineSalesCte}
-      select * from line_sales`, params);
+      select * from line_sales`);
+    await client.query("create index sales_report_lines_order_idx on sales_report_lines(order_id)");
     await client.query(`create temp table sales_report_scope on commit drop as ${lineCte}
-      select * from filtered_report_orders`, params);
+      select * from filtered_report_orders`);
+    await client.query("create unique index sales_report_scope_order_idx on sales_report_scope(order_id)");
     const reportQueries = [
       `select
         count(*) as order_count,
