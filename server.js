@@ -62542,19 +62542,29 @@ async function handleApi(req, res) {
   }
 
   if (req.method === "GET" && parts[0] === "api" && parts[1] === "inventory" && parts[2] && parts[2] !== "export.csv" && parts.length === 3) {
+    const includeListingStatus = url.searchParams.get("listingStatus") === "1" && userCan(authUser, "catalog.products", "view");
     if (postgres.isPostgresEnabled()) {
-      const cacheKey = `dataplus:product-detail:v4:${crypto.createHash("sha1").update(String(parts[2]).toLowerCase()).digest("hex")}`;
+      const variant = includeListingStatus ? "v4:listing-status" : "v4";
+      const cacheKey = `dataplus:product-detail:${variant}:${crypto.createHash("sha1").update(String(parts[2]).toLowerCase()).digest("hex")}`;
       const cached = await redisCache.getJson(cacheKey);
       if (cached) return sendJson(res, 200, { ...cached, cached: true });
       const pgItem = await postgres.readProductByKey(parts[2]);
       if (pgItem) {
-        const [pricingDb, sourceFallbackMap] = await Promise.all([
+        const [pricingDb, sourceFallbackMap, identities] = await Promise.all([
           postgres.readStateFields(["connections", "brands", "vendors", "systemSettings", "warehouses"], { fallbackToLegacy: false }),
-          sourceCatalogExportFallbackMap([pgItem])
+          sourceCatalogExportFallbackMap([pgItem]),
+          includeListingStatus ? catalogMasterService.readSearchIdentities({ tenantId: LEGACY_TENANT, companyId: LEGACY_COMPANY }, [pgItem.id])
+            .catch((error) => {
+              console.warn("Unable to load product listing status:", error.message);
+              return null;
+            }) : null
         ]);
         const resolvedItem = withResolvedInventoryWarehouses(pgItem, pricingDb.warehouses || []);
-        const payload = { item: publicInventoryItem(resolvedItem, { db: pricingDb, sourceFallbackMap, shopifyStatusMap: readShopifyStatusMapSync(), sourceEnrichmentMap: readProductSourceEnrichmentSync() }) };
-        await redisCache.setJson(cacheKey, payload, 120);
+        const payload = {
+          item: publicInventoryItem(resolvedItem, { db: pricingDb, sourceFallbackMap, shopifyStatusMap: readShopifyStatusMapSync(), sourceEnrichmentMap: readProductSourceEnrichmentSync() }),
+          ...(identities && { listingChannels: catalogSearchSummary(resolvedItem, identities.get(pgItem.id), { connections: pricingDb.connections || [] }).channels })
+        };
+        if (!includeListingStatus || identities) await redisCache.setJson(cacheKey, payload, 120);
         return sendJson(res, 200, payload);
       }
       const sourceMatches = await readExactSourceCatalogMatches(parts[2]);
@@ -62578,7 +62588,10 @@ async function handleApi(req, res) {
     if (!item) return notFound(res);
     const sourceFallbackMap = await sourceCatalogExportFallbackMap([item]);
     const resolvedItem = withResolvedInventoryWarehouses(item, db.warehouses || []);
-    return sendJson(res, 200, { item: publicInventoryItem(resolvedItem, { shopifyStatusMap: readShopifyStatusMapSync(), sourceEnrichmentMap: readProductSourceEnrichmentSync(), sourceFallbackMap }) });
+    return sendJson(res, 200, {
+      item: publicInventoryItem(resolvedItem, { shopifyStatusMap: readShopifyStatusMapSync(), sourceEnrichmentMap: readProductSourceEnrichmentSync(), sourceFallbackMap }),
+      ...(includeListingStatus && { listingChannels: catalogSearchSummary(resolvedItem, undefined, { connections: db.connections || [] }).channels })
+    });
   }
 
   if (req.method === "GET" && parts[0] === "api" && parts[1] === "inventory" && parts[2] && parts[3] === "suppliers" && parts.length === 4 && postgres.isPostgresEnabled()) {

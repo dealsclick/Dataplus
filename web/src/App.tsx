@@ -1275,7 +1275,7 @@ export type ProductItem = CatalogItem & {
   images?: Array<string | { url?: string; src?: string }>
   aliases?: Array<{ sku?: string; aliasSku?: string; active?: boolean; source?: string; type?: string; label?: string; uomQty?: number; inventoryMultiplier?: number; createdFromOrderNumber?: string }>
   warehouseCount?: number
-  warehouseStock?: Array<{ warehouseId?: string; warehouseCode?: string; warehouseName?: string; warehouse?: string; inventorySourceType?: string; isPhysical?: boolean; aggregate?: boolean; locationBin?: string; qty?: number; reserved?: number; available?: number; reorderPoint?: number; updatedAt?: string }>
+  warehouseStock?: Array<{ warehouseId?: string; warehouseCode?: string; warehouseName?: string; warehouse?: string; inventorySourceType?: string; locationType?: string; isPhysical?: boolean; aggregate?: boolean; locationBin?: string; qty?: number; reserved?: number; available?: number; reorderPoint?: number; updatedAt?: string }>
   recentChanges?: Array<{ field?: string; previousValue?: string; nextValue?: string; updatedAt?: string; createdAt?: string }>
 }
 
