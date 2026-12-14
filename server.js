@@ -29871,14 +29871,18 @@ async function productChannelSyncDetails(product, channelId, accountId, refresh,
         && (!mapped.listingId || String(row.listingId) === mapped.listingId)
         && (!mapped.offerId || String(row.offerId) === mapped.offerId))
       : listing;
-    const listingId = String(mapped.listingId || local?.listingId || (!shadowId && !mapped.offerId && product.ebayId) || "");
+    const listingId = String(mapped.listingId || local?.listingId || "");
     const offerId = mapped.offerId || local?.offerId;
     const isVariation = observation?.multiVariation === true || variants.some(row => row && (
       String(row.listingId) === listingId && String(row.merchantSku || row.sku || "") !== (mapping?.merchantSku || local?.merchantSku)));
     const listingKeys = [offerId || (!isVariation && listingId), listingId && mapping?.merchantSku && `${listingId}:${mapping.merchantSku}`].filter(Boolean);
     const recent = {
       ...await readProductChannelSync(pool, key, channelId, listingKeys),
-      listingAdmin: channelListingAdmin(key, { listingId, environment: getEbayConfig(db).environment }),
+      listingAdmin: channelListingAdmin(key, {
+        listingId: listingId || (!shadowId && !offerId && product.ebayId),
+        offerId: offerId || (String(listing.listingId || "") === listingId && listing.offerId),
+        environment: getEbayConfig(db).environment,
+      }),
     };
     const checkedAt = local?.liveVerifiedAt || local?.importedFromEbayAt || "";
     const amount = checkedAt ? channelNumber(local?.price) : null;

@@ -23,6 +23,11 @@ test("eBay targets the seller revise page and leaves unlinked items and sandbox 
   assert.equal(admin.pathname, "/sl/list/native");
   assert.equal(admin.searchParams.get("itemId"), "256319494218");
   assert.equal(admin.searchParams.get("mode"), "ReviseItem");
+  const inventoryApiListing = channelListingAdmin("ebay", { listingId: "256319494218", offerId: "80000018" });
+  const sellerHub = new URL(inventoryApiListing.url);
+  assert.equal(sellerHub.pathname, "/sh/lst/active");
+  assert.equal(sellerHub.searchParams.get("keyword"), "256319494218");
+  assert.deepEqual(inventoryApiListing.lookup, { label: "item number", value: "256319494218" });
   assert.equal(channelListingAdmin("ebay", { listingId: "256319494218", environment: "sandbox" }), undefined);
   assert.equal(channelListingAdmin("ebay", { listingId: "https://www.ebay.com/itm/256319494218" }), undefined);
 });
