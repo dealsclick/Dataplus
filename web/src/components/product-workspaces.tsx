@@ -21,7 +21,6 @@ import { Input } from "@/components/ui/input"
 import { InputGroup,InputGroupAddon,InputGroupInput } from "@/components/ui/input-group"
 import { Label } from "@/components/ui/label"
 import { Popover,PopoverContent,PopoverTrigger } from "@/components/ui/popover"
-import { Progress } from "@/components/ui/progress"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import {
   Select,
@@ -79,7 +78,7 @@ import {
   Warehouse,
   X
 } from "lucide-react"
-import { lazy,useEffect,useMemo,useState } from "react"
+import { lazy,useEffect,useMemo,useRef,useState } from "react"
 import { toast } from "sonner"
 import type {
   CatalogItem,
@@ -1446,7 +1445,8 @@ export function StandaloneProductPage() {
   const isMasterRoute = productKey === "master" && Boolean(masterKey)
   const sku = decodeURIComponent(isMasterRoute ? masterKey : productKey || "")
   const [product, setProduct] = useState<ProductItem | null>(null)
-  const initialTab = new URLSearchParams(window.location.search).get("tab") === "master" ? "suppliers" : "overview"
+  const requestedTab = new URLSearchParams(window.location.search).get("tab")
+  const initialTab = requestedTab === "master" ? "suppliers" : requestedTab === "needs-attention" ? requestedTab : "overview"
   const [channels, setChannels] = useState<ChannelConnection[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
@@ -1745,13 +1745,25 @@ function ProductConsolidationDialog({ open, onOpenChange, source, onConsolidated
   </Dialog>
 }
 
+type ProductEditorTab = "basics" | "content" | "pricing" | "shipping" | "media" | "audit"
+
+const productSectionEditorTabs: Partial<Record<string, ProductEditorTab>> = {
+  content: "content",
+  pricing: "pricing",
+  inventory: "pricing",
+  shipping: "shipping",
+  source: "audit",
+}
+
 function CompleteProductWorkspace({ product, sku, channels, onBack, onUpdated, initialTab }: { product: ProductItem; sku: string; channels: ChannelConnection[]; onBack: () => void; onUpdated: (product: ProductItem) => void; initialTab: string }) {
   if (false) return <StandaloneProductWorkspace product={product} sku={sku} onBack={onBack} />
   const [editorOpen, setEditorOpen] = useState(false)
+  const [editorInitialTab, setEditorInitialTab] = useState<ProductEditorTab>("basics")
   const [ebayEditorOpen, setEbayEditorOpen] = useState(false)
   const [cloneOpen, setCloneOpen] = useState(false)
   const [consolidateOpen, setConsolidateOpen] = useState(false)
   const [productTab, setProductTab] = useState(initialTab)
+  const productTabsRef = useRef<HTMLDivElement>(null)
   const [supplierGroup, setSupplierGroup] = useState<ProductSupplierGroup | null>(null)
   const [supplierGroupLoading, setSupplierGroupLoading] = useState(true)
   const [supplierGroupError, setSupplierGroupError] = useState(false)
@@ -1814,7 +1826,11 @@ function CompleteProductWorkspace({ product, sku, channels, onBack, onUpdated, i
   const values = (rows: Array<[string, string]>) => <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">{rows.map(([label, value]) => <Detail key={label} label={label} value={value || "-"} />)}</div>
   const mainCategory = String(product.mainCategory || product.category || "").trim()
   const vendorCategory = String(product.vendorCategory || product.sourceCategory || "").trim()
-  const openEditor = () => { setDraft({ shippingClassOverride: product.shippingClassOverride || "", shippingOverrideReason: product.shippingOverrideReason || "", shippingPackageOverride: product.shippingPackageOverride ?? product.packageDimensionsLocked === true, shipAlone: product.shipAlone === true, marketplaceTitle: product.marketplaceTitle || product.title || "", brand: product.brand || "", manufacturer: product.manufacturer || "", mfrPartNumber: product.mfrPartNumber || "", supplier: product.supplier || product.vendor || "", vendorSku: product.vendorSku || "", mainCategory: product.mainCategory || product.category || "", sourceCategory: product.sourceCategory || "", vendorCategory: product.vendorCategory || "", condition: product.condition || "New", status: product.status || "Active", barcode: product.barcode || "", externalId: product.externalId || "", unspsc: product.unspsc || "", uom: product.uom || "", uomQty: String(product.uomQty || 1), tags: (product.tags || []).join(", "), shortDescription: product.shortDescription || "", longDescription: product.longDescription || "", bulletPoints: (product.bulletPoints || []).join("\n"), seoKeywords: product.seoKeywords || "", wildcardSearch: product.wildcardSearch || "", defaultImage: catalogImageUrlValue(product.defaultImage) || imageUrls[0] || "", images: imageUrls.join("\n"), websitePrice: String(price), cost: String(product.cost ?? 0), fobPrice: String(product.fobPrice ?? 0), listPrice: String(product.listPrice ?? product.msrp ?? 0), qty: String(product.qty ?? product.stockQty ?? 0), reserved: String(product.reserved ?? 0), reorderPoint: String(product.reorderPoint || 0), minQuantity: String(product.minQuantity || ""), quantityIncrements: String(product.quantityIncrements || ""), leadTime: String(product.leadTime || product.leadtime || ""), itemLength: String(product.itemLength || 0), itemWidth: String(product.itemWidth || 0), itemHeight: String(product.itemHeight || 0), itemWeight: String(product.itemWeight || 0), packageLength: String(product.packageLength || 0), packageWidth: String(product.packageWidth || 0), packageHeight: String(product.packageHeight || 0), packageWeight: String(product.packageWeight || 0), dimensionalWeight: String(product.dimensionalWeight || 0), countryOfOrigin: product.countryOfOrigin || "", sdsUrl: product.sdsUrl || "", stockStatus: product.stockStatus || "", stockUpdatedAt: product.stockUpdatedAt || "", lastPricesUpdateAt: product.lastPricesUpdateAt || "", lastPricesUpdateBy: product.lastPricesUpdateBy || "", hazardous: Boolean(product.hazardous), active: product.active !== false, categoryVerified: Boolean(product.categoryVerified) }); setEditorOpen(true) }
+  const openEditor = (editorTab = productSectionEditorTabs[productTab] || "basics") => {
+    setEditorInitialTab(editorTab)
+    setDraft({ shippingClassOverride: product.shippingClassOverride || "", shippingOverrideReason: product.shippingOverrideReason || "", shippingPackageOverride: product.shippingPackageOverride ?? product.packageDimensionsLocked === true, shipAlone: product.shipAlone === true, marketplaceTitle: product.marketplaceTitle || product.title || "", brand: product.brand || "", manufacturer: product.manufacturer || "", mfrPartNumber: product.mfrPartNumber || "", supplier: product.supplier || product.vendor || "", vendorSku: product.vendorSku || "", mainCategory: product.mainCategory || product.category || "", sourceCategory: product.sourceCategory || "", vendorCategory: product.vendorCategory || "", condition: product.condition || "New", status: product.status || "Active", barcode: product.barcode || "", externalId: product.externalId || "", unspsc: product.unspsc || "", uom: product.uom || "", uomQty: String(product.uomQty || 1), tags: (product.tags || []).join(", "), shortDescription: product.shortDescription || "", longDescription: product.longDescription || "", bulletPoints: (product.bulletPoints || []).join("\n"), seoKeywords: product.seoKeywords || "", wildcardSearch: product.wildcardSearch || "", defaultImage: catalogImageUrlValue(product.defaultImage) || imageUrls[0] || "", images: imageUrls.join("\n"), websitePrice: String(price), cost: String(product.cost ?? 0), fobPrice: String(product.fobPrice ?? 0), listPrice: String(product.listPrice ?? product.msrp ?? 0), qty: String(product.qty ?? product.stockQty ?? 0), reserved: String(product.reserved ?? 0), reorderPoint: String(product.reorderPoint || 0), minQuantity: String(product.minQuantity || ""), quantityIncrements: String(product.quantityIncrements || ""), leadTime: String(product.leadTime || product.leadtime || ""), itemLength: String(product.itemLength || 0), itemWidth: String(product.itemWidth || 0), itemHeight: String(product.itemHeight || 0), itemWeight: String(product.itemWeight || 0), packageLength: String(product.packageLength || 0), packageWidth: String(product.packageWidth || 0), packageHeight: String(product.packageHeight || 0), packageWeight: String(product.packageWeight || 0), dimensionalWeight: String(product.dimensionalWeight || 0), countryOfOrigin: product.countryOfOrigin || "", sdsUrl: product.sdsUrl || "", stockStatus: product.stockStatus || "", stockUpdatedAt: product.stockUpdatedAt || "", lastPricesUpdateAt: product.lastPricesUpdateAt || "", lastPricesUpdateBy: product.lastPricesUpdateBy || "", hazardous: Boolean(product.hazardous), active: product.active !== false, categoryVerified: Boolean(product.categoryVerified) })
+    setEditorOpen(true)
+  }
   const save = async () => {
     if (saving) return
     setSaving(true)
@@ -1957,26 +1973,69 @@ function CompleteProductWorkspace({ product, sku, channels, onBack, onUpdated, i
     setEditorOpen(false)
     setEbayEditorOpen(true)
   }, [editorOpen, eBayTabActive])
-  const readinessChecks = [
-    ["Import review", product.catalogAttentionRequired !== true],
-    ["Category", Boolean(product.categoryVerified)],
-    ["Content", Boolean(product.shortDescription && product.longDescription)],
-    ["Media", imageUrls.length > 0],
-    ["Shipping", Boolean(product.shippingMethod && ((product.shippingPackageOverride ?? product.packageDimensionsLocked)
-      ? product.packageWeight && product.packageLength && product.packageWidth && product.packageHeight
-      : product.itemWeight && product.itemLength && product.itemWidth && product.itemHeight))],
-    ["Price", price > 0 && cost > 0],
-    ["Shopify", Boolean(product.shopifyId || product.toBeDiscontinued)],
-  ] as const
-  const readinessScore = Math.round((readinessChecks.filter(([, ready]) => ready).length / readinessChecks.length) * 100)
+  const attentionIssues = ([
+    {
+      id: "import",
+      open: product.catalogAttentionRequired === true,
+      title: "Review import match",
+      detail: product.catalogAttentionReason?.trim() || "This product was created from an imported order. Check the source record and confirm it belongs in the catalog.",
+      actionLabel: "View source history",
+      onAction: () => {
+        setProductTab("source")
+        window.requestAnimationFrame(() => productTabsRef.current?.querySelector<HTMLButtonElement>('[data-state="active"]')?.focus())
+      },
+      extraAction: <Button type="button" size="sm" variant="outline" disabled={saving} onClick={() => void markImportReviewComplete()}>
+        {saving ? <Loader2 className="size-4 animate-spin" /> : <ShieldCheck className="size-4" />} Mark reviewed
+      </Button>,
+    },
+    {
+      id: "category",
+      open: !mainCategory || !product.categoryVerified,
+      title: "Verify catalog category",
+      detail: mainCategory ? "Confirm the assigned main category." : "Assign the product to an approved main category.",
+      actionLabel: "Edit category",
+      onAction: () => openEditor("basics"),
+    },
+    {
+      id: "content",
+      open: !product.shortDescription?.trim() || !product.longDescription?.trim(),
+      title: "Complete product descriptions",
+      detail: "Add the missing short or long description.",
+      actionLabel: "Edit content",
+      onAction: () => openEditor("content"),
+    },
+    {
+      id: "media",
+      open: !catalogImageUrlValue(product.defaultImage) && !/^data:image\/[a-z0-9.+-]+(?:[;,])/i.test(product.defaultImage || "") && !imageUrls.length,
+      title: "Add a product image",
+      detail: "Set a primary image or add an image to the product gallery.",
+      actionLabel: "Edit media",
+      onAction: () => openEditor("media"),
+    },
+    {
+      id: "shipping",
+      open: product.shippingClass === "missing_measurements",
+      title: "Verify shipping measurements",
+      detail: product.shippingClassReason || "Enter the dimensions and actual weight used to classify the product for shipping.",
+      actionLabel: "Edit shipping",
+      onAction: () => openEditor("shipping"),
+    },
+    {
+      id: "pricing",
+      open: !(cost > 0 && price > 0),
+      title: "Review cost and price",
+      detail: "Check the sell-unit cost and website price.",
+      actionLabel: "Edit pricing",
+      onAction: () => openEditor("pricing"),
+    },
+  ] satisfies ProductAttentionIssue[]).filter(issue => issue.open)
+  const attentionCount = attentionIssues.length + Number(Boolean(product.toBeDiscontinued))
   const supplierSummary = supplierGroup ? <GroupedSuppliers group={supplierGroup} />
     : supplierGroupLoading ? <Skeleton className="h-20" />
       : supplierGroupError ? <Alert variant="destructive"><AlertTitle>Supplier group unavailable</AlertTitle><AlertDescription>Reload the product to try again.</AlertDescription></Alert> : null
-  return <div className="relative grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5">
-    <ProductReadinessPanel score={readinessScore} checks={readinessChecks} discontinued={Boolean(product.toBeDiscontinued)} />
-    <div className="flex flex-wrap items-center justify-between gap-3"><Button variant="outline" onClick={onBack}>Back to Products</Button><div className="flex flex-wrap gap-2"><Badge variant={product.active === false ? "outline" : "default"}>{product.active === false ? "Inactive" : "Active"}</Badge>{product.categoryVerified ? <Badge variant="outline">Category verified</Badge> : <Badge variant="outline">Category needs review</Badge>}{product.purchasingUomOverride?.locked ? <Badge variant="outline" className="border-blue-500/40 bg-blue-500/10 text-blue-800 dark:text-blue-200">Purchasing UOM locked: Each</Badge> : null}{product.toBeDiscontinued ? <Badge variant="destructive">Discontinued</Badge> : null}<Button size="sm" onClick={openEditor}><Pencil className="size-4" /> Edit product</Button><DropdownMenu><DropdownMenuTrigger asChild><Button size="sm" variant="outline"><MoreHorizontal className="size-4" /> Actions</Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuLabel>Catalog</DropdownMenuLabel><DropdownMenuItem onClick={() => setCloneOpen(true)}><Copy className="size-4" /> Duplicate SKU</DropdownMenuItem><DropdownMenuItem onClick={() => setConsolidateOpen(true)}><Archive className="size-4" /> Consolidate SKU</DropdownMenuItem><DropdownMenuSeparator /><DropdownMenuLabel>Shopify</DropdownMenuLabel><DropdownMenuItem onClick={() => void pushShopify("/api/shopify/product-create", false, "Shopify launch review")}><ShoppingBag className="size-4" /> Review Shopify launch</DropdownMenuItem><DropdownMenuItem disabled={product.toBeDiscontinued || Boolean(product.shopifyId)} onClick={() => void pushShopify("/api/shopify/product-create", true, "Shopify product launch")}><ShoppingBag className="size-4" /> {product.shopifyId ? "Already in Shopify" : "Launch on Shopify"}</DropdownMenuItem><DropdownMenuSeparator /><DropdownMenuItem onClick={() => void pushShopify("/api/shopify/variant-price-push", false, "Shopify price review")}><ShoppingBag className="size-4" /> Review Shopify price</DropdownMenuItem><DropdownMenuItem disabled={product.toBeDiscontinued || !product.shopifyId} onClick={() => void pushShopify("/api/shopify/variant-price-push", true, "Shopify price push")}><ShoppingBag className="size-4" /> Push Shopify price</DropdownMenuItem>{ebayEnabled && <><DropdownMenuSeparator /><DropdownMenuLabel>eBay</DropdownMenuLabel><DropdownMenuItem onClick={() => void pushEbay(true)}><ShoppingBag className="size-4" /> Review eBay launch</DropdownMenuItem><DropdownMenuItem disabled={ebayLaunchBlocked} onClick={() => void pushEbay(false)}><ShoppingBag className="size-4" /> Launch on eBay</DropdownMenuItem></>}<DropdownMenuSeparator /><DropdownMenuItem onClick={() => { window.history.pushState({}, "", "/jobs"); window.dispatchEvent(new PopStateEvent("popstate")) }}><History className="size-4" /> View channel jobs</DropdownMenuItem></DropdownMenuContent></DropdownMenu></div></div>
-    {product.catalogAttentionRequired ? <Alert className="border-amber-500/40 bg-amber-500/10"><AlertCircle className="size-4" /><AlertTitle>Created by DataPlus from an order import</AlertTitle><AlertDescription className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"><span>{product.catalogAttentionReason || "This draft SKU still needs catalog review. Complete its identity, supplier, cost, content, and shipping data, or link the imported SKU as an alias of an existing product."}</span><Button size="sm" variant="outline" disabled={saving} onClick={() => void markImportReviewComplete()}>{saving ? <Loader2 className="size-4 animate-spin" /> : <ShieldCheck className="size-4" />} Mark reviewed</Button></AlertDescription></Alert> : null}
-    <Card><CardContent className="grid gap-5 p-5 lg:grid-cols-[180px_minmax(0,1fr)]"><div className="grid aspect-square place-items-center overflow-hidden rounded-md border bg-muted/40">{product.defaultImage || imageUrls[0] ? <img src={product.defaultImage || imageUrls[0]} alt={product.title || sku} className="size-full object-contain p-3" /> : <Boxes className="size-10 text-muted-foreground" />}</div><div className="min-w-0"><p className="text-xs font-bold uppercase tracking-wide text-muted-foreground">{product.catalogAttentionRequired ? "System-created draft product" : "Approved catalog product"}</p><h1 className="mt-1 text-2xl font-semibold tracking-tight">{product.marketplaceTitle || product.title || "Untitled product"}</h1><div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
+  return <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5">
+    <div className="flex flex-wrap items-center justify-between gap-3"><Button variant="outline" onClick={onBack}>Back to Products</Button><div className="flex flex-wrap gap-2"><Badge variant={product.active === false ? "outline" : "default"}>{product.active === false ? "Inactive" : "Active"}</Badge>{product.categoryVerified && <Badge variant="outline">Category verified</Badge>}{product.purchasingUomOverride?.locked ? <Badge variant="outline" className="border-blue-500/40 bg-blue-500/10 text-blue-800 dark:text-blue-200">Purchasing UOM locked: Each</Badge> : null}{product.toBeDiscontinued ? <Badge variant="destructive">Discontinued</Badge> : null}<Button size="sm" onClick={() => openEditor()}><Pencil className="size-4" /> Edit product</Button><DropdownMenu><DropdownMenuTrigger asChild><Button size="sm" variant="outline"><MoreHorizontal className="size-4" /> Actions</Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuLabel>Catalog</DropdownMenuLabel><DropdownMenuItem onClick={() => setCloneOpen(true)}><Copy className="size-4" /> Duplicate SKU</DropdownMenuItem><DropdownMenuItem onClick={() => setConsolidateOpen(true)}><Archive className="size-4" /> Consolidate SKU</DropdownMenuItem><DropdownMenuSeparator /><DropdownMenuLabel>Shopify</DropdownMenuLabel><DropdownMenuItem onClick={() => void pushShopify("/api/shopify/product-create", false, "Shopify launch review")}><ShoppingBag className="size-4" /> Review Shopify launch</DropdownMenuItem><DropdownMenuItem disabled={product.toBeDiscontinued || Boolean(product.shopifyId)} onClick={() => void pushShopify("/api/shopify/product-create", true, "Shopify product launch")}><ShoppingBag className="size-4" /> {product.shopifyId ? "Already in Shopify" : "Launch on Shopify"}</DropdownMenuItem><DropdownMenuSeparator /><DropdownMenuItem onClick={() => void pushShopify("/api/shopify/variant-price-push", false, "Shopify price review")}><ShoppingBag className="size-4" /> Review Shopify price</DropdownMenuItem><DropdownMenuItem disabled={product.toBeDiscontinued || !product.shopifyId} onClick={() => void pushShopify("/api/shopify/variant-price-push", true, "Shopify price push")}><ShoppingBag className="size-4" /> Push Shopify price</DropdownMenuItem>{ebayEnabled && <><DropdownMenuSeparator /><DropdownMenuLabel>eBay</DropdownMenuLabel><DropdownMenuItem onClick={() => void pushEbay(true)}><ShoppingBag className="size-4" /> Review eBay launch</DropdownMenuItem><DropdownMenuItem disabled={ebayLaunchBlocked} onClick={() => void pushEbay(false)}><ShoppingBag className="size-4" /> Launch on eBay</DropdownMenuItem></>}<DropdownMenuSeparator /><DropdownMenuItem onClick={() => { window.history.pushState({}, "", "/jobs"); window.dispatchEvent(new PopStateEvent("popstate")) }}><History className="size-4" /> View channel jobs</DropdownMenuItem></DropdownMenuContent></DropdownMenu></div></div>
+    <Card><CardContent className="grid gap-5 p-5 lg:grid-cols-[180px_minmax(0,1fr)]"><div className="grid aspect-square place-items-center overflow-hidden rounded-md border bg-muted/40">{product.defaultImage || imageUrls[0] ? <img src={product.defaultImage || imageUrls[0]} alt={product.title || sku} className="size-full object-contain p-3" /> : <Boxes className="size-10 text-muted-foreground" />}</div><div className="min-w-0"><h1 className="text-2xl font-semibold tracking-tight">{product.marketplaceTitle || product.title || "Untitled product"}</h1><div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
       <strong className="font-mono text-foreground">{displaySku}</strong>
       <span>{product.brand || "No brand"}</span>{!supplierGroup && <span>{product.supplier || product.vendor || "No supplier"}</span>}<span>{product.uomDisplay || "Each"}</span></div><ProductCategoryPopover category={mainCategory} sourceCategory={vendorCategory} />{product.tags?.length ? <div className="mt-3 flex flex-wrap gap-1">{product.tags.map((tag) => <Badge key={tag} variant="outline">{tag}</Badge>)}</div> : null}</div></CardContent></Card>
     {(product.sellingUnits?.explicit || (product.systemVariants?.length || 0) > 1) && <section className="min-w-0 border-b pb-4">
@@ -1985,8 +2044,12 @@ function CompleteProductWorkspace({ product, sku, channels, onBack, onUpdated, i
     </section>}
     <Tabs className="min-w-0" value={productTab} onValueChange={setProductTab}>
       <div className="overflow-x-auto rounded-md border bg-card p-1">
-        <TabsList className="h-auto min-w-max justify-start bg-transparent p-0">
+        <TabsList ref={productTabsRef} className="h-auto min-w-max justify-start bg-transparent p-0">
           <TabsTrigger value="overview">Overview</TabsTrigger>
+          <TabsTrigger value="needs-attention">
+            Needs attention
+            {attentionCount > 0 && <Badge variant="warning" className="min-w-5 justify-center px-1.5 tabular-nums">{attentionCount}</Badge>}
+          </TabsTrigger>
           <TabsTrigger value="suppliers">Suppliers</TabsTrigger>
           <TabsTrigger value="content">Content</TabsTrigger>
           <TabsTrigger value="identifiers">Identifiers</TabsTrigger>
@@ -1999,6 +2062,9 @@ function CompleteProductWorkspace({ product, sku, channels, onBack, onUpdated, i
           <TabsTrigger value="source">Source & history</TabsTrigger>
         </TabsList>
       </div>
+      <TabsContent value="needs-attention" className="mt-4 grid min-w-0 gap-4">
+        <ProductAttentionPanel issues={attentionIssues} discontinued={Boolean(product.toBeDiscontinued)} />
+      </TabsContent>
       <TabsContent value="overview" className="mt-4 grid gap-4">
         {supplierSummary}
         <div className="grid gap-4 xl:grid-cols-2">{section("Identity & category", "Core catalog, supplier, and classification fields.", values([["SKU", displaySku], ...(!supplierGroup ? [["Vendor SKU", product.vendorSku || ""]] as Array<[string, string]> : []), ["Brand", product.brand || ""], ["Manufacturer", product.manufacturer || ""], ["Mfr part number", product.mfrPartNumber || ""], ...(!supplierGroup ? [["Supplier", product.supplier || product.vendor || ""]] as Array<[string, string]> : []), ["Main category", product.mainCategory || product.category || ""], ["UPC / barcode", product.barcode || ""], ["UNSPSC", String(product.unspsc || "")], ["Purchasing UOM", product.uomDisplay || product.uom || "Each"], ["UOM source", product.purchasingUomOverride?.locked ? `Manual override by ${product.purchasingUomOverride.updatedBy || "DataPlus buyer"}` : "Supplier data"]]))}{section("Pricing", "The current primary sell-unit price and its source.", values([["Sell-unit cost", moneyLabel(pricing.primarySellUnitCost ?? product.sellUnitCost)], ["Website price", moneyLabel(price)], ["Gross profit", moneyLabel(price - cost)], ["Margin", `${margin.toFixed(1)}%`], ["Pricing source", pricingSourceLabel], ["Last price update", product.lastPricesUpdateAt ? dateLabel(product.lastPricesUpdateAt) : "Not recorded"], ["Updated by", product.lastPricesUpdateBy || "Not recorded"], ["List / MSRP", moneyLabel(product.listPrice || product.msrp)]]))}</div>{section("Product content", "Customer-facing merchandising summary.", <div className="grid gap-4"><div><p className="mb-1 text-xs font-bold uppercase tracking-wide text-muted-foreground">Short description</p><p className="whitespace-pre-wrap text-sm leading-6">{product.shortDescription || "No short description has been prepared."}</p></div><Separator /><div><p className="mb-1 text-xs font-bold uppercase tracking-wide text-muted-foreground">Long description</p><p className="line-clamp-4 whitespace-pre-wrap text-sm leading-6">{product.longDescription || "No long description has been prepared."}</p></div></div>)}<div className="grid gap-4 xl:grid-cols-2">{section("Inventory & status", "Sellable stock, replenishment, and product state.", values([["On hand", numberLabel(product.qty ?? product.stockQty)], ["Reserved", numberLabel(product.reserved)], ["Available", numberLabel(available)], ["Reorder point", numberLabel(product.reorderPoint)], ["Replenishable", (product.replenishableEffective ?? product.replenishable) ? "Enabled" : "Off"], ["Replenishable qty", numberLabel(product.effectiveReplenishableQty)], ["Product status", product.toBeDiscontinued ? "Discontinued" : product.status || (product.active === false ? "Inactive" : "Active")], ["Stock updated", product.stockUpdatedAt ? dateLabel(product.stockUpdatedAt) : "Not recorded"]]))}{section("Dimensions & shipping", "Physical product and shipment measurements.", values([["Item dimensions", product.itemLength && product.itemWidth && product.itemHeight ? `${product.itemLength} x ${product.itemWidth} x ${product.itemHeight} in` : "Not recorded"], ["Item weight", product.itemWeight ? `${product.itemWeight} lb` : "Not recorded"], ["Package dimensions", product.packageLength && product.packageWidth && product.packageHeight ? `${product.packageLength} x ${product.packageWidth} x ${product.packageHeight} in` : "Not recorded"], ["Package weight", product.packageWeight ? `${product.packageWeight} lb` : "Not recorded"], ["Country of origin", product.countryOfOrigin || "Not recorded"], ["Shipping class", product.shippingClass || "Not classified"], ["Shipping method", product.shippingMethod || "Not classified"], ["Dimensional weight", product.dimensionalWeight ? `${product.dimensionalWeight} lb` : "Not calculated"], ["Last record update", product.updatedAt ? dateLabel(product.updatedAt) : "Not recorded"]]))}</div></TabsContent>
@@ -2044,7 +2110,7 @@ function CompleteProductWorkspace({ product, sku, channels, onBack, onUpdated, i
           sourceReview={supplierGroup ? <ProductSupplierCoverage product={product} active /> : undefined} />}
       </TabsContent>
       <TabsContent value="source" className="mt-4 grid gap-4">{section("Source catalog & audit", "Raw supplier fields and import history remain available for review.", <><ProductChangesTable rows={product.recentChanges || []} /><div className="mt-4 overflow-hidden rounded-md border"><Table><TableHeader><TableRow><TableHead>Source field</TableHead><TableHead>Value</TableHead></TableRow></TableHeader><TableBody>{sourceRows.map(([key, value]) => <TableRow key={key}><TableCell className="w-64 font-medium">{key}</TableCell><TableCell className="max-w-xl whitespace-pre-wrap break-words">{typeof value === "object" ? JSON.stringify(value) : String(value ?? "-")}</TableCell></TableRow>)}{!sourceRows.length && <TableRow><TableCell colSpan={2} className="py-8 text-center text-muted-foreground">No raw source fields are stored for this product.</TableCell></TableRow>}</TableBody></Table></div></>)}</TabsContent>
-    </Tabs><ProductEditorDialog open={editorOpen} onOpenChange={setEditorOpen} initialTab={productTab === "content" ? "content" : productTab === "pricing" || productTab === "inventory" ? "pricing" : productTab === "shipping" ? "shipping" : productTab === "source" ? "audit" : "basics"} draft={draft} setDraft={setDraft} saving={saving} onSave={save} />
+    </Tabs><ProductEditorDialog open={editorOpen} onOpenChange={setEditorOpen} initialTab={editorInitialTab} draft={draft} setDraft={setDraft} saving={saving} onSave={save} />
     <ProductCloneDialog
       open={cloneOpen}
       onOpenChange={setCloneOpen}
@@ -2101,7 +2167,50 @@ function CompleteProductWorkspace({ product, sku, channels, onBack, onUpdated, i
   </div>
 }
 
-function ProductReadinessPanel({ score, checks, discontinued }: { score: number; checks: ReadonlyArray<readonly [string, boolean]>; discontinued: boolean }) { const missing = checks.filter(([, ready]) => !ready).map(([label]) => label); const label = discontinued ? "Blocked" : score === 100 ? "Ready" : `${missing.length} item${missing.length === 1 ? "" : "s"} need attention`; return <Card className="order-first lg:absolute lg:right-5 lg:top-[72px] lg:z-10 lg:w-[44%]"><CardContent className="grid gap-3 p-4"><div className="flex items-center justify-between gap-3"><div><p className="text-sm font-semibold">Product readiness</p><p className="text-xs text-muted-foreground">{discontinued ? "Discontinued products cannot be published." : label}</p></div><Badge variant={discontinued ? "destructive" : score === 100 ? "success" : "warning"}>{discontinued ? "Blocked" : `${score}%`}</Badge></div><Progress value={score} className="h-2" /><div className="grid grid-cols-3 gap-x-3 gap-y-2 text-xs">{checks.map(([label, ready]) => <div key={label} className={ready ? "text-foreground" : "text-muted-foreground"}><span className={ready ? "mr-1 text-emerald-600" : "mr-1 text-amber-600"}>{ready ? "Ready" : "Needs"}</span>{label}</div>)}</div></CardContent></Card> }
+type ProductAttentionIssue = {
+  id: string
+  open: boolean
+  title: string
+  detail: string
+  actionLabel: string
+  onAction: () => void
+  extraAction?: React.ReactNode
+}
+
+function ProductAttentionPanel({ issues, discontinued }: { issues: ProductAttentionIssue[]; discontinued: boolean }) {
+  return <>
+    {discontinued && <Alert variant="destructive">
+      <AlertCircle className="size-4" />
+      <AlertTitle>Discontinued</AlertTitle>
+      <AlertDescription>Discontinued products cannot be published.</AlertDescription>
+    </Alert>}
+    {issues.length ? <Card className="gap-0 overflow-hidden py-0">
+      <CardHeader className="border-b px-4 py-4 sm:px-5">
+        <CardTitle className="text-sm">Open catalog issues</CardTitle>
+      </CardHeader>
+      <CardContent className="p-0">
+        <ul className="divide-y" aria-label="Open catalog issues">
+          {issues.map(issue => <li key={issue.id} className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+            <div className="flex min-w-0 items-start gap-3">
+              <AlertCircle className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <div className="min-w-0">
+                <h3 className="font-medium">{issue.title}</h3>
+                <p className="mt-1 break-words text-sm text-muted-foreground">{issue.detail}</p>
+              </div>
+            </div>
+            <div className="flex shrink-0 flex-wrap items-center gap-2 pl-7 sm:pl-0">
+              <Button type="button" size="sm" variant="outline" onClick={issue.onAction}>{issue.actionLabel}</Button>
+              {issue.extraAction}
+            </div>
+          </li>)}
+        </ul>
+      </CardContent>
+    </Card> : !discontinued && <Alert>
+      <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400" />
+      <AlertTitle>No open catalog issues</AlertTitle>
+    </Alert>}
+  </>
+}
 
 function EbayCategoryComparisonCard({ comparison }: { comparison?: ProductItem["ebayCategoryComparison"] }) {
   const [query, setQuery] = useState("")
@@ -2883,7 +2992,7 @@ function ProductCategoryPopover({ category, sourceCategory, compact = false }: {
   </Popover>
 }
 
-function ProductEditorDialog({ open, onOpenChange, initialTab, draft, setDraft, saving, onSave }: { open: boolean; onOpenChange: (open: boolean) => void; initialTab: "basics" | "content" | "pricing" | "shipping" | "audit"; draft: Record<string, string | boolean>; setDraft: React.Dispatch<React.SetStateAction<Record<string, string | boolean>>>; saving: boolean; onSave: () => void }) {
+function ProductEditorDialog({ open, onOpenChange, initialTab, draft, setDraft, saving, onSave }: { open: boolean; onOpenChange: (open: boolean) => void; initialTab: ProductEditorTab; draft: Record<string, string | boolean>; setDraft: React.Dispatch<React.SetStateAction<Record<string, string | boolean>>>; saving: boolean; onSave: () => void }) {
   const [editorTab, setEditorTab] = useState(initialTab)
   useEffect(() => { if (open) setEditorTab(initialTab) }, [open, initialTab])
   const set = (key: string, value: string | boolean) => setDraft((current) => ({ ...current, [key]: value }))

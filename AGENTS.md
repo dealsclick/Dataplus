@@ -154,6 +154,7 @@ The React product editor saves through `PATCH /api/inventory/:sku?response=item`
 The product detail page should remain a complete workspace with organized tabs/sections for:
 
 - Overview: SKU, title, supplier coverage, brand, manufacturer, identifiers, UOM, main category, vendor category, status, and creation provenance.
+- Needs attention: shows the count of unresolved catalog issues and opens the relevant editor section or source history. Import review uses the existing product save action. Shipping uses the saved classification; marketplace listing coverage belongs in the channel tabs.
 - Content: short/long descriptions, bullets, SEO, tags, and media.
 - Commerce/pricing: cost, sell-unit cost, system price, live marketplace price, price formula, margins, last price update, and price source.
 - Shipping: item and package dimensions, weight, dimensional weight, shipping classification, and ground/parcel/freight eligibility.
