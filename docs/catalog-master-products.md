@@ -73,6 +73,8 @@ PostgreSQL Datadump discovery writes Remote ID membership with each imported pro
 
 Catalog > Products exports the source SKU and `Remote_ID` on each row. Platform fields such as `Ebay_merchant_sku` and `Temu_merchant_sku` use verified live listings from active channel accounts. With multiple listings on a platform, the CSV cell contains a JSON list of account IDs, account names, Merchant SKUs, and units per sale. The product's account-level Merchant SKU export provides dedicated account columns or one row per listing.
 
+Sales Reports keeps both identity levels visible. The DP product-group table rolls confirmed member SKUs into their shared Remote ID, while the source-SKU table keeps individual supplier performance with MPN and UPC evidence. Selling units remain channel sale quantities; pieces apply the saved listing pack multiplier. When a line has no explicit historical cost, catalog each-cost is multiplied by that same pack quantity before profit is calculated. Historical order SKUs are read as evidence and are not rewritten.
+
 ## Safety boundaries
 
 - PostgreSQL is required; there is no JSON fallback.

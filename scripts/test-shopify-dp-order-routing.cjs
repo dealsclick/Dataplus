@@ -5,7 +5,7 @@ const postgres = require("../db");
 const { createCatalogMasterService } = require("../lib/catalog-master-products");
 const {
   applyShopifyOrderCatalogMappings, createSupplierPurchaseOrdersFromOrders, ensureProductsForImportedOrders,
-  routeOrderForFulfillment, shopifyOrderToDataPlusOrder,
+  resolveOrderLineCatalogCost, routeOrderForFulfillment, shopifyOrderToDataPlusOrder,
 } = require("../server");
 
 const connectionString = process.env.CATALOG_MASTER_TEST_DATABASE_URL;
@@ -25,6 +25,26 @@ function order(suffix = "1", lineOverrides = {}) {
     } }] },
   });
 }
+
+test("a verified Shopify DP group prices catalog cost for the complete selling unit", () => {
+  const line = {
+    sku: "BASE",
+    originalSku: merchantSku,
+    merchantSku,
+    skuMappingMode: "shopify-merchant-sku",
+    inventoryMultiplier: packSize,
+    catalogIdentityMatch: {
+      mode: "shopify-merchant-sku",
+      productId: "base",
+      catalogSku: "BASE",
+      unitsPerSale: packSize,
+    },
+  };
+  const product = { id: "base", sku: "BASE", cost: 2.5, uom: "EA", uomQty: 1, systemVariants: [], shadowSkus: [] };
+  const result = resolveOrderLineCatalogCost({ source: "Shopify" }, line, new Map([["base", product]]));
+  assert.equal(result.unitCost, 10);
+  assert.equal(result.costIncludesInventoryMultiplier, true);
+});
 
 test("a new Shopify pack resolves the verified DP group and routes physical stock before the preferred supplier", { skip: !connectionString }, async (t) => {
   const url = new URL(connectionString);

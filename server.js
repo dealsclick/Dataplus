@@ -59848,8 +59848,12 @@ function resolveOrderLineCatalogCost(order = {}, line = {}, localByKey = new Map
       .some((value) => value && lineKeys.includes(String(value).toLowerCase()))
   )) || null;
   const shadowUnitsPerPack = Math.max(1, Number(matchedShadow?.unitsPerPack || matchedShadow?.inventoryMultiplier || line.inventoryMultiplier || 1));
+  const groupedListing = shopifyOrderCatalogMatch(line);
+  const groupedUnitsPerSale = groupedListing ? Math.max(1, Number(groupedListing.unitsPerSale || line.inventoryMultiplier || 1)) : 1;
   const catalogCost = product
-    ? matchedShadow
+    ? groupedListing
+      ? productEachUnitCost(product, null) * groupedUnitsPerSale
+      : matchedShadow
       ? productEachUnitCost(product, null) * shadowUnitsPerPack
       : matchedVariant
       ? ebayVariant?.cost ?? shopifyVariantPriceBasis(product, matchedVariant, null)
@@ -59863,6 +59867,8 @@ function resolveOrderLineCatalogCost(order = {}, line = {}, localByKey = new Map
     matchedVariant,
     matchedShadow,
     shadowUnitsPerPack,
+    groupedUnitsPerSale,
+    costIncludesInventoryMultiplier: Boolean(groupedListing),
     ebayVariant,
     lineKeys,
     unitCost: Math.round(Number(catalogCost || 0) * 10000) / 10000
@@ -59888,6 +59894,7 @@ async function hydrateOrdersLocalCosts(orders = [], options = {}) {
       line.unitCost = resolved.unitCost;
       line.costSource = "catalog_estimate";
       line.costStatus = "estimated";
+      line.costIncludesInventoryMultiplier = resolved.costIncludesInventoryMultiplier;
       line.costEstimatedAt = now;
       line.costProductSku = resolved.product?.sku || "";
       changed = true;
@@ -70855,7 +70862,7 @@ async function handleApi(req, res) {
     if (!pending) {
       pending = (async () => {
         const report = await postgres.salesReportingSummary({ from, to, channel, costScope });
-        const numberFields = new Set(["order_count", "gross_sales", "refunds", "net_sales", "customer_shipping_collected", "product_cost", "shipping_cost", "shipping_cost_adjustments", "marketplace_fees", "estimated_costs", "estimated_profit", "units", "refunded_order_count", "cost_covered_order_count", "missing_cost_order_count", "missing_product_cost_order_count", "missing_label_cost_order_count", "product_sales", "estimated_product_cost", "estimated_product_profit", "average_order_value", "period_day_count", "average_daily_orders", "average_daily_net_sales", "average_daily_units", "average_daily_profit"]);
+        const numberFields = new Set(["order_count", "gross_sales", "refunds", "net_sales", "customer_shipping_collected", "product_cost", "shipping_cost", "shipping_cost_adjustments", "marketplace_fees", "estimated_costs", "estimated_profit", "units", "selling_units", "pieces", "source_sku_count", "supplier_count", "refunded_order_count", "cost_covered_order_count", "missing_cost_order_count", "missing_product_cost_order_count", "missing_label_cost_order_count", "product_sales", "estimated_product_cost", "estimated_product_profit", "estimated_product_margin", "average_order_value", "period_day_count", "average_daily_orders", "average_daily_net_sales", "average_daily_units", "average_daily_profit"]);
         const reportingDate = (value) => {
           if (value instanceof Date && !Number.isNaN(value.getTime())) return value.toISOString().slice(0, 10);
           const text = String(value || "").trim();
@@ -70888,6 +70895,7 @@ async function handleApi(req, res) {
           channels: normalizeRows(report.channels),
           brands: normalizeRows(report.brands),
           products: normalizeRows(report.products),
+          skuPerformance: normalizeRows(report.skuPerformance),
           customers: normalizeRows(report.customers),
           paymentStatuses: normalizeRows(report.paymentStatuses)
         };

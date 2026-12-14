@@ -12,6 +12,7 @@
     "test:loteria": "node scripts/test-loteria-game.cjs",
     "test:wedding-predictions": "node scripts/test-wedding-predictions.cjs",
     "test:catalog-master": "node --test scripts/test-catalog-master-products.cjs",
+    "test:sales-report-product-groups": "node --test scripts/test-sales-report-product-groups.cjs",
     "web:build": "npm --prefix web run build",
     "web:dev": "npm --prefix web run dev",
     "android:build": "node scripts/build-warehouse-android.cjs",
