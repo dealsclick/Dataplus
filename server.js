@@ -290,6 +290,7 @@ const { retiredSupplier, retirementPhysicalQty, retirementLaunchReason, createRe
 const { productIsMasterInactive } = require("./lib/product-selling-status");
 const { SUPPORTED_CHANNELS: SKU_CHANNELS, channelKey: skuChannelKey, productChannelInactive, setProductChannelStatus } = require("./lib/channel-selling-status");
 const { optionalNumber: channelNumber, recordProductChannelSync, readProductChannelSync, readTemuListingSnapshot } = require("./lib/product-channel-sync");
+const { channelListingAdmin } = require("./lib/channel-listing-admin");
 const channelDisplayName = (channel) => ({ ebay: "eBay", shopify: "Shopify", walmart: "Walmart", temu: "Temu", whatnot: "Whatnot", tiktok: "TikTok Shop" }[skuChannelKey(channel)] || String(channel || "Channel"));
 const { channelKey: inactiveInventoryChannelKey, requireInventoryChannel } = require("./lib/inactive-channel-inventory");
 const { addProductPayload: buildTemuAddProductPayload, launchFingerprint: temuLaunchFingerprint, launchResult: normalizeTemuLaunchResult, listingForAccount: temuListingForAccount, productLaunchReadiness: temuProductLaunchReadiness } = require("./lib/temu-products");
@@ -29745,6 +29746,7 @@ async function readShopifyListingActivity(variantId, productId, merchantSku) {
     status: status === "active" && !variant.product?.publishedAt ? "unpublished" : status,
     updatedAt: variant.updatedAt || "",
     checkedAt: new Date().toISOString(),
+    productId: variant.product?.id || "",
   };
 }
 
@@ -29775,11 +29777,13 @@ async function productChannelSyncDetails(product, channelId, accountId, refresh,
   if (!channel || channel.settings?.channelEnabled === false || /^(inactive|disabled)$/i.test(channel.status || "")) {
     throw Object.assign(new Error("This channel is disabled or unavailable."), { statusCode: 404 });
   }
-  const key = skuChannelKey(channel.name);
+  const channelName = String(channel.name || "").trim().toLowerCase();
+  const key = skuChannelKey(channel.name) || channelName;
   if (key === "walmart" && walmartIsSettlementOnly(channel.settings)) {
     return { priceSent: null, inventorySent: [] };
   }
-  if (key === "temu" && !publicTemuAccounts(db).accounts.some(row => row.id === accountId && row.configured)) {
+  const temuAccount = key === "temu" ? publicTemuAccounts(db).accounts.find(row => row.id === accountId && row.configured) : null;
+  if (key === "temu" && !temuAccount) {
     throw Object.assign(new Error("Choose a connected Temu shop."), { statusCode: 404 });
   }
   const mapping = await catalogMasterService.readMerchantSku({ tenantId: LEGACY_TENANT, companyId: LEGACY_COMPANY }, product.id, key === "temu" ? accountId : channelId, shadowId);
@@ -29796,7 +29800,13 @@ async function productChannelSyncDetails(product, channelId, accountId, refresh,
     const merchantSku = mapping?.merchantSku && mapped.productId ? mapping.merchantSku : listing.merchantSku;
     const listingKeys = goodsId && merchantSku ? [`${goodsId}:${merchantSku}`] : [];
     if (goodsId && skuId) listingKeys.push(`${goodsId}:${skuId}`);
-    const recent = await readProductChannelSync(pool, key, accountId, listingKeys);
+    const recent = {
+      ...await readProductChannelSync(pool, key, accountId, listingKeys),
+      listingAdmin: channelListingAdmin(key, {
+        productId: goodsId,
+        account: temuAccount.mallName || temuAccount.label || temuAccount.mallId || temuAccount.id,
+      }),
+    };
     const redisKey = `dataplus:temu-listing:${crypto.createHash("sha256").update(JSON.stringify([accountId, goodsId, skuId, merchantSku])).digest("hex")}`;
     const cached = goodsId && merchantSku ? await redisCache.getJson(redisKey) : null;
     if (!refresh) return { ...latestChannelObservation(cached, observation), ...recent };
@@ -29816,8 +29826,9 @@ async function productChannelSyncDetails(product, channelId, accountId, refresh,
     const keys = mapping?.remoteIds?.variantId && mapping.merchantSku ? [mapping.merchantSku] : [product.sku, product.shopifyVariantSku];
     const status = await readShopifyStatusMapStore(keys.filter(Boolean));
     const shop = status[String(mapping?.merchantSku || "").toLowerCase()] || status[String(product.shopifyVariantSku || "").toLowerCase()] || status[String(product.sku || "").toLowerCase()] || {};
-    const variantId = normalizeShopifyVariantGid(mapped.variantId || (!shadowId && (shop.shopifyVariantId || product.shopifyVariantId)) || "");
-    const recent = await readProductChannelSync(pool, key, shopifyAdminConfig().shop.toLowerCase(), variantId ? [variantId] : []);
+    const variantId = normalizeShopifyVariantGid(mapped.variantId || (!mapped.productId && !shadowId && (shop.shopifyVariantId || product.shopifyVariantId)) || "");
+    const accountShop = shopifyAdminConfig().shop;
+    const recent = await readProductChannelSync(pool, key, accountShop.toLowerCase(), variantId ? [variantId] : []);
     const observed = [shop, product].find(row => variantId && normalizeShopifyVariantGid(row.shopifyVariantId) === variantId
       && (!mapped.variantId || String(row.shopifyLiveVariantSku || row.shopifyVariantSku || row.sku || "") === mapping.merchantSku));
     const amount = channelNumber(observed?.shopifyVariantPrice ?? observed?.shopifyLivePrice);
@@ -29827,6 +29838,14 @@ async function productChannelSyncDetails(product, channelId, accountId, refresh,
       updatedAt: observed?.shopifyUpdatedAt,
       checkedAt: observed?.shopifySyncedAt,
     };
+    const nativeProductId = observed?.shopifyId || observed?.shopifyProductId
+      || (!mapped.variantId && !variantId && !shadowId && (product.shopifyId || product.shopifyProductId));
+    const withAdminLink = (details, checkedProductId) => ({
+      ...details, ...recent,
+      listingAdmin: channelListingAdmin(key, {
+        shop: accountShop, productId: mapped.productId || checkedProductId || nativeProductId, variantId,
+      }),
+    });
     if (mapped.variantId && variantId && mapping.merchantSku) {
       const cacheKey = `dataplus:shopify-listing:${crypto.createHash("sha256").update(JSON.stringify([channelId, variantId, mapped.productId, mapping.merchantSku])).digest("hex")}`;
       const cached = await redisCache.getJson(cacheKey);
@@ -29834,15 +29853,15 @@ async function productChannelSyncDetails(product, channelId, accountId, refresh,
         try {
           const snapshot = await readShopifyListingActivity(variantId, normalizeShopifyProductGid(mapped.productId), mapping.merchantSku);
           await redisCache.setJson(cacheKey, snapshot, 86_400);
-          return { ...snapshot, ...recent };
+          return withAdminLink(snapshot, snapshot.productId);
         } catch (error) {
           if (error.statusCode === 409) throw error;
           throw Object.assign(new Error("Shopify could not check this variant. Verify the store connection and try again."), { statusCode: 502 });
         }
       }
-      return { ...observation, ...local, ...latestChannelObservation(cached, observation, local), ...recent };
+      return withAdminLink({ ...observation, ...local, ...latestChannelObservation(cached, observation, local) }, cached?.productId);
     }
-    return { ...local, ...recent };
+    return withAdminLink(local);
   }
   if (key === "ebay") {
     const listing = product.ebayListing || {};
@@ -29852,12 +29871,15 @@ async function productChannelSyncDetails(product, channelId, accountId, refresh,
         && (!mapped.listingId || String(row.listingId) === mapped.listingId)
         && (!mapped.offerId || String(row.offerId) === mapped.offerId))
       : listing;
-    const listingId = String(mapped.listingId || local?.listingId || "");
+    const listingId = String(mapped.listingId || local?.listingId || (!shadowId && !mapped.offerId && product.ebayId) || "");
     const offerId = mapped.offerId || local?.offerId;
     const isVariation = observation?.multiVariation === true || variants.some(row => row && (
       String(row.listingId) === listingId && String(row.merchantSku || row.sku || "") !== (mapping?.merchantSku || local?.merchantSku)));
     const listingKeys = [offerId || (!isVariation && listingId), listingId && mapping?.merchantSku && `${listingId}:${mapping.merchantSku}`].filter(Boolean);
-    const recent = await readProductChannelSync(pool, key, channelId, listingKeys);
+    const recent = {
+      ...await readProductChannelSync(pool, key, channelId, listingKeys),
+      listingAdmin: channelListingAdmin(key, { listingId, environment: getEbayConfig(db).environment }),
+    };
     const checkedAt = local?.liveVerifiedAt || local?.importedFromEbayAt || "";
     const amount = checkedAt ? channelNumber(local?.price) : null;
     const localObservation = {
@@ -29885,7 +29907,23 @@ async function productChannelSyncDetails(product, channelId, accountId, refresh,
   }
   if (key === "walmart") return getWalmartMarketplace().productSyncDetails(product, mapping);
   if (key === "tiktok") return getTikTokMarketplace().productSyncDetails(product);
-  return { priceSent: null, inventorySent: [] };
+  let listingAdmin;
+  if (key === "whatnot") {
+    const native = shadowId ? {} : product.whatnotListing || {};
+    listingAdmin = channelListingAdmin(key, {
+      listingId: mapped.listingId || native.listingId || (!shadowId && product.whatnotListingId),
+      merchantSku: mapped.listingId ? mapping.merchantSku : native.merchantSku || native.sku,
+      environment: channel.settings?.whatnotApiEnvironment,
+    });
+  }
+  if (key === "amazon") {
+    const native = shadowId ? {} : product.amazonListing || {};
+    const hasMappedListing = mapped.listingId || mapped.productId || mapped.itemId || mapped.sellerSkuId;
+    listingAdmin = channelListingAdmin(key, {
+      merchantSku: hasMappedListing ? mapping.merchantSku : native.merchantSku || native.sku,
+    });
+  }
+  return { priceSent: null, inventorySent: [], listingAdmin };
 }
 
 async function saveTemuProductListing(product = {}, listing = {}) {

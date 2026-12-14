@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { RefreshCw } from "lucide-react"
+import { ExternalLink, RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { api, dateLabel, numberLabel } from "../lib/client-api"
@@ -14,6 +14,12 @@ type ChannelActivity = {
   listingStatusAt?: string
   priceSent?: (Price & { at: string }) | null
   inventorySent?: Array<{ quantity: number; destination: string; at: string }>
+  listingAdmin?: {
+    url: string
+    label: string
+    lookup?: { label: string; value: string }
+    account?: string
+  }
 }
 
 function priceLabel(price?: Price | null) {
@@ -45,14 +51,25 @@ export function ProductChannelSync({ sku, channelId, accountId, shadowId, canChe
     return () => controller.abort()
   }, [endpoint, requestKey])
 
+  const listing = activity?.listingAdmin
+
   return <Card className="min-w-0">
     <CardHeader className="flex flex-wrap items-center justify-between gap-2 border-b pb-3 sm:flex-row">
       <CardTitle className="text-sm">Price, inventory & sync</CardTitle>
-      {canCheck && <Button size="sm" variant="outline" disabled={loading} onClick={() => setCheck(prev => ({ endpoint, attempt: prev.attempt + 1 }))}><RefreshCw className="size-4" /> Check listing</Button>}
+      {(listing || canCheck) && <div className="flex min-w-0 flex-wrap items-center gap-2">
+        {listing && <Button size="sm" variant="outline" asChild>
+          <a href={listing.url} target="_blank" rel="noopener noreferrer"><ExternalLink className="size-4" /> {listing.label}</a>
+        </Button>}
+        {canCheck && <Button size="sm" variant="outline" disabled={loading} onClick={() => setCheck(prev => ({ endpoint, attempt: prev.attempt + 1 }))}><RefreshCw className="size-4" /> Check listing</Button>}
+      </div>}
     </CardHeader>
     <CardContent className="pt-4 text-sm">
       {loading && <p className="text-muted-foreground" role="status">Loading channel activity…</p>}
       {!loading && result.error && <p className="mb-3 text-muted-foreground" role="status">{result.error}</p>}
+      {listing?.lookup && <p className="mb-3 break-words text-xs text-muted-foreground">
+        {listing.account && <>In Seller Center, select <strong className="text-foreground">{listing.account}</strong>. </>}
+        Search for {listing.lookup.label} <code className="break-all text-foreground">{listing.lookup.value}</code>.
+      </p>}
       {activity && <dl className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <div><dt className="text-xs text-muted-foreground">{accountId ? "Temu supplier price" : "Marketplace price"}</dt><dd>{priceLabel(activity?.currentPrice)}</dd></div>
             <div><dt className="text-xs text-muted-foreground">Marketplace stock</dt><dd>{activity?.currentQuantity == null ? "Unavailable" : numberLabel(activity.currentQuantity)}</dd></div>

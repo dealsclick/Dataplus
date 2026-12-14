@@ -78,7 +78,7 @@ export function TemuProductWorkspace({ channel, product, channelMappings, onMapp
   const storedListing = product.temuListings?.[accountId] || (product.temuListing?.accountId === accountId ? product.temuListing : undefined)
   const nativeListing = preview?.listing || storedListing
   const listingVariants = (channelMappings?.channelMappings || []).filter(mapping =>
-    mapping.accountId === accountId && mapping.saved && Boolean(mapping.remoteIds.productId),
+    mapping.channelKey === "temu" && mapping.accountId === accountId && mapping.saved && Boolean(mapping.remoteIds.productId),
   ).sort((left, right) => (left.unitsPerPack ?? Number.MAX_SAFE_INTEGER) - (right.unitsPerPack ?? Number.MAX_SAFE_INTEGER))
   const activeVariant = listingVariants.find(row => row.shadowId === selectedShadowId)
     || listingVariants.find(row => row.status === "live") || listingVariants[0]

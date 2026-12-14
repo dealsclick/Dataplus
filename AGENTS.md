@@ -157,7 +157,7 @@ The product detail page should remain a complete workspace with organized tabs/s
 - Content: short/long descriptions, bullets, SEO, tags, and media.
 - Commerce/pricing: cost, sell-unit cost, system price, live marketplace price, price formula, margins, last price update, and price source.
 - Shipping: item and package dimensions, weight, dimensional weight, shipping classification, and ground/parcel/freight eligibility.
-- Channels: per-channel listing identity, detected marketplace presence, status, published state, live price, live quantity, mapped category, and marketplace-specific fields.
+- Channels: per-channel listing identity, detected marketplace presence, status, published state, live price, live quantity, mapped category, and marketplace-specific fields. The channel activity card uses saved listing identifiers and the selected account or variant for seller-side navigation. When a listing-specific URL is unavailable, show the seller workspace and the identifier to look up.
 - Inventory: quick availability by warehouse, reserved/allocated quantity, replenishable state, movement summary, and a link to full SKU inventory detail.
 - Suppliers: all matched supplier records and the matching method.
 - Variants, identifiers, aliases, changes/audit history, and complete data view where available.
