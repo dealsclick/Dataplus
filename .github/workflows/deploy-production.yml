@@ -73,6 +73,14 @@ jobs:
           createdb --host=127.0.0.1 --username=postgres dataplus_datadump_test
           node scripts/test-product-dump-discovery-postgres.cjs
 
+      - name: Verify Shopify Merchant SKU and pack routing
+        env:
+          PGPASSWORD: postgres
+          CATALOG_MASTER_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/dataplus_catalog_master_test
+        run: |
+          createdb --host=127.0.0.1 --username=postgres dataplus_catalog_master_test
+          node --test scripts/test-shopify-dp-order-routing.cjs
+
   deploy:
     name: Deploy to DigitalOcean Droplet
     needs: verify-operational-storage

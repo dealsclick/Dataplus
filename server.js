@@ -16614,7 +16614,8 @@ function createSupplierPurchaseOrdersFromOrders(db, orderIds, options = {}) {
       const orderLine = route.order?.items?.[route.lineIndex] || {};
       const selectedSupplierOffer = purchaseOrderSupplierOfferForVendor(route, group.vendor);
       const unitCost = Number(route.unitCost || orderLine.unitCost || orderLine.cost || 0);
-      const customerDemandQty = Math.max(0, Number(route.qty || 0));
+      const customerDemandQty = Math.max(0, Number(route.qty || 0)) * (Number(route.purchaseUnitsPerSale) || 1);
+      const purchaseSku = route.purchaseUnitsPerSale ? route.supplierManagedSku || route.sku : route.sku;
       const purchaseMultiple = supplierPurchaseMultiple(route, orderLine);
       const purchaseQty = supplierPurchaseQuantity(customerDemandQty, purchaseMultiple);
       const uomSelection = purchaseOrderUomSelection(orderLine, route, {
@@ -16622,8 +16623,9 @@ function createSupplierPurchaseOrdersFromOrders(db, orderIds, options = {}) {
         purchaseMultiple
       });
       po.items.push({
-        sku: route.sku,
+        sku: purchaseSku,
         title: route.title,
+        ...(route.purchaseUnitsPerSale ? { inventoryQuantityMode: "pieces" } : {}),
         defaultImage: String(route.defaultImage || route.imageUrl || route.image || orderLine.defaultImage || orderLine.imageUrl || orderLine.image || "").trim(),
         qty: purchaseQty,
         customerDemandQty,
@@ -42781,6 +42783,62 @@ function selectImportedOrderProduct(db = {}, products = [], importedSku = "", li
     })[0] || null;
 }
 
+const SHOPIFY_CATALOG_MATCH = "shopify-merchant-sku";
+
+function shopifyOrderCatalogMatch(line) {
+  const match = line?.catalogIdentityMatch;
+  if (!match) return null;
+  return line.skuMappingMode === SHOPIFY_CATALOG_MATCH && match.mode === SHOPIFY_CATALOG_MATCH
+    && match.productId && match.catalogSku === line.sku ? match : null;
+}
+
+function assignShopifyOrderCatalogMatch(line, match) {
+  line.originalSku = match.importedSku || line.originalSku || line.sku;
+  line.marketplaceSku = line.originalSku;
+  line.merchantSku = match.merchantSku;
+  line.mappedFromSku = line.originalSku;
+  line.sku = match.catalogSku;
+  line.productId = match.productId;
+  line.skuMappingMode = SHOPIFY_CATALOG_MATCH;
+  line.inventoryMultiplier = match.unitsPerSale;
+  line.catalogIdentityMatch = match;
+}
+
+async function applyShopifyOrderCatalogMappings(db, orders, existingById = new Map()) {
+  const channel = orderChannelPolicy(db, { source: "Shopify" });
+  const pending = [];
+  for (const order of orders) {
+    if (!shopifySourceIsAllowed(order, "Native Shopify sources") || orderIsReportingOnly(order)) continue;
+    const existing = existingById.get(order.id);
+    const priorById = new Map((existing?.items || []).filter(line => line.lineId).map(line => [line.lineId, line]));
+    for (const line of order.items || []) {
+      if (existing) {
+        const saved = shopifyOrderCatalogMatch(priorById.get(line.lineId));
+        if (saved) assignShopifyOrderCatalogMatch(line, saved);
+        continue;
+      }
+      if (!channel?.id || !channelIsEnabled(channel)) continue;
+      const merchantSku = String(line.originalSku || line.sku || "").trim();
+      const variantId = normalizeShopifyVariantGid(line.channelVariantId);
+      if (merchantSku && /^gid:\/\/shopify\/ProductVariant\/\d+$/.test(variantId)) pending.push({ line, merchantSku, variantId });
+    }
+  }
+  if (!pending.length) return;
+  const listings = await catalogMasterService.readShopifyOrderListings(
+    { tenantId: LEGACY_TENANT, companyId: LEGACY_COMPANY }, channel.id, pending.map(row => row.merchantSku),
+  );
+  for (const { line, merchantSku, variantId } of pending) {
+    const saved = listings.get(merchantSku.toLowerCase());
+    if (!saved || normalizeShopifyVariantGid(saved.variantId) !== variantId
+      || !Number.isSafeInteger(saved.unitsPerSale) || saved.unitsPerSale < 1) continue;
+    assignShopifyOrderCatalogMatch(line, {
+      mode: SHOPIFY_CATALOG_MATCH, productId: saved.productId, catalogSku: saved.catalogSku, remoteId: saved.remoteId,
+      merchantSku: saved.merchantSku, importedSku: merchantSku, accountId: saved.accountId, variantId,
+      unitsPerSale: saved.unitsPerSale, matchedAt: new Date().toISOString()
+    });
+  }
+}
+
 async function ensureProductsForImportedOrders(db = {}, orders = [], options = {}) {
   if (!postgres.isPostgresEnabled() || options.historicalBackfill === true) return { createdProducts: [], attentionSkus: [] };
   const channelName = String(options.channel || orders[0]?.source || orders[0]?.channel || "Marketplace").trim() || "Marketplace";
@@ -42792,6 +42850,7 @@ async function ensureProductsForImportedOrders(db = {}, orders = [], options = {
   const firstLineBySku = new Map();
   for (const order of Array.isArray(orders) ? orders : []) {
     for (const line of orderLineItems(order)) {
+      if (shopifyOrderCatalogMatch(line)) continue;
       const sku = String(line.sku || line.originalSku || line.channelSku || line.channelVariantSku || "").trim();
       const lookupValues = importedOrderLineLookupValues(sku, line);
       const lookupKey = importedOrderLineLookupKey(sku, line);
@@ -42837,6 +42896,7 @@ async function ensureProductsForImportedOrders(db = {}, orders = [], options = {
   for (const order of Array.isArray(orders) ? orders : []) {
     const mapped = [];
     for (const line of orderLineItems(order)) {
+      if (shopifyOrderCatalogMatch(line)) continue;
       const importedSku = String(line.sku || line.originalSku || line.channelSku || line.channelVariantSku || "").trim();
       const selected = selectedByImportedSku.get(importedOrderLineLookupKey(importedSku, line));
       if (!selected) continue;
@@ -43324,6 +43384,7 @@ function createWorkflowRoute(order, input = {}) {
     && route.type === input.type
     && route.warehouseId === input.warehouseId
     && route.vendorId === input.vendorId
+    && (input.catalogIdentityMatch?.mode !== SHOPIFY_CATALOG_MATCH || route.productId === input.productId)
     && !["canceled", "canceled_after_submission", "supplier_commitment_canceled", "superseded_by_receipt_stock", "expired", "received", "closed"].includes(String(route.status || "").toLowerCase()));
   if (existing) {
     existing.qty = Number(existing.qty || 0) + Number(input.qty || 0);
@@ -43935,7 +43996,7 @@ function reconcileFulfillmentRouteLineIdentity(order = {}) {
     const lineIndex = Number(route.lineIndex);
     if (!Number.isInteger(lineIndex) || lineIndex < 0) return route;
     const line = items.find((item, itemIndex) => Number(item.lineIndex ?? itemIndex) === lineIndex);
-    if (!line) return route;
+    if (!line || (shopifyOrderCatalogMatch(line) && route.type === 'warehouse' && route.inventorySku)) return route;
     const sku = String(line.sku || line.mappedSku || line.originalSku || "").trim();
     const title = String(line.title || line.name || "").trim();
     const productId = String(line.productId || "").trim();
@@ -45281,6 +45342,7 @@ function normalizedRoutingSupplierCandidate(db, product = {}, line = {}, row = {
     sourceKey: String(row.sourceKey || row.source || ""),
     matchMethod: String(row.matchMethod || "supplier_coverage"),
     exactOrderSource: row.exactOrderSource === true,
+    ...(row.purchaseMultiple ? { purchaseMultiple: row.purchaseMultiple } : {}),
     sourceProductId: String(row.sourceProductId || product.id || ""),
     sourceProductSku: String(row.sourceProductSku || product.sku || ""),
     sourcingPriority: supplierSourcingPriority(db, vendor)
@@ -45302,7 +45364,18 @@ function routingBlockedSupplierOffers(db, product = {}, line = {}) {
 }
 
 function routingSupplierOffers(db, product = {}, line = {}) {
-  const rows = routingSupplierCandidateRows(product, line);
+  const catalogMatch = shopifyOrderCatalogMatch(line);
+  // Marketplace mappings source from the confirmed members and their own supplier SKUs.
+  const rows = catalogMatch ? [{
+    vendorId: product.vendorId,
+    supplier: product.supplier || product.vendor,
+    vendorSku: product.vendorSku,
+    stockQty: product.stockQty,
+    unitCost: product.unitCost ?? product.cost,
+    uom: product.uom,
+    purchaseMultiple: purchaseOrderIncrement(product),
+  }].filter(row => row.vendorSku && /^(EA|EACH|PC|PCS)$/i.test(row.uom || ""))
+    : routingSupplierCandidateRows(product, line);
   const offers = new Map();
   for (const row of rows) {
     const vendor = findVendorById(db, row.vendorId) || findVendorByName(db, String(row.supplier || row.vendor || "").trim());
@@ -45553,6 +45626,18 @@ function fulfillmentWarehousePlan(db = {}, order = {}, line = {}, product = {}, 
 }
 
 async function fulfillmentProductFamilyForOrderedSku(importedSku = "", db = {}, line = {}) {
+  const shopifyMatch = shopifyOrderCatalogMatch(line);
+  if (shopifyMatch) {
+    const group = await catalogMasterService.readSupplierGroup({ tenantId: LEGACY_TENANT, companyId: LEGACY_COMPANY }, shopifyMatch.productId);
+    const familyKeys = (group?.members || []).filter(member => member.active).map(member => member.productId);
+    const family = await postgres.readProductsByKeys(familyKeys, { directProductIds: true, includeInventoryLevels: true });
+    // DP membership establishes product identity. Allocate the listing's pieces only to compatible inventory units.
+    const products = family.filter(product => !productIsMasterInactive(product) && !productIsCloseout(product)
+      && (productTracksInventoryPieces(product) || /^(EA|EACH|PC|PCS)$/i.test(product.uom || "")));
+    const product = products.find(member => member.id === shopifyMatch.productId) || products[0] || null;
+    const identityMatches = new Map(products.map(member => [member.id, { mode: SHOPIFY_CATALOG_MATCH, priority: 1 }]));
+    return { product, products, match: shopifyMatch, similarity: null, identityMatches };
+  }
   const orderedSku = String(importedSku || "").trim();
   if (!orderedSku) return { product: null, products: [], match: null, similarity: null };
   const lineLookupValues = importedOrderLineLookupValues(orderedSku, line);
@@ -45704,12 +45789,13 @@ async function routeOrderForFulfillment(db, order, body = {}) {
       });
       continue;
     }
-    let familyResolution = await fulfillmentProductFamilyForOrderedSku(importedSku, db, line);
+    const shopifyMatch = shopifyOrderCatalogMatch(line);
+    const familyResolution = await fulfillmentProductFamilyForOrderedSku(importedSku, db, line);
     let product = familyResolution.product;
     let familyProducts = familyResolution.products;
     if (!product) {
       const channelPolicy = orderChannelPolicy(db, order);
-      if (importedSku && channelPolicy?.settings?.createMissingOrderSkusFromSource === true) {
+      if (!shopifyMatch && importedSku && channelPolicy?.settings?.createMissingOrderSkusFromSource === true) {
         product = await promoteMissingOrderSkuFromSource(db, importedSku, {
           systemSettings,
           user: body.user || `${channelPolicy.name || order.source || "Channel"} order import`,
@@ -45730,13 +45816,8 @@ async function routeOrderForFulfillment(db, order, body = {}) {
           await postgres.upsertInventoryLevelsFromProducts([product]);
         }
         familyProducts = [product];
-        familyResolution = {
-          product,
-          products: familyProducts,
-          match: importedOrderProductMatch(product, importedSku, line),
-          similarity: null,
-          identityMatches: new Map([[String(product.id || ""), { mode: "supplier-sku", priority: 3 }]])
-        };
+        familyResolution.match = importedOrderProductMatch(product, importedSku, line);
+        familyResolution.identityMatches = new Map([[String(product.id || ""), { mode: "supplier-sku", priority: 3 }]]);
         touchedProducts.push(product);
         resolveOrderRoutingExceptions(order, lineIndex, ["missing_catalog_product"]);
         addOrderWorkflowEvent(order, {
@@ -45756,12 +45837,13 @@ async function routeOrderForFulfillment(db, order, body = {}) {
           sku: line.sku,
           title: line.title || line.name || line.sku,
           source: order.source || order.channelSource || "",
-          description: `${line.sku || "This order line"} is not linked to a DataPlus catalog product. Create it from the channel source or link it as a shadow of an existing SKU.`
+          description: shopifyMatch ? `${shopifyMatch.remoteId} has no active linked SKU with compatible inventory units. Review its supplier records.`
+            : `${line.sku || "This order line"} is not linked to a DataPlus catalog product. Create it from the channel source or link it as a shadow of an existing SKU.`
         });
         continue;
       }
     }
-    if (product && importedSku && String(product.sku || "").toLowerCase() !== importedSku.toLowerCase()) {
+    if (!shopifyMatch && product && importedSku && String(product.sku || "").toLowerCase() !== importedSku.toLowerCase()) {
       const matchedAlias = (product.aliases || []).find((alias) => alias.active !== false && String(alias.aliasSku || "").toLowerCase() === importedSku.toLowerCase());
       const matchedShadow = (product.shadowSkus || []).find((shadow) => [shadow.shadowSku, shadow.merchantSku, shadow.marketplaceSku, shadow.channelSku]
         .some((value) => String(value || "").toLowerCase() === importedSku.toLowerCase()));
@@ -45805,7 +45887,10 @@ async function routeOrderForFulfillment(db, order, body = {}) {
       for (const candidate of inventoryCandidates) {
         if (remaining <= 0) break;
         const candidateMultiplier = orderLineInventoryMultiplier(line, candidate.product || {});
-        const qty = Math.min(remaining, Math.floor(candidate.available / candidateMultiplier));
+        const recordedAvailable = Number(candidate.stock.available);
+        const available = shopifyMatch && candidate.stock.available != null && Number.isFinite(recordedAvailable)
+          ? Math.min(candidate.available, recordedAvailable) : candidate.available;
+        const qty = Math.min(remaining, Math.floor(available / candidateMultiplier));
         const inventoryQty = qty * candidateMultiplier;
         if (!qty) continue;
         const freeLotAllocation = reserveSupplierFreeItemLots(candidate.product, warehouse, inventoryQty, { preferredReceiptId: body.sourceReceiptId });
@@ -45817,6 +45902,9 @@ async function routeOrderForFulfillment(db, order, body = {}) {
         if (freeItemSource && fallbackFreeItemQty > 0) freeItemSource.qty = Math.max(0, Number(freeItemSource.qty || 0) - fallbackFreeItemQty * candidateMultiplier);
         const freeLotSource = freeLotAllocation.assignments[0] || null;
         candidate.stock.reserved = Number(candidate.stock.reserved || 0) + inventoryQty;
+        if (shopifyMatch && candidate.stock.available != null && Number.isFinite(recordedAvailable)) {
+          candidate.stock.available = Math.max(0, recordedAvailable - inventoryQty);
+        }
         candidate.stock.updatedAt = new Date().toISOString();
         syncInventoryTotalsFromWarehouses(candidate.product);
         candidate.product.updatedAt = new Date().toISOString();
@@ -45938,7 +46026,8 @@ async function routeOrderForFulfillment(db, order, body = {}) {
     if (remaining > 0) {
       const supplierOffers = routingSupplierOffersForFamily(db, familyProducts.length ? familyProducts : [product].filter(Boolean), line, familyResolution.identityMatches);
       const blockedSupplierOffers = supplierOffers.length ? [] : routingBlockedSupplierOffers(db, product || {}, line);
-      const supplierOffer = supplierOffers.find((offer) => offer.availabilityKnown && offer.availableQty >= remaining)
+      const supplierUnitsNeeded = shopifyMatch ? remaining * inventoryMultiplier : remaining;
+      const supplierOffer = supplierOffers.find((offer) => offer.availabilityKnown && offer.availableQty >= supplierUnitsNeeded)
         || supplierOffers.find((offer) => offer.availabilityKnown && offer.availableQty > 0)
         || supplierOffers.find((offer) => !offer.availabilityKnown)
         || supplierOffers[0]
@@ -45961,7 +46050,14 @@ async function routeOrderForFulfillment(db, order, body = {}) {
         : null;
       const vendor = supplierOffer ? findVendorById(db, supplierOffer.vendorId) : null;
       const sourceWarehouse = supplierOffer ? supplierSourceWarehouseForOffer(db, supplierOffer, plan) : null;
-      const supplierHasEnough = Boolean(supplierOffer && (!supplierOffer.availabilityKnown || supplierOffer.availableQty >= remaining));
+      const supplierHasEnough = Boolean(supplierOffer && (supplierOffer.availabilityKnown
+        ? supplierOffer.availableQty >= supplierUnitsNeeded : !shopifyMatch));
+      const piecePurchase = shopifyMatch && supplierOffer ? {
+        purchaseUnitsPerSale: inventoryMultiplier,
+        purchaseMultiple: supplierOffer.purchaseMultiple || 1,
+        uom: "EA",
+        uomQty: 1,
+      } : {};
       explanation.supplierCandidates = supplierOffers.map((offer) => ({
         vendorId: offer.vendorId,
         vendorName: offer.vendorName,
@@ -45983,8 +46079,8 @@ async function routeOrderForFulfillment(db, order, body = {}) {
         : supplierHasEnough
           ? ""
           : supplierOffer.availableQty > 0
-            ? `Supplier reports ${supplierOffer.availableQty} available for ${remaining} required.`
-            : "Supplier currently reports no available quantity; buyer confirmation is required.";
+            ? `Supplier reports ${supplierOffer.availableQty} available for ${supplierUnitsNeeded} required.`
+            : "Supplier has no confirmed available quantity. Buyer confirmation is required.";
       const dropshipPerOrder = vendorPurchaseFulfillmentMode(vendor) === "dropship_per_order";
       if (dropshipPerOrder) {
         created.push(createWorkflowRoute(order, {
@@ -46001,7 +46097,8 @@ async function routeOrderForFulfillment(db, order, body = {}) {
           supplierPriority: supplierOffer?.sourcingPriority || 1000,
           cheaperSupplierAlternative,
           supplierManagedProductId: supplierOffer?.sourceProductId || "",
-          supplierManagedSku: supplierOffer?.sourceProductSku || ""
+          supplierManagedSku: supplierOffer?.sourceProductSku || "",
+          ...piecePurchase,
         }));
         explanation.decisions.push({ status: "routed", routeType: "drop_ship", qty: remaining, reason: dropshipPerOrder ? "Supplier is configured to create one direct-to-customer PO per order." : "Product permits vendor drop shipment." });
         resolveOrderRoutingExceptions(order, lineIndex, ["no_fulfillment_source", "missing_catalog_product", "supplier_unavailable", "supplier_assignment_required"]);
@@ -46023,7 +46120,8 @@ async function routeOrderForFulfillment(db, order, body = {}) {
           supplierPriority: supplierOffer?.sourcingPriority || 1000,
           cheaperSupplierAlternative,
           supplierManagedProductId: supplierOffer?.sourceProductId || "",
-          supplierManagedSku: supplierOffer?.sourceProductSku || ""
+          supplierManagedSku: supplierOffer?.sourceProductSku || "",
+          ...piecePurchase,
         });
         created.push(route);
         pooledRequirements.push(ensurePooledPurchaseRequirement(db, order, route, line, workflowSettings, vendor, sourceWarehouse, {
@@ -46036,8 +46134,8 @@ async function routeOrderForFulfillment(db, order, body = {}) {
           unitCost: supplierOffer?.unitCost,
           availableQty: supplierOffer?.availableQty,
           availabilityKnown: supplierOffer?.availabilityKnown === true,
-          uom: supplierOffer?.uom,
-          uomQty: supplierOffer?.uomQty,
+          uom: route.uom,
+          uomQty: route.uomQty,
           sourceKey: supplierOffer?.sourceKey,
           matchMethod: supplierOffer?.matchMethod,
           reviewReason
@@ -58600,6 +58698,7 @@ async function importShopifyOrders(limit = 250, filters = {}) {
     skipped += pageOrders.length - pageFiltered.length;
     for (let index = 0; index < pageFiltered.length; index += 1) {
       const existing = existingById.get(pageFiltered[index].id) || await postgres.readOrderByKey(pageFiltered[index].id);
+      if (existing) existingById.set(pageFiltered[index].id, existing);
       if (filters.historicalBackfill === true && existing) {
         pageFiltered[index] = null;
         skipped += 1;
@@ -58617,6 +58716,7 @@ async function importShopifyOrders(limit = 250, filters = {}) {
     saved += savedPage.length;
     if (collectResults) filtered.push(...savedPage);
     if (postgres.isPostgresEnabled() && savedPage.length) {
+      if (filters.historicalBackfill !== true) await applyShopifyOrderCatalogMappings(db, savedPage, existingById);
       const created = filters.historicalBackfill === true ? { attentionSkus: [] } : await ensureProductsForImportedOrders(db, savedPage, {
         channel: "Shopify", historicalBackfill: false, jobId: filters.jobId
       });
@@ -58659,6 +58759,7 @@ async function refreshShopifyOrderFromWebhook(orderId = "", settings = {}, webho
   if (!shopifySourceIsAllowed(incoming, settings.shopifyOrderImportSources)) return { skipped: true, reason: `Sales channel ${incoming.channelSource || "Unknown"} is not enabled for Shopify order imports.` };
   const existing = await postgres.readOrderByKey(incoming.id);
   const db = await readShopifyOrderImportContext();
+  await applyShopifyOrderCatalogMappings(db, [incoming], existing ? new Map([[incoming.id, existing]]) : undefined);
   const merged = assignImportedOrderInternalNumber(db, preserveMarketplaceOrderOperations(incoming, existing), existing);
   merged.updatedAt = new Date().toISOString();
   merged.importedAt = new Date().toISOString();
@@ -75623,7 +75724,8 @@ async function handleApi(req, res) {
       const sku = String(substitution ? line.sku : poLine?.sku || line.sku || "").trim();
       const unresolved = !extraItem && (!sku || poLine?.resolutionStatus === "unresolved");
       const product = unresolved ? null : await postgres.readProductByKey(sku);
-      const inventoryMultiplier = product && !extraItem ? purchaseReceiptInventoryMultiplier(product) : 1;
+      const inventoryMultiplier = product && !extraItem && (substitution || poLine?.inventoryQuantityMode !== "pieces")
+        ? purchaseReceiptInventoryMultiplier(product) : 1;
       const inventoryQtyReceived = qtyReceived * inventoryMultiplier;
       const varianceStatus = extraItem ? "extra_item" : substitution ? "supplier_substitution" : String(line.varianceStatus || "none").toLowerCase();
       const varianceNote = extraItem
@@ -91412,6 +91514,7 @@ module.exports = {
   productShippingClassification,
   exportManifestPayload,
   shopifyOrderToDataPlusOrder,
+  applyShopifyOrderCatalogMappings,
   shopifySourceIsAllowed,
   importShopifyOrders,
   appendChannelApiLog,

@@ -80,4 +80,4 @@ Catalog > Products exports the source SKU and `Remote_ID` on each row. Platform 
 - Orders, order lines, products, aliases, supplier links, inventory, and marketplace records are not rewritten.
 - No remote marketplace write is made by master creation, candidate review, Merchant SKU mapping, or backfill.
 - Channel pricing and inventory settings stay in the existing channel configuration. Listing shadows store identity, not a second product copy.
-- Order ingestion and fulfillment routing continue using the existing product/SKU paths until the later cutover explicitly resolves channel account + Merchant SKU through this identity layer.
+- New native Shopify orders use the connected account, Merchant SKU, and exact variant ID when a verified live mapping has a known selling unit and the stock is tracked in pieces. DataPlus keeps the original Merchant SKU on the order and routes against the confirmed DP supplier group. Physical stock takes priority. If no warehouse can supply the pack, purchasing uses eligible supplier stock and configured priority. Historical orders and unverified listings keep the existing lookup path.
