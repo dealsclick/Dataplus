@@ -153,7 +153,7 @@ The React product editor saves through `PATCH /api/inventory/:sku?response=item`
 
 The product detail page should remain a complete workspace with organized tabs/sections for:
 
-- Overview: SKU, title, supplier coverage, identifiers, pricing, physical inventory, shipping, content, and creation provenance. Keep supplier stock on its own offer rows. The live listing summary uses the same saved evidence as catalog search and opens the corresponding channel tab.
+- Overview: SKU, title, supplier coverage, identifiers, pricing, physical inventory, shipping, content, and creation provenance. Pair the mapped DataPlus product type with the vendor category. Show catalog status in the header. The header’s live listing indicators use the same saved evidence as catalog search and open the corresponding channel tab. Keep supplier stock on its own offer rows.
 - Needs attention: shows the count of unresolved catalog issues and opens the relevant editor section or source history. Import review uses the existing product save action. Shipping uses the saved classification. Listing settings and account-level activity belong in the channel tabs.
 - Content: short/long descriptions, bullets, SEO, tags, and media.
 - Commerce/pricing: cost, sell-unit cost, system price, live marketplace price, price formula, margins, last price update, and price source.

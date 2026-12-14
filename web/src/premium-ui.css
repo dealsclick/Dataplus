@@ -11,6 +11,12 @@
   -webkit-backdrop-filter: saturate(1.35) blur(18px);
 }
 
+.dataplus-product-shell > .dataplus-topbar {
+  background: var(--background);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
 .dataplus-sidebar [data-slot="sidebar-inner"] {
   background: color-mix(in oklch, var(--sidebar) 94%, transparent);
   box-shadow: 1px 0 0 color-mix(in oklch, var(--sidebar-border) 82%, transparent);

@@ -1,12 +1,9 @@
 import type { ReactNode } from "react"
 import { ArrowRight } from "lucide-react"
 import type { ProductItem } from "@/App"
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { dateLabel, moneyLabel, numberLabel } from "@/lib/client-api"
-
-type OverviewChannel = { key: string; name: string; paused: boolean; tab?: string }
 
 const quantity = (value?: number | null) => value == null || !Number.isFinite(value) ? "Not recorded" : numberLabel(value)
 const money = (value?: number | null) => value == null || !Number.isFinite(value) ? "Not recorded" : moneyLabel(value)
@@ -37,19 +34,18 @@ function OverviewFacts({ entries }: { entries: Array<[string, string | undefined
   </dl>
 }
 
-export function ProductOverview({ product, displaySku, grouped, suppliers, channels, onOpenTab }: {
+export function ProductOverview({ product, displaySku, grouped, productType, suppliers, onOpenTab }: {
   product: ProductItem
   displaySku: string
   grouped: boolean
+  productType: ReactNode
   suppliers: ReactNode
-  channels: OverviewChannel[] | null
   onOpenTab: (tab: string) => void
 }) {
-  const physical = product.warehouseStock?.filter(row =>
-    row.isPhysical !== false && row.aggregate !== true && row.inventorySourceType !== "supplier_feed" && row.locationType !== "supplier_feed"
-  ) || []
-  const available = physical.length ? physical.reduce((total, row) =>
-    total + Math.max(0, row.available ?? ((row.qty ?? 0) - (row.reserved ?? 0))), 0) : null
+  const physical = (product.warehouseStock || [])
+    .filter(row => row.isPhysical !== false && row.aggregate !== true && row.inventorySourceType !== "supplier_feed" && row.locationType !== "supplier_feed")
+    .map(row => ({ ...row, available: Math.max(0, row.available ?? ((row.qty ?? 0) - (row.reserved ?? 0))) }))
+  const available = physical.length ? physical.reduce((total, row) => total + row.available, 0) : null
   const onHand = physical.length ? physical.reduce((total, row) => total + (row.qty ?? 0), 0) : null
   const reserved = physical.length ? physical.reduce((total, row) => total + (row.reserved ?? 0), 0) : null
   const pricing = product.pricingCalculation
@@ -62,49 +58,28 @@ export function ProductOverview({ product, displaySku, grouped, suppliers, chann
     "minimum-allowed-price": "Minimum allowed price floor",
     "cost-markup": "Cost plus markup",
   }
-  const status = product.toBeDiscontinued ? "Discontinued" : product.active === false ? "Inactive" : product.status || "Active"
+  const vendorCategory = product.vendorCategory?.trim() || product.sourceCategory?.trim()
   const replenishable = product.replenishableEffective ?? product.replenishable
 
   return <>
-    <Card size="sm">
-      <CardContent className="grid grid-cols-2 gap-4 sm:grid-cols-[1fr_1fr_1.4fr]">
-        <div className="min-w-0">
-          <p className="text-xs font-medium text-muted-foreground">Physical available</p>
-          <p className="mt-1 break-words text-lg font-semibold tabular-nums">{quantity(available)}</p>
-          {onHand != null && <p className="text-xs text-muted-foreground">{quantity(onHand)} on hand · {quantity(reserved)} reserved</p>}
-        </div>
-        <div className="min-w-0">
-          <p className="text-xs font-medium text-muted-foreground">Website price</p>
-          <p className="mt-1 break-words text-lg font-semibold tabular-nums">{money(price)}</p>
-          {pricing?.sellUnit && <p className="break-words text-xs text-muted-foreground">{pricing.sellUnit}</p>}
-        </div>
-        <div className="col-span-2 min-w-0 sm:col-span-1">
-          <p className="text-xs font-medium text-muted-foreground">Live listings</p>
-          <div className="mt-1 flex flex-wrap items-center gap-1.5">
-            {channels?.map(({ key, name, paused, tab }) => {
-              const label = paused ? `${name} · Paused in DataPlus` : name
-              return tab
-                ? <Button key={key} type="button" size="sm" variant="outline" className="h-7 max-w-full text-xs" onClick={() => onOpenTab(tab)}>
-                    <span className="truncate">{label}</span><ArrowRight className="size-3" aria-hidden />
-                  </Button>
-                : <Badge key={key} variant={paused ? "outline" : "success"} className="max-w-full whitespace-normal">{label}</Badge>
-            })}
-            {!channels?.length && <p className="text-sm">{channels ? "No verified live listings" : "Listing status unavailable"}</p>}
-          </div>
-        </div>
-      </CardContent>
-    </Card>
-
     <div className="grid min-w-0 gap-4 xl:grid-cols-3">
       <OverviewCard title="Product identity" tab="identifiers" onOpenTab={onOpenTab}>
+        <dl className="mb-3 grid grid-cols-2 gap-3 border-b pb-3">
+          <div className="min-w-0">
+            <dt className="text-xs text-muted-foreground">Product type</dt>
+            <dd className="mt-0.5">{productType}</dd>
+          </div>
+          <div className="min-w-0">
+            <dt className="text-xs text-muted-foreground">Vendor category</dt>
+            <dd className="mt-0.5 [overflow-wrap:anywhere] font-medium">{vendorCategory || "Not recorded"}</dd>
+          </div>
+        </dl>
         <OverviewFacts entries={[
           [grouped ? "DP Remote ID" : "SKU", displaySku],
           ["Manufacturer part number", product.mfrPartNumber], ["UPC / barcode", product.barcode],
-          ["Brand", product.brand], ["Manufacturer", product.manufacturer], ["Product status", status],
-          ["Condition", product.condition],
+          ["Brand", product.brand], ["Manufacturer", product.manufacturer], ["Condition", product.condition],
           ["Purchasing UOM", product.uomDisplay || product.uom],
           ["UOM source", product.purchasingUomOverride?.locked ? `Manual override by ${product.purchasingUomOverride.updatedBy || "DataPlus buyer"}` : "Supplier data"],
-          ["Main category", product.mainCategory || product.category], ["Vendor category", product.vendorCategory || product.sourceCategory],
           ["UNSPSC", String(product.unspsc || "")],
         ]} />
       </OverviewCard>
@@ -113,11 +88,12 @@ export function ProductOverview({ product, displaySku, grouped, suppliers, chann
         {physical.length > 0 && <dl className="mb-3 divide-y rounded-md border px-2">
           {physical.map((row, index) => <div key={`${row.warehouseId || "warehouse"}-${index}`} className="flex items-start justify-between gap-3 py-1.5">
             <dt className="min-w-0 break-words">{row.warehouseName || row.warehouse || row.warehouseCode || row.warehouseId || "Warehouse"}{row.locationBin ? ` · ${row.locationBin}` : ""}</dt>
-            <dd className="shrink-0 tabular-nums">{quantity(Math.max(0, row.available ?? ((row.qty ?? 0) - (row.reserved ?? 0))))} available</dd>
+            <dd className="shrink-0 tabular-nums">{quantity(row.available)} available</dd>
           </div>)}
         </dl>}
         <OverviewFacts entries={[
-          ["Recorded on hand", quantity(product.qty ?? product.stockQty)], ["Recorded reserved", quantity(product.reserved)],
+          ["Physical available", quantity(available)], ["Physical reserved", quantity(reserved)],
+          ["Physical on hand", quantity(onHand)],
           ["Reorder point", quantity(product.reorderPoint)], ["Stock status", product.stockStatus],
           ["Replenishable", replenishable ? "Enabled" : "Off"], ["Replenishable qty", quantity(product.effectiveReplenishableQty)],
           ["Stock updated", timestamp(product.stockUpdatedAt)],
@@ -125,6 +101,7 @@ export function ProductOverview({ product, displaySku, grouped, suppliers, chann
       </OverviewCard>
       <OverviewCard title="Pricing" tab="pricing" onOpenTab={onOpenTab}>
         <OverviewFacts entries={[
+          ["Website price", price != null && pricing?.sellUnit ? `${money(price)} / ${pricing.sellUnit}` : money(price)],
           ["Sell-unit cost", money(cost)], ["Gross profit", money(profit)], ["Gross margin", margin], ["List / MSRP", money(product.listPrice ?? product.msrp)],
           ["Pricing source", priceSources[pricing?.priceSource || ""]], ["Price updated", timestamp(product.lastPricesUpdateAt)], ["Updated by", product.lastPricesUpdateBy],
         ]} />

@@ -1761,6 +1761,15 @@ const productSectionEditorTabs: Partial<Record<string, ProductEditorTab>> = {
   source: "audit",
 }
 
+function catalogProductStatus(product: ProductItem): { label: string; variant: "outline" | "success" | "warning" | "destructive" } {
+  const status = product.status?.trim() || ""
+  if (product.toBeDiscontinued || /^(discontinued|retired)$/i.test(status)) return { label: "Discontinued", variant: "destructive" }
+  if (product.active === false || /^(inactive|disabled|deleted)$/i.test(status)) return { label: "Inactive", variant: "outline" }
+  if (/^draft$/i.test(status)) return { label: "Draft", variant: "warning" }
+  if (!status || /^active$/i.test(status)) return { label: "Active", variant: "success" }
+  return { label: status, variant: "outline" }
+}
+
 function CompleteProductWorkspace({ product, sku, channels, listingChannels, onBack, onUpdated, initialTab }: {
   product: ProductItem; sku: string; channels: ChannelConnection[]; listingChannels: ProductSearchSummary["channels"] | null
   onBack: () => void; onUpdated: (product: ProductItem) => void; initialTab: string
@@ -1832,8 +1841,9 @@ function CompleteProductWorkspace({ product, sku, channels, listingChannels, onB
   const pricingSourceLabel = pricing.priceSource === "vendor-website-price" ? "Supplier website price" : pricing.priceSource === "minimum-allowed-price" ? "Minimum allowed price floor" : "Cost plus markup"
   const section = (title: string, description: string, children: React.ReactNode) => <Card><CardHeader className="border-b pb-3"><CardTitle className="text-sm">{title}</CardTitle><CardDescription>{description}</CardDescription></CardHeader><CardContent className="pt-4">{children}</CardContent></Card>
   const values = (rows: Array<[string, string]>) => <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">{rows.map(([label, value]) => <Detail key={label} label={label} value={value || "-"} />)}</div>
-  const mainCategory = String(product.mainCategory || product.category || "").trim()
-  const vendorCategory = String(product.vendorCategory || product.sourceCategory || "").trim()
+  const mainCategory = product.mainCategory?.trim() || product.category?.trim() || ""
+  const productType = mainCategory.split(">").map(part => part.trim()).filter(Boolean).at(-1)
+  const catalogStatus = catalogProductStatus(product)
   const openEditor = (editorTab = productSectionEditorTabs[productTab] || "basics") => {
     setEditorInitialTab(editorTab)
     setDraft({ shippingClassOverride: product.shippingClassOverride || "", shippingOverrideReason: product.shippingOverrideReason || "", shippingPackageOverride: product.shippingPackageOverride ?? product.packageDimensionsLocked === true, shipAlone: product.shipAlone === true, marketplaceTitle: product.marketplaceTitle || product.title || "", brand: product.brand || "", manufacturer: product.manufacturer || "", mfrPartNumber: product.mfrPartNumber || "", supplier: product.supplier || product.vendor || "", vendorSku: product.vendorSku || "", mainCategory: product.mainCategory || product.category || "", sourceCategory: product.sourceCategory || "", vendorCategory: product.vendorCategory || "", condition: product.condition || "New", status: product.status || "Active", barcode: product.barcode || "", externalId: product.externalId || "", unspsc: product.unspsc || "", uom: product.uom || "", uomQty: String(product.uomQty || 1), tags: (product.tags || []).join(", "), shortDescription: product.shortDescription || "", longDescription: product.longDescription || "", bulletPoints: (product.bulletPoints || []).join("\n"), seoKeywords: product.seoKeywords || "", wildcardSearch: product.wildcardSearch || "", defaultImage: catalogImageUrlValue(product.defaultImage) || imageUrls[0] || "", images: imageUrls.join("\n"), websitePrice: String(price), cost: String(product.cost ?? 0), fobPrice: String(product.fobPrice ?? 0), listPrice: String(product.listPrice ?? product.msrp ?? 0), qty: String(product.qty ?? product.stockQty ?? 0), reserved: String(product.reserved ?? 0), reorderPoint: String(product.reorderPoint || 0), minQuantity: String(product.minQuantity || ""), quantityIncrements: String(product.quantityIncrements || ""), leadTime: String(product.leadTime || product.leadtime || ""), itemLength: String(product.itemLength || 0), itemWidth: String(product.itemWidth || 0), itemHeight: String(product.itemHeight || 0), itemWeight: String(product.itemWeight || 0), packageLength: String(product.packageLength || 0), packageWidth: String(product.packageWidth || 0), packageHeight: String(product.packageHeight || 0), packageWeight: String(product.packageWeight || 0), dimensionalWeight: String(product.dimensionalWeight || 0), countryOfOrigin: product.countryOfOrigin || "", sdsUrl: product.sdsUrl || "", stockStatus: product.stockStatus || "", stockUpdatedAt: product.stockUpdatedAt || "", lastPricesUpdateAt: product.lastPricesUpdateAt || "", lastPricesUpdateBy: product.lastPricesUpdateBy || "", hazardous: Boolean(product.hazardous), active: product.active !== false, categoryVerified: Boolean(product.categoryVerified) })
@@ -1976,16 +1986,20 @@ function CompleteProductWorkspace({ product, sku, channels, listingChannels, onB
   const ebayChannel = enabledChannels.find((channel) => String(channel.name || "").toLowerCase() === "ebay")
   const channelTabId = (channel: ChannelConnection) => `channel-${String(channel.id || channel.name).toLowerCase().replace(/[^a-z0-9]+/g, "-")}`
   const eBayTabActive = Boolean(ebayChannel && productTab === channelTabId(ebayChannel))
-  const overviewChannels = listingChannels?.map(entry => {
+  const headerListings = listingChannels?.map(entry => {
     const accounts = enabledChannels.filter(channel => channelKey(channel) === entry.key)
     const account = accounts.length === 1 ? accounts[0] : undefined
     const paused = product.active === false || /^(inactive|disabled|deleted)$/i.test(product.status || "")
       || (account ? channelInactive(account) : entry.paused)
     return { ...entry, paused, tab: account ? channelTabId(account) : undefined }
-  }) ?? null
+  }) || []
   const openProductTab = (tab: string) => {
     setProductTab(tab)
-    window.requestAnimationFrame(() => productTabsRef.current?.querySelector<HTMLButtonElement>('[data-state="active"]')?.focus())
+    window.requestAnimationFrame(() => {
+      const activeTab = productTabsRef.current?.querySelector<HTMLButtonElement>('[data-state="active"]')
+      activeTab?.focus({ preventScroll: true })
+      activeTab?.scrollIntoView({ block: "nearest", inline: "nearest" })
+    })
   }
   useEffect(() => {
     if (!editorOpen || !eBayTabActive) return
@@ -2050,10 +2064,21 @@ function CompleteProductWorkspace({ product, sku, channels, listingChannels, onB
     : supplierGroupLoading ? <Skeleton className="h-20" />
       : supplierGroupError ? <Alert variant="destructive"><AlertTitle>Supplier group unavailable</AlertTitle><AlertDescription>Reload the product to try again.</AlertDescription></Alert> : null
   return <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5">
-    <div className="flex flex-wrap items-center justify-between gap-3"><Button variant="outline" onClick={onBack}>Back to Products</Button><div className="flex flex-wrap gap-2"><Badge variant={product.active === false ? "outline" : "default"}>{product.active === false ? "Inactive" : "Active"}</Badge>{product.categoryVerified && <Badge variant="outline">Category verified</Badge>}{product.purchasingUomOverride?.locked ? <Badge variant="outline" className="border-blue-500/40 bg-blue-500/10 text-blue-800 dark:text-blue-200">Purchasing UOM locked: Each</Badge> : null}{product.toBeDiscontinued ? <Badge variant="destructive">Discontinued</Badge> : null}<Button size="sm" onClick={() => openEditor()}><Pencil className="size-4" /> Edit product</Button><DropdownMenu><DropdownMenuTrigger asChild><Button size="sm" variant="outline"><MoreHorizontal className="size-4" /> Actions</Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuLabel>Catalog</DropdownMenuLabel><DropdownMenuItem onClick={() => setCloneOpen(true)}><Copy className="size-4" /> Duplicate SKU</DropdownMenuItem><DropdownMenuItem onClick={() => setConsolidateOpen(true)}><Archive className="size-4" /> Consolidate SKU</DropdownMenuItem><DropdownMenuSeparator /><DropdownMenuLabel>Shopify</DropdownMenuLabel><DropdownMenuItem onClick={() => void pushShopify("/api/shopify/product-create", false, "Shopify launch review")}><ShoppingBag className="size-4" /> Review Shopify launch</DropdownMenuItem><DropdownMenuItem disabled={product.toBeDiscontinued || Boolean(product.shopifyId)} onClick={() => void pushShopify("/api/shopify/product-create", true, "Shopify product launch")}><ShoppingBag className="size-4" /> {product.shopifyId ? "Already in Shopify" : "Launch on Shopify"}</DropdownMenuItem><DropdownMenuSeparator /><DropdownMenuItem onClick={() => void pushShopify("/api/shopify/variant-price-push", false, "Shopify price review")}><ShoppingBag className="size-4" /> Review Shopify price</DropdownMenuItem><DropdownMenuItem disabled={product.toBeDiscontinued || !product.shopifyId} onClick={() => void pushShopify("/api/shopify/variant-price-push", true, "Shopify price push")}><ShoppingBag className="size-4" /> Push Shopify price</DropdownMenuItem>{ebayEnabled && <><DropdownMenuSeparator /><DropdownMenuLabel>eBay</DropdownMenuLabel><DropdownMenuItem onClick={() => void pushEbay(true)}><ShoppingBag className="size-4" /> Review eBay launch</DropdownMenuItem><DropdownMenuItem disabled={ebayLaunchBlocked} onClick={() => void pushEbay(false)}><ShoppingBag className="size-4" /> Launch on eBay</DropdownMenuItem></>}<DropdownMenuSeparator /><DropdownMenuItem onClick={() => { window.history.pushState({}, "", "/jobs"); window.dispatchEvent(new PopStateEvent("popstate")) }}><History className="size-4" /> View channel jobs</DropdownMenuItem></DropdownMenuContent></DropdownMenu></div></div>
-    <Card><CardContent className="grid gap-5 p-5 lg:grid-cols-[180px_minmax(0,1fr)]"><div className="grid aspect-square place-items-center overflow-hidden rounded-md border bg-muted/40">{product.defaultImage || imageUrls[0] ? <img src={product.defaultImage || imageUrls[0]} alt={product.title || sku} className="size-full object-contain p-3" /> : <Boxes className="size-10 text-muted-foreground" />}</div><div className="min-w-0"><h1 className="text-2xl font-semibold tracking-tight">{product.marketplaceTitle || product.title || "Untitled product"}</h1><div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
+    <div className="flex flex-wrap items-center justify-between gap-3"><Button variant="outline" onClick={onBack}>Back to Products</Button><div className="flex flex-wrap gap-2"><Badge variant={catalogStatus.variant}><span>Catalog status · {catalogStatus.label}</span></Badge>{product.categoryVerified && <Badge variant="outline">Category verified</Badge>}{product.purchasingUomOverride?.locked ? <Badge variant="outline" className="border-blue-500/40 bg-blue-500/10 text-blue-800 dark:text-blue-200">Purchasing UOM locked: Each</Badge> : null}<Button size="sm" onClick={() => openEditor()}><Pencil className="size-4" /> Edit product</Button><DropdownMenu><DropdownMenuTrigger asChild><Button size="sm" variant="outline"><MoreHorizontal className="size-4" /> Actions</Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuLabel>Catalog</DropdownMenuLabel><DropdownMenuItem onClick={() => setCloneOpen(true)}><Copy className="size-4" /> Duplicate SKU</DropdownMenuItem><DropdownMenuItem onClick={() => setConsolidateOpen(true)}><Archive className="size-4" /> Consolidate SKU</DropdownMenuItem><DropdownMenuSeparator /><DropdownMenuLabel>Shopify</DropdownMenuLabel><DropdownMenuItem onClick={() => void pushShopify("/api/shopify/product-create", false, "Shopify launch review")}><ShoppingBag className="size-4" /> Review Shopify launch</DropdownMenuItem><DropdownMenuItem disabled={product.toBeDiscontinued || Boolean(product.shopifyId)} onClick={() => void pushShopify("/api/shopify/product-create", true, "Shopify product launch")}><ShoppingBag className="size-4" /> {product.shopifyId ? "Already in Shopify" : "Launch on Shopify"}</DropdownMenuItem><DropdownMenuSeparator /><DropdownMenuItem onClick={() => void pushShopify("/api/shopify/variant-price-push", false, "Shopify price review")}><ShoppingBag className="size-4" /> Review Shopify price</DropdownMenuItem><DropdownMenuItem disabled={product.toBeDiscontinued || !product.shopifyId} onClick={() => void pushShopify("/api/shopify/variant-price-push", true, "Shopify price push")}><ShoppingBag className="size-4" /> Push Shopify price</DropdownMenuItem>{ebayEnabled && <><DropdownMenuSeparator /><DropdownMenuLabel>eBay</DropdownMenuLabel><DropdownMenuItem onClick={() => void pushEbay(true)}><ShoppingBag className="size-4" /> Review eBay launch</DropdownMenuItem><DropdownMenuItem disabled={ebayLaunchBlocked} onClick={() => void pushEbay(false)}><ShoppingBag className="size-4" /> Launch on eBay</DropdownMenuItem></>}<DropdownMenuSeparator /><DropdownMenuItem onClick={() => { window.history.pushState({}, "", "/jobs"); window.dispatchEvent(new PopStateEvent("popstate")) }}><History className="size-4" /> View channel jobs</DropdownMenuItem></DropdownMenuContent></DropdownMenu></div></div>
+    <Card><CardContent className="grid grid-cols-[64px_minmax(0,1fr)] items-start gap-3 p-3 sm:grid-cols-[128px_minmax(0,1fr)] sm:gap-5 sm:p-5 xl:grid-cols-[180px_minmax(0,1fr)]"><div className="grid aspect-square place-items-center overflow-hidden rounded-md border bg-muted/40">{product.defaultImage || imageUrls[0] ? <img src={product.defaultImage || imageUrls[0]} alt={product.title || sku} className="size-full object-contain p-1.5 sm:p-3" /> : <Boxes className="size-6 text-muted-foreground sm:size-10" />}</div><div className="min-w-0"><h1 className="break-words text-lg font-semibold tracking-tight sm:text-2xl">{product.marketplaceTitle || product.title || "Untitled product"}</h1><div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
       <strong className="font-mono text-foreground">{displaySku}</strong>
-      <span>{product.brand || "No brand"}</span>{!supplierGroup && <span>{product.supplier || product.vendor || "No supplier"}</span>}<span>{product.uomDisplay || "Each"}</span></div><ProductCategoryPopover category={mainCategory} sourceCategory={vendorCategory} />{product.tags?.length ? <div className="mt-3 flex flex-wrap gap-1">{product.tags.map((tag) => <Badge key={tag} variant="outline">{tag}</Badge>)}</div> : null}</div></CardContent></Card>
+      <span>{product.brand || "No brand"}</span>{!supplierGroup && <span>{product.supplier || product.vendor || "No supplier"}</span>}<span>{product.uomDisplay || "Each"}</span></div>
+      {headerListings.length > 0 && <div className="mt-3 flex flex-wrap items-center gap-1.5 text-xs">
+        <span className="mr-1 text-muted-foreground">Live listings</span>
+        {headerListings.map(({ key, name, paused, tab }) => {
+          const label = paused ? `${name} · Paused in DataPlus` : name
+          return tab
+            ? <Button key={key} type="button" size="sm" variant="outline" className="h-7 max-w-full text-xs" onClick={() => openProductTab(tab)}>
+                <span className="truncate">{label}</span><ArrowRight className="size-3" aria-hidden />
+              </Button>
+            : <Badge key={key} variant={paused ? "outline" : "success"} className="h-auto max-w-full whitespace-normal">{label}</Badge>
+        })}
+      </div>}{product.tags?.length ? <div className="mt-3 flex flex-wrap gap-1">{product.tags.map((tag) => <Badge key={tag} variant="outline">{tag}</Badge>)}</div> : null}</div></CardContent></Card>
     {(product.sellingUnits?.explicit || (product.systemVariants?.length || 0) > 1) && <section className="min-w-0 border-b pb-4">
       <div className="mb-2 flex flex-wrap items-center gap-2"><h2 className="text-sm font-semibold">Selling units</h2><Badge variant="outline">{product.sellingUnits?.individual ? 'Individual unit allowed' : 'Supplier case rules apply'}</Badge><Button size="sm" variant="outline" onClick={() => openRelationship("selling-unit")}><Boxes className="size-4" /> Add sold-as option</Button></div>
       <div className="overflow-x-auto"><Table><TableHeader><TableRow><TableHead>Option</TableHead><TableHead>SKU</TableHead><TableHead>Units per sale</TableHead></TableRow></TableHeader><TableBody>{(product.systemVariants || []).map(unit => <TableRow key={unit.sku}><TableCell>{unit.optionValue || unit.uomDisplay}</TableCell><TableCell className="whitespace-normal break-all">{unit.sku}</TableCell><TableCell>{unit.uomQty}</TableCell></TableRow>)}{!product.systemVariants?.length && <TableRow><TableCell colSpan={3}>No selling unit permitted. Review supplier rules and product minimum quantity.</TableCell></TableRow>}</TableBody></Table></div>
@@ -2086,15 +2111,15 @@ function CompleteProductWorkspace({ product, sku, channels, listingChannels, onB
           product={product}
           displaySku={displaySku}
           grouped={Boolean(supplierGroup)}
+          productType={mainCategory && productType ? <ProductCategoryPopover category={mainCategory} productType={productType} /> : <p className="text-muted-foreground">Unmapped</p>}
           suppliers={supplierGroup ? <GroupedSuppliers group={supplierGroup} action={
             <Button type="button" size="sm" variant="ghost" onClick={() => openProductTab("suppliers")}>View suppliers <ArrowRight className="size-3.5" aria-hidden /></Button>
           } /> : supplierSummary}
-          channels={overviewChannels}
           onOpenTab={openProductTab}
         />
       </TabsContent>
       <TabsContent value="content" className="mt-4 grid gap-4">{section("Descriptions & search", "Customer content and internal search fields.", <div className="grid gap-4"><div><p className="mb-1 text-sm font-medium">Short description</p><p className="whitespace-pre-wrap text-sm text-muted-foreground">{product.shortDescription || "No short description."}</p></div><div><p className="mb-1 text-sm font-medium">Long description</p><p className="whitespace-pre-wrap text-sm text-muted-foreground">{product.longDescription || "No long description."}</p></div><div><p className="mb-1 text-sm font-medium">Bullet points</p>{product.bulletPoints?.length ? <ul className="list-disc space-y-1 pl-5 text-sm">{product.bulletPoints.map((point, index) => <li key={`${point}-${index}`}>{point}</li>)}</ul> : <p className="text-sm text-muted-foreground">No bullet points.</p>}</div>{values([["SEO keywords", product.seoKeywords || ""], ["Wildcard search", product.wildcardSearch || ""], ["Condition", product.condition || "New"], ["Country of origin", product.countryOfOrigin || ""]])}</div>)}</TabsContent>
-      <TabsContent value="identifiers" className="mt-4 grid gap-4">{section("Primary identifiers", "Keys used to match supplier, catalog, and marketplace records.", values([["Internal SKU", product.sku || sku], ["External ID", product.externalId || ""], ["Vendor SKU", product.vendorSku || ""], ["Manufacturer", product.manufacturer || ""], ["Mfr part number", product.mfrPartNumber || ""], ["UPC / GTIN", product.barcode || ""], ["UNSPSC", product.unspsc || ""], ["UOM", product.uomDisplay || product.uomName || product.uom || "Each"], ["Source status", product.stockStatus || product.status || ""]]))}{section("Additional identifiers", "Supplier and marketplace identifiers retained with this product record.", <ProductIdentifiersTable rows={product.identifiers || []} />)}{section("SKU aliases", "Alternate internal or imported SKUs that resolve to this product.", <ProductAliases rows={product.aliases || []} />)}</TabsContent>
+      <TabsContent value="identifiers" className="mt-4 grid gap-4">{section("Primary identifiers", "Keys used to match supplier, catalog, and marketplace records.", values([["Internal SKU", product.sku || sku], ["External ID", product.externalId || ""], ["Vendor SKU", product.vendorSku || ""], ["Manufacturer", product.manufacturer || ""], ["Mfr part number", product.mfrPartNumber || ""], ["UPC / GTIN", product.barcode || ""], ["UNSPSC", product.unspsc || ""], ["UOM", product.uomDisplay || product.uomName || product.uom || "Each"], ["Source stock status", product.stockStatus || ""]]))}{section("Additional identifiers", "Supplier and marketplace identifiers retained with this product record.", <ProductIdentifiersTable rows={product.identifiers || []} />)}{section("SKU aliases", "Alternate internal or imported SKUs that resolve to this product.", <ProductAliases rows={product.aliases || []} />)}</TabsContent>
       <TabsContent value="pricing" className="mt-4 grid gap-4">{section("Pricing calculation", "The actual rule sequence used to calculate the primary Shopify sell-unit price.", <><div className="mb-4 rounded-md border bg-muted/30 p-3 text-sm"><span className="font-medium">{pricingSourceLabel}:</span>{" "}{pricing.priceSource === "vendor-website-price" ? "a valid supplier website price overrides the calculated markup price." : pricing.priceSource === "minimum-allowed-price" ? "the configured minimum allowed price is higher than the calculated markup price." : `sell-unit cost x (1 + ${Number(pricing.markupPercent ?? 28).toFixed(0)}% markup).`}</div>{values([["Rule cost basis", pricing.costBasis === "sell-unit" ? "Sell unit" : "Each unit"], ["Primary sell unit", pricing.sellUnit || product.uomDisplay || "Each"], ["Source cost", moneyLabel(pricing.sourceCost ?? product.sourceCost ?? product.cost)], ["Sell-unit cost", moneyLabel(pricing.sellUnitCost ?? product.sellUnitCost)], ["Price basis", moneyLabel(pricing.primarySellUnitCost ?? product.sellUnitCost)], ["Markup", `${Number(pricing.markupPercent ?? 28).toFixed(0)}%`], ["Calculated markup price", moneyLabel(pricing.markedUpPrice)], ["Supplier website price", moneyLabel(pricing.vendorWebsitePrice)], ["Minimum allowed price", pricing.minimumAllowedPriceEnforced ? moneyLabel(pricing.minimumAllowedPrice) : "Not enforced"], ["LTL freight allowance", moneyLabel(pricing.freightAllowance ?? 0)], ["Final DataPlus price", moneyLabel(pricing.finalPrice ?? price)], ["Last price update", product.lastPricesUpdateAt ? dateLabel(product.lastPricesUpdateAt) : "Not recorded"], ["Updated by", product.lastPricesUpdateBy || "Not recorded"]])}</>)}{section("Price status & channel comparison", "Current product price compared with the connected Shopify variant.", values([["FOB", moneyLabel(product.fobPrice)], ["List / MSRP", moneyLabel(product.listPrice || product.msrp)], ["Shopify system price", moneyLabel(product.shopifySystemPrice)], ["Shopify live price", moneyLabel(product.shopifyLivePrice)], ["Live price difference", moneyLabel(product.shopifyPriceDelta ?? undefined)], ["Price sync", product.shopifyPriceMismatch ? "Needs review" : product.shopifyId ? "Matched" : "Not linked"], ["Product record updated", product.updatedAt ? dateLabel(product.updatedAt) : "Not recorded"], ["Stock updated", product.stockUpdatedAt ? dateLabel(product.stockUpdatedAt) : "Not recorded"]]))}{section("Shopify purchase variants", "Actual UOM-based sell units; Essendant stays UOM-only.", <ProductVariantsTable rows={product.shopifyPurchaseVariants || []} />)}</TabsContent>
       <TabsContent value="inventory" className="mt-4 grid gap-4">{section("Inventory operations", "Open orders, reservations, movement, velocity, and fulfillment history for this SKU.", <Button asChild size="sm"><a href={`/inventory/${encodeURIComponent(product.sku || sku)}`}>View full inventory details</a></Button>)}{section("Warehouse stock", "Warehouse-level quantities and reorder thresholds.", <ProductWarehouseTable rows={product.warehouseStock || []} onAdjust={setInventoryAdjustmentRow} />)}{section("Stock ledger", "SKU-specific inventory movement and adjustment history.", <ProductInventoryLedger sku={product.sku || sku} />)}{section("Recent product changes", "Latest recorded import and operational changes.", <ProductChangesTable rows={product.recentChanges || []} />)}</TabsContent>
       <TabsContent value="shipping" className="mt-4 grid gap-4"><Alert><Truck className="size-4" /><AlertTitle>{product.shippingMethod || product.shippingClass || "Needs measurements"}</AlertTitle><AlertDescription>{product.shippingClassReason || "Enter product measurements to classify shipping."} Product dimensions are preferred; package measurements fill missing values or replace them when the override is enabled.</AlertDescription></Alert><div className="grid gap-4 xl:grid-cols-2">{section("Default shipping dimensions", "The individual sell unit measurements used for rates and labels.", values([["Length", product.itemLength ? `${product.itemLength} in` : ""], ["Width", product.itemWidth ? `${product.itemWidth} in` : ""], ["Height", product.itemHeight ? `${product.itemHeight} in` : ""], ["Weight", product.itemWeight ? `${product.itemWeight} lb` : ""], ["Ship alone", product.shipAlone ? "Yes" : "No"], ["Preference saved", product.shippingPreferencesSavedAt ? dateLabel(product.shippingPreferencesSavedAt) : "Default behavior"], ["Saved by", product.shippingPreferencesSavedBy || "Not recorded"]]))}{section("Package override", product.shippingPackageOverride ?? product.packageDimensionsLocked ? "Enabled. These measurements replace the product defaults." : "Off. Saved package values are used only when product measurements are missing.", values([["Status", product.shippingPackageOverride ?? product.packageDimensionsLocked ? "Override enabled" : "Product first, package fallback"], ["Length", product.packageLength ? `${product.packageLength} in` : ""], ["Width", product.packageWidth ? `${product.packageWidth} in` : ""], ["Height", product.packageHeight ? `${product.packageHeight} in` : ""], ["Weight", product.packageWeight ? `${product.packageWeight} lb` : ""], ["Saved", product.packageDimensionsSavedAt ? dateLabel(product.packageDimensionsSavedAt) : "Not manually saved"], ["Saved by", product.packageDimensionsSavedBy || "Not recorded"]]))}</div>{section("Compliance", "Regulatory and shipping documentation.", values([["Dimensional weight", product.dimensionalWeight ? `${product.dimensionalWeight} lb` : ""], ["Hazardous", product.hazardous ? "Yes" : "No"], ["SDS", product.sdsUrl ? "Available" : "Missing"], ["Country of origin", product.countryOfOrigin || ""]]))}</TabsContent>
@@ -2978,43 +3003,36 @@ function categoryProductsUrl(category: string) {
   return `/products?category=${encodeURIComponent(category)}`
 }
 
-function openInAppPath(path: string) {
-  window.history.pushState({}, "", path)
-  window.dispatchEvent(new PopStateEvent("popstate"))
-}
-
-function ProductCategoryPopover({ category, sourceCategory, compact = false }: { category: string; sourceCategory?: string; compact?: boolean }) {
-  const categoryText = category.trim()
-  if (!categoryText) return <p className={compact ? "text-sm text-muted-foreground" : "mt-4 max-w-4xl text-sm text-muted-foreground"}>Uncategorized</p>
-  return <Popover>
-    <PopoverTrigger asChild>
-      <Button type="button" variant="outline" className={cn(compact ? "mt-1 w-full" : "mt-4 max-w-4xl", "h-auto justify-start gap-2 rounded-full border-blue-500/25 bg-blue-500/10 px-3 py-2 text-left text-sm font-medium text-blue-700 shadow-none hover:bg-blue-500/15 dark:text-blue-300")}>
-        <PackageSearch className="size-4 shrink-0" />
-        <span className="min-w-0 whitespace-normal break-words">{categoryText}</span>
-      </Button>
-    </PopoverTrigger>
-    <PopoverContent align="start" className="w-[min(460px,calc(100vw-2rem))]">
-      <div className="grid gap-4">
-        <div>
-          <p className="text-xs font-bold uppercase tracking-wide text-muted-foreground">Main category</p>
-          <p className="mt-1 text-sm font-semibold leading-5">{categoryText}</p>
-          {sourceCategory ? <p className="mt-2 text-xs text-muted-foreground">Vendor category: {sourceCategory}</p> : null}
+function ProductCategoryPopover({ category, productType }: { category: string; productType: string }) {
+  return <>
+    <Popover>
+      <PopoverTrigger asChild>
+        <button type="button" className="inline-flex max-w-full items-start gap-1.5 rounded-sm text-left font-semibold text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+          <span className="min-w-0 [overflow-wrap:anywhere]">{productType}</span>
+          <ChevronDown className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-[min(400px,calc(100vw-2rem))]">
+        <div className="grid gap-3">
+          <div>
+            <p className="text-xs text-muted-foreground">DataPlus category path</p>
+            <p className="mt-0.5 [overflow-wrap:anywhere] text-sm font-semibold">{category}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" asChild>
+              <a href={categoryProfileUrl(category)}>Open category <ArrowRight className="size-4" aria-hidden /></a>
+            </Button>
+            <Button size="sm" variant="outline" asChild>
+              <a href={categoryProductsUrl(category)} target="_blank" rel="noreferrer">
+                View SKUs <ExternalLink className="size-4" aria-hidden />
+              </a>
+            </Button>
+          </div>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <Button size="sm" onClick={() => openInAppPath(categoryProfileUrl(categoryText))}>
-            Open category
-            <ArrowRight className="size-4" />
-          </Button>
-          <Button size="sm" variant="outline" asChild>
-            <a href={categoryProductsUrl(categoryText)} target="_blank" rel="noreferrer">
-              View SKUs
-              <ExternalLink className="size-4" />
-            </a>
-          </Button>
-        </div>
-      </div>
-    </PopoverContent>
-  </Popover>
+      </PopoverContent>
+    </Popover>
+    {category !== productType && <p className="mt-0.5 [overflow-wrap:anywhere] text-xs text-muted-foreground">{category}</p>}
+  </>
 }
 
 function ProductEditorDialog({ open, onOpenChange, initialTab, draft, setDraft, saving, onSave }: { open: boolean; onOpenChange: (open: boolean) => void; initialTab: ProductEditorTab; draft: Record<string, string | boolean>; setDraft: React.Dispatch<React.SetStateAction<Record<string, string | boolean>>>; saving: boolean; onSave: () => void }) {

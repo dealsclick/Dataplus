@@ -2961,6 +2961,7 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
   const mobileMoreGroups = visibleNavGroups
     .map((group) => ({ ...group, items: group.items.filter((item) => !mobilePrimaryIds.has(item.id)) }))
     .filter((group) => group.items.length)
+  const productDetail = view === "product-detail"
   const mobileParentView = view === "order-detail" || view === "return-detail" || view === "draft-detail" || view === "order-review" || view === "order-imports"
     ? "operations"
     : view === "product-detail" || view === "inventory-detail" || view === "inventory-reports" || view === "category-detail"
@@ -3074,9 +3075,9 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
           </SidebarFooter>
         </Sidebar>
 
-        <SidebarInset className="dataplus-app-shell dataplus-mobile-shell min-w-0 text-foreground">
-          <header className="dataplus-topbar sticky top-0 z-30 px-3 py-2 sm:px-5 sm:py-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 sm:flex-nowrap sm:gap-3">
+        <SidebarInset className={cn("dataplus-app-shell dataplus-mobile-shell min-w-0 text-foreground", productDetail && "dataplus-product-shell h-dvh overflow-hidden")}>
+          <header className={cn("dataplus-topbar z-30 shrink-0 px-3 py-2 sm:px-5 sm:py-3", productDetail ? "relative" : "sticky top-0")}>
+            <div className={cn("flex flex-wrap items-center justify-between gap-2 sm:gap-3", productDetail ? "xl:flex-nowrap" : "sm:flex-nowrap")}>
               <div className="flex min-w-0 flex-1 items-center gap-2">
                 <SidebarTrigger className="hidden size-8 md:inline-flex" />
                 <div className="hidden min-w-0 sm:block">
@@ -3084,13 +3085,13 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
                 </div>
                 <a href="/" className="sm:hidden" aria-label="DataPlus home"><SystemBrandMark settings={state.systemSettings} /></a>
               </div>
-              <div className="flex w-full shrink-0 items-center justify-end gap-1.5 sm:w-auto sm:gap-2">
-                <Badge className="hidden md:inline-flex" variant={workerStatus.online ? "success" : "secondary"}>
+              <div className={cn("flex w-full shrink-0 items-center justify-end gap-1.5 sm:gap-2", productDetail ? "xl:w-auto" : "sm:w-auto")}>
+                <Badge className={cn("hidden shrink-0", productDetail ? "xl:inline-flex" : "md:inline-flex")} variant={workerStatus.online ? "success" : "secondary"}>
                   {workerStatus.online ? "Worker online" : "Worker idle"}
                 </Badge>
                 <Popover open={quickFindOpen} onOpenChange={setQuickFindOpen}>
                   <PopoverTrigger asChild>
-                    <div className="relative min-w-0 flex-1 sm:w-56 sm:flex-none lg:w-72">
+                    <div className={cn("relative min-w-0 flex-1", productDetail ? "xl:w-56 xl:flex-none 2xl:w-72" : "sm:w-56 sm:flex-none lg:w-72")}>
                       <Search className="pointer-events-none absolute left-2.5 top-2.5 size-4 text-muted-foreground" />
                       <Input value={quickFindQuery} onFocus={() => setQuickFindOpen(true)} onChange={(event) => { setQuickFindProducts([]); setQuickOperationsResults([]); setQuickFindQuery(event.target.value); setQuickFindOpen(true) }} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); openFirstQuickFindResult() } }} className="h-9 bg-background pl-8 pr-16 text-sm" placeholder="Quick find DP ID, SKU, order, or PO" aria-label="Quick find DP ID, SKU, order, purchase order, audit, or shipping batch" />
                       <div className="absolute right-1 top-1 flex items-center gap-0.5">
@@ -3121,8 +3122,8 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
                     </div>
                   </PopoverContent>
                 </Popover>
-                <Button variant="ghost" size="icon" className="md:hidden" onClick={() => setCommandOpen(true)} title="Search workspace" aria-label="Search workspace"><Search className="size-5" /></Button>
-                <Button variant="outline" size="sm" className="hidden sm:inline-flex" onClick={() => setCommandOpen(true)} title="Search workspace (Ctrl+K)">
+                <Button variant="ghost" size="icon" className={productDetail ? "lg:hidden" : "md:hidden"} onClick={() => setCommandOpen(true)} title="Search workspace" aria-label="Search workspace"><Search className="size-5" /></Button>
+                <Button variant="outline" size="sm" className={cn("hidden", productDetail ? "lg:inline-flex" : "sm:inline-flex")} onClick={() => setCommandOpen(true)} title="Search workspace (Ctrl+K)">
                   <Search className="size-4" /> Search
                   <kbd className="ml-2 rounded border bg-muted px-1 text-[10px] text-muted-foreground">Ctrl K</kbd>
                 </Button>
@@ -3151,7 +3152,7 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
                 <Button
                   variant="outline"
                   size="icon"
-                  className="hidden rounded-full sm:inline-flex"
+                  className={cn("hidden rounded-full", productDetail ? "md:inline-flex" : "sm:inline-flex")}
                   onClick={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}
                   title={resolvedTheme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
                   aria-label={resolvedTheme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
@@ -3163,7 +3164,7 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
                 </Button>
                 <MentionCenter />
                 <NotificationCenter />
-                <Button variant="outline" size="sm" className="hidden sm:inline-flex" onClick={() => refreshData()} disabled={refreshing}>
+                <Button variant="outline" size="sm" className={cn("hidden", productDetail ? "md:inline-flex" : "sm:inline-flex")} onClick={() => refreshData()} disabled={refreshing}>
                   {refreshing ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
                   {refreshing ? "Refreshing" : "Refresh"}
                 </Button>
@@ -3223,7 +3224,7 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
             </DialogContent>
           </Dialog>
 
-          <div className="mobile-app-content min-w-0 p-3 sm:p-5">
+          <div className={cn("mobile-app-content min-w-0 p-3 sm:p-5", productDetail && "min-h-0 flex-1 overflow-y-auto overscroll-y-contain")}>
             {loading ? (
               <LoadingState />
             ) : (
