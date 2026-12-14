@@ -27,7 +27,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { CatalogCreationDateFilter } from "./catalog-creation-date-filter"
 import { BulkSearchActions } from "./bulk-search-csv-button"
 import { readWorkspaceCache, writeWorkspaceCache } from "../lib/workspace-cache"
-import { findCatalogMaster } from "../lib/catalog-master-lookup"
+import { ProductSearchChannels, ProductSearchIdentifiers, ProductSearchInventory, ProductSearchThumbnail } from "./product-search-result"
 import { api, dateLabel, moneyLabel, numberLabel } from "../lib/client-api"
 import { normalizePastedSearch, parseSearchTerms } from "../lib/multi-search"
 import { channelFilterLabel, marketplaceChannelKey } from "../lib/catalog-channel-utils"
@@ -82,8 +82,6 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
   })
   const [facets, setFacets] = useState<{ suppliers?: string[]; brands?: string[]; manufacturers?: string[]; categories?: string[] }>({})
   const [rows, setRows] = useState<ProductItem[]>([])
-  const [masterResult, setMasterResult] = useState<{ query: string; masterSku: string; primarySku: string; title?: string | null } | null>(null)
-  const masterMatch = masterResult?.query === query.trim().toUpperCase() ? masterResult : null
   const [total, setTotal] = useState(0)
   const [totalQty, setTotalQty] = useState(0)
   const [hasMore, setHasMore] = useState(false)
@@ -172,23 +170,9 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
     const normalizedFilters = normalizeUnifiedCatalogFilters(nextFilters)
     const useManagedRecords = unifiedCatalogUsesManagedRecords(normalizedFilters)
     setAllFiltered(false)
-    setMasterResult(null)
     try {
-      if (useManagedRecords) {
-        const master = await findCatalogMaster(query, controller.signal)
-        if (controller.signal.aborted || catalogRequest.current !== controller) return
-        if (master) {
-          setRows([])
-          setTotal(0)
-          setTotalQty(0)
-          setHasMore(false)
-          setPage(1)
-          setCountStatus("ready")
-          setMasterResult({ query: query.trim().toUpperCase(), ...master })
-          return
-        }
-      }
       const params = new URLSearchParams({ q: query, page: String(nextPage), limit: String(nextPageSize), fastPage: "true", includeTotal: "true", sort: nextSort.key, sortDirection: nextSort.direction })
+      if (useManagedRecords && query.trim()) params.set("searchDetails", "true")
       const requestFilters = useManagedRecords ? { ...normalizedFilters } : unifiedCatalogSourceFilters(normalizedFilters)
       delete requestFilters.catalogStatus
       Object.entries(requestFilters).forEach(([key, value]) => { if (value) params.set(key, value) })
@@ -209,14 +193,18 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
       setLoading(!cached)
       if (useManagedRecords) {
         params.set("includeTotal", "false")
-        const result = await api<{ inventory?: ProductItem[]; total?: number; totalQty?: number; page?: number; hasMore?: boolean }>(`/api/inventory?${params}`, { signal: controller.signal })
+        const result = await api<{ inventory?: ProductItem[]; total?: number; totalQty?: number; totalKnown?: boolean; page?: number; hasMore?: boolean }>(`/api/inventory?${params}`, { signal: controller.signal })
         if (catalogRequest.current !== controller) return
         setRows(result.inventory || [])
-        setTotal(0)
+        const resultTotal = result.totalKnown ? Number(result.total || 0) : 0
+        const resultCountStatus = result.totalKnown ? "ready" : "loading"
+        setTotal(resultTotal)
         setTotalQty(Number(result.totalQty || 0))
         setHasMore(Boolean(result.hasMore))
         setPage(Number(result.page || nextPage))
-        writeWorkspaceCache(cacheKey, { rows: result.inventory || [], total: 0, totalQty: Number(result.totalQty || 0), hasMore: Boolean(result.hasMore), page: Number(result.page || nextPage), countStatus: "loading" })
+        setCountStatus(resultCountStatus)
+        writeWorkspaceCache(cacheKey, { rows: result.inventory || [], total: resultTotal, totalQty: Number(result.totalQty || 0), hasMore: Boolean(result.hasMore), page: Number(result.page || nextPage), countStatus: resultCountStatus })
+        if (result.totalKnown) return
         const countParams = new URLSearchParams(params)
         countParams.set("includeTotal", "true")
         countParams.set("countOnly", "true")
@@ -643,8 +631,7 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
     } catch (error) { toast.error(error instanceof Error ? error.message : "Unable to refresh Shopify status.") }
   }
   async function exportProducts() {
-    const skus = masterMatch ? [masterMatch.primarySku]
-      : allFiltered ? [] : rows.filter((item) => selectedIds.has(String(item.id || item.sku || ""))).map((item) => String(item.sku || "")).filter(Boolean)
+    const skus = allFiltered ? [] : rows.filter((item) => selectedIds.has(String(item.id || item.sku || ""))).map((item) => String(item.sku || "")).filter(Boolean)
     const scope = skus.length ? `${skus.length} selected product${skus.length === 1 ? "" : "s"}` : "the current filtered products"
     try {
       const result = await api<{ queued?: boolean; job?: ImportJob; message?: string; filename?: string; csv?: string; productCount?: number }>("/api/export-mappings/custom-export", {
@@ -702,9 +689,12 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
     load(1, next)
   }
   const managedCatalogView = unifiedCatalogUsesManagedRecords(filters)
+  const showSearchDetails = managedCatalogView && Boolean(query.trim())
   const sourceCatalogView = !managedCatalogView
   const needsReviewView = filters.catalogStatus === "source-only"
-  const cellCount = 4 + columns.filter(([key]) => visible[key]).length
+  const showStock = visible.stock || showSearchDetails
+  const showChannels = visible.channels || showSearchDetails
+  const cellCount = 4 + columns.filter(([key]) => key === "stock" ? showStock : key === "channels" ? showChannels : visible[key]).length
   const readinessChannels = channels.flatMap((channel) => {
     const marketplace = marketplaceChannelKey(channel)
     const statusByMarketplace: Partial<Record<MarketplaceChannelKey, string>> = {
@@ -787,7 +777,7 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
               <Search className="absolute left-2 top-2.5 size-4 text-muted-foreground" />
               <Input
                 className="w-full pl-8 pr-20 sm:w-[360px]"
-                placeholder="Search SKUs, UPCs, or aliases…"
+                placeholder="Search DP IDs, SKUs, UPCs, or aliases…"
                 value={query}
                 onPaste={(event) => normalizePastedSearch(event, query, setQuery)}
                 onChange={(event) => {
@@ -1141,7 +1131,7 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
               </Button>
             </div>
           </div>
-          {readinessChannels.length > 0 && managedCatalogView && !masterMatch && (
+    {readinessChannels.length > 0 && managedCatalogView && (
             <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/35 px-3 py-2">
               <span className="text-xs font-semibold text-foreground">Ready to launch</span>
               <span className="text-xs text-muted-foreground">Check a channel when needed. Readiness uses the current filters and never publishes automatically.</span>
@@ -1157,14 +1147,14 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
             </div>
           )}
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            {masterMatch ? <span>1 product</span> : <span>
+            <span>
               {countStatus === "ready" ? `${numberLabel(total)} filtered` : countStatus === "loading" ? "Counting matches..." : "Count could not finish"}
               {countStatus === "unavailable" && <Button size="sm" variant="ghost" onClick={() => retryCatalogCount.current?.()} disabled={!retryCatalogCount.current}><RefreshCw className="size-3" />Retry count</Button>} |{" "}
               {rows.length
                 ? `${numberLabel((page - 1) * pageSize + 1)}-${numberLabel((page - 1) * pageSize + rows.length)}`
                 : "0"}{" "}
               shown | page {page}
-            </span>}
+            </span>
             {Object.entries(filters).filter(([key]) => key !== "stockQtyOperator").map(([key, value]) => (
               <Badge
                 key={key}
@@ -1279,12 +1269,7 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
           )}
         </CardHeader>
         <CardContent className="p-0">
-          {masterMatch ? (
-            <a className="flex flex-wrap items-center gap-x-4 gap-y-1 p-4 hover:bg-muted/50" href={`/products/master/${encodeURIComponent(masterMatch.masterSku)}`}>
-              <span className="font-mono text-sm font-semibold text-primary">{masterMatch.masterSku}</span>
-              {masterMatch.title && <span className="min-w-0 break-words text-sm text-muted-foreground">{masterMatch.title}</span>}
-            </a>
-          ) : loading ? (
+          {loading ? (
             <div className="grid gap-2 p-4">
               <Skeleton className="h-12" />
               <Skeleton className="h-12" />
@@ -1297,9 +1282,10 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
                 const id = String(item.id || item.sku || "")
                 const isManagedItem = item.inProducts === undefined ? managedCatalogView : Boolean(item.inProducts || item.productCatalogId)
                 const managedSku = String(item.productCatalogSku || item.sku || "")
+                const summary = showSearchDetails ? item.searchSummary : undefined
                 const ready = readiness(item)
                 const stock = Number(item.qty ?? item.stockQty ?? 0)
-                const productTitle = item.marketplaceTitle || item.title || "Untitled product"
+                const productTitle = summary?.name || item.marketplaceTitle || item.title || "Untitled product"
                 const mainCategoryPath = String(item.mainCategory || item.category || "")
                 const readinessClass = ready.score === 100
                   ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
@@ -1309,11 +1295,14 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
                 return <article key={`mobile-${id}`} className="grid min-w-0 grid-cols-[auto_52px_minmax(0,1fr)_auto] gap-x-3 gap-y-2 p-3">
                   <Checkbox className="mt-1" aria-label={`Select ${item.sku}`} checked={allFiltered || selectedIds.has(id)} onCheckedChange={(checked) => toggleRow(id, checked === true)} />
                   <button type="button" className="row-span-2 grid size-13 place-items-center overflow-hidden rounded-md border bg-muted" onClick={() => setSelected(item)} aria-label={`Quick view ${item.sku}`}>
-                    {item.defaultImage ? <img src={item.defaultImage} alt="" className="max-h-full max-w-full object-contain" /> : <Boxes className="size-5 text-muted-foreground" />}
+                    {summary ? <ProductSearchThumbnail image={summary.image} /> : item.defaultImage ? <img src={item.defaultImage} alt="" className="max-h-full max-w-full object-contain" /> : <Boxes className="size-5 text-muted-foreground" />}
                   </button>
                   <div className="min-w-0">
-                    <a className="block truncate font-mono text-xs font-semibold text-primary hover:underline" href={`/products/${encodeURIComponent(managedSku)}`}>{item.sku}</a>
+                    <a className="block break-all font-mono text-xs font-semibold text-primary hover:underline" href={summary?.href || `/products/${encodeURIComponent(managedSku)}`}>{summary?.remoteId || item.sku}</a>
+                    {summary?.remoteId && <p className="break-all font-mono text-xs text-muted-foreground">SKU {summary.sku}</p>}
+                    {summary?.catalogStatus && <Badge variant="outline" className="mt-1 px-1.5 py-0"><span>{summary.catalogStatus}</span></Badge>}
                     <p className="line-clamp-2 text-sm font-semibold leading-5">{productTitle}</p>
+                    {summary && <ProductSearchIdentifiers product={summary} />}
                   </div>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild><Button size="icon" variant="ghost" className="size-9" aria-label={`Actions for ${item.sku}`}><MoreHorizontal className="size-4" /></Button></DropdownMenuTrigger>
@@ -1336,8 +1325,10 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
                     </DropdownMenuContent>
                   </DropdownMenu>
                   <div className="col-start-3 col-end-5 flex min-w-0 flex-wrap items-center gap-1.5">
-                    <Badge variant="outline" className={readinessClass}>{ready.score}% ready</Badge>
-                    <Badge variant="outline" className={stock > 0 ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300"}>{numberLabel(stock)} in stock</Badge>
+                    {summary ? <ProductSearchInventory product={summary} /> : <>
+                      <Badge variant="outline" className={readinessClass}>{ready.score}% ready</Badge>
+                      <Badge variant="outline" className={stock > 0 ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300"}>{numberLabel(stock)} in stock</Badge>
+                    </>}
                     <span className="text-xs font-semibold">{moneyLabel(item.websitePrice ?? item.price)}</span>
                   </div>
                   <dl className="col-start-2 col-end-5 grid min-w-0 grid-cols-2 gap-x-3 gap-y-1 rounded-md bg-muted/35 p-2 text-xs">
@@ -1345,7 +1336,7 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
                     <div className="min-w-0"><dt className="text-muted-foreground">Brand</dt><dd className="truncate font-medium">{item.brand || "No brand"}</dd></div>
                     <div className="col-span-2 min-w-0"><dt className="text-muted-foreground">Category</dt><dd className="truncate font-medium">{catalogCategoryLeaf(mainCategoryPath) || "Uncategorized"}</dd></div>
                   </dl>
-                  {visible.channels ? <div className="col-start-2 col-end-5 flex items-center justify-between gap-2"><span className="text-xs text-muted-foreground">Channels</span><CatalogChannelMarks item={item} channels={channels} /></div> : null}
+                  {showChannels ? <div className="col-start-2 col-end-5 flex min-w-0 flex-wrap items-center gap-2"><span className="text-xs text-muted-foreground">Channels</span>{summary ? <ProductSearchChannels product={summary} /> : <CatalogChannelMarks item={item} channels={channels} />}</div> : null}
                 </article>
               })}
               {!rows.length ? <div className="p-8 text-center text-sm text-muted-foreground">No approved products match these filters.</div> : null}
@@ -1369,14 +1360,14 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
                         size="sm"
                         onClick={() => changeSort("sku")}
                       >
-                        SKU
+                        {showSearchDetails ? "DP Remote ID / SKU" : "SKU"}
                       </Button>
                     </TableHead>
                     <TableHead className="w-56 min-w-56">Title</TableHead>
                     {visible.readiness && <TableHead className="w-24">Catalog completeness</TableHead>}
                     {visible.catalogStatus && <TableHead className="w-28">Catalog status</TableHead>}
                     {visible.suppliers && <TableHead className="w-36">Suppliers</TableHead>}
-                    {visible.stock && (
+                    {showStock && (
                       <TableHead>
                         <Button
                           variant="ghost"
@@ -1420,7 +1411,7 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
                         </Button>
                       </TableHead>
                     )}
-                    {visible.channels && <TableHead className="w-32">Channels</TableHead>}
+                    {showChannels && <TableHead className="w-32">Channels</TableHead>}
                     {visible.images && <TableHead className="w-16 text-center">Images</TableHead>}
                     {visible.updated && (
                       <TableHead>
@@ -1494,12 +1485,13 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
                       ? managedCatalogView
                       : Boolean(item.inProducts || item.productCatalogId)
                     const managedSku = String(item.productCatalogSku || item.sku || "")
+                    const summary = showSearchDetails ? item.searchSummary : undefined
                     const ready = readiness(item);
                     const imageCount = Number(
                       item.imageCount || (item.defaultImage ? 1 : 0),
                     );
                     const stock = Number(item.qty ?? item.stockQty ?? 0);
-                    const productTitle = item.marketplaceTitle || item.title || "Untitled product";
+                    const productTitle = summary?.name || item.marketplaceTitle || item.title || "Untitled product";
                     const compactTitle = productTitle.length > 30 ? `${productTitle.slice(0, 30)}...` : productTitle;
                     const mainCategoryPath = String(item.mainCategory || item.category || "")
                     const sourceCategoryPath = String(item.vendorCategory || item.sourceCategory || "")
@@ -1521,15 +1513,20 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
                           />
                         </TableCell>
                         <TableCell className="w-32 min-w-32 max-w-32">
-                          <div className="group flex items-center gap-1">
-                            <a className="font-mono text-xs font-semibold hover:text-primary hover:underline" href={`/products/${encodeURIComponent(managedSku)}`}>{item.sku}</a>
+                          <div className="group flex min-w-0 items-center gap-1">
+                            <a className="break-all font-mono text-xs font-semibold hover:text-primary hover:underline" href={summary?.href || `/products/${encodeURIComponent(managedSku)}`}>{summary?.remoteId || item.sku}</a>
                             <Tooltip><TooltipTrigger asChild><Button size="icon" variant="ghost" className="size-6 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100" onClick={() => setSelected(item)} aria-label={`Quick view ${item.sku}`}><Eye className="size-3.5" /></Button></TooltipTrigger><TooltipContent>Quick view</TooltipContent></Tooltip>
                           </div>
+                          {summary?.remoteId && <p className="break-all font-mono text-xs text-muted-foreground">SKU {summary.sku}</p>}
+                          {summary?.catalogStatus && <Badge variant="outline" className="mt-1 px-1.5 py-0"><span>{summary.catalogStatus}</span></Badge>}
                         </TableCell>
                         <TableCell className="w-56 min-w-56 max-w-56">
                           <div className="flex min-w-0 items-center gap-2">
-                            <div className="grid size-9 shrink-0 place-items-center overflow-hidden rounded-md border bg-muted">{item.defaultImage ? <img src={item.defaultImage} alt="" className="max-h-full max-w-full object-contain" /> : <Boxes className="size-4 text-muted-foreground" />}</div>
-                            <p className="line-clamp-1 font-medium" title={productTitle}>{compactTitle}</p>
+                            {summary ? <ProductSearchThumbnail image={summary.image} /> : <div className="grid size-9 shrink-0 place-items-center overflow-hidden rounded-md border bg-muted">{item.defaultImage ? <img src={item.defaultImage} alt="" className="max-h-full max-w-full object-contain" /> : <Boxes className="size-4 text-muted-foreground" />}</div>}
+                            <div className="min-w-0">
+                              <p className={summary ? "line-clamp-2 font-medium" : "line-clamp-1 font-medium"} title={productTitle}>{summary ? productTitle : compactTitle}</p>
+                              {summary && <ProductSearchIdentifiers product={summary} />}
+                            </div>
                           </div>
                         </TableCell>
                         {visible.readiness && (
@@ -1550,15 +1547,15 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
                           </TableCell>
                         )}
                         {visible.suppliers && <TableCell className="w-36 max-w-36"><CatalogSupplierCoverage item={item} /></TableCell>}
-                        {visible.stock && (
+                        {showStock && (
                           <TableCell
                             className={
-                              stock > 0
+                              summary ? "min-w-32" : stock > 0
                                 ? "font-medium text-emerald-700 dark:text-emerald-300"
                                 : "font-medium text-destructive"
                             }
                           >
-                            <InventorySourceCell item={item} />
+                            {summary ? <ProductSearchInventory product={summary} /> : <InventorySourceCell item={item} />}
                           </TableCell>
                         )}
                         {visible.price && (
@@ -1584,7 +1581,7 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
                             )}
                           </TableCell>
                         )}
-                        {visible.channels && <TableCell className="w-32"><CatalogChannelMarks item={item} channels={channels} /></TableCell>}
+                        {showChannels && <TableCell className="w-32">{summary ? <ProductSearchChannels product={summary} /> : <CatalogChannelMarks item={item} channels={channels} />}</TableCell>}
                         {visible.images && <TableCell className="w-16 text-center">{imageCount}</TableCell>}
                         {visible.updated && (
                           <TableCell>
@@ -1773,7 +1770,7 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
             </>
           )}
         </CardContent>
-        {!masterMatch && <div className="grid gap-3 border-t p-3 sm:flex sm:flex-wrap sm:items-center sm:justify-between">
+        <div className="grid gap-3 border-t p-3 sm:flex sm:flex-wrap sm:items-center sm:justify-between">
           <div className="grid grid-cols-2 gap-2 sm:flex">
             <Button
               size="sm"
@@ -1855,7 +1852,7 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
               Next
             </Button>
           </div>
-        </div>}
+        </div>
       </Card>
       <Dialog open={ebayLaunchOpen} onOpenChange={setEbayLaunchOpen}>
         <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden sm:max-w-4xl">

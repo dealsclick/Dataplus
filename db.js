@@ -31,6 +31,7 @@ let relationalSchemaReady = false;
 let relationalSchemaPromise = null;
 let returnsWorkspaceSummaryCache = null;
 const catalogMasterService = createCatalogMasterService({ getPool });
+const CATALOG_IDENTITY_SCOPE = { tenantId: LEGACY_TENANT_ID, companyId: LEGACY_COMPANY_ID };
 const RELATIONAL_SCHEMA_VERSION = "2026-10-29-shipping-report-facts-v1";
 const RUNTIME_SCHEMA_ENSURES_VERSION = "2026-12-12-product-channel-sync-v1";
 
@@ -15798,9 +15799,10 @@ async function searchUniversal(query, options = {}) {
   const compactSearch = normalized.replace(/[^a-z0-9]+/g, "");
   const compactBatchNumber = compactSearch.replace(/^batch/, "");
   const normalizedBatchSearch = /^\d+$/.test(compactBatchNumber) ? `batch${compactBatchNumber}` : compactSearch;
+  const productSearch = quickSearchProducts(value, { limit });
   if (/^[a-z0-9][a-z0-9._#\/-]*$/i.test(value)) {
     const [quickProducts, quickOperations] = await Promise.all([
-      quickSearchProducts(value, { limit }),
+      productSearch,
       quickSearchOperations(value, { limit })
     ]);
     if (quickProducts.length || quickOperations.orders.length || quickOperations.purchaseOrders.length || quickOperations.batches.length) {
@@ -15809,55 +15811,8 @@ async function searchUniversal(query, options = {}) {
   }
   const contains = `%${normalized}%`;
   const startsWith = `${normalized}%`;
-  const exactProduct = await client.query(`
-    select p.product_id, p.sku, p.title, p.marketplace_title, p.brand, p.supplier, p.barcode
-    from products p
-    where lower(p.sku) = $1
-       or lower(coalesce(p.barcode, '')) = $1
-       or lower(coalesce(p.vendor_sku, '')) = $1
-       or lower(coalesce(p.mfr_part_number, '')) = $1
-       or exists (
-         select 1 from product_aliases pa
-         where pa.product_id = p.product_id
-           and pa.active = true
-           and lower(pa.alias_sku) = $1
-       )
-    order by p.updated_at desc
-    limit $2
-  `, [normalized, limit]);
-  const exactIds = exactProduct.rows.map((row) => row.product_id);
-  const productRows = [...exactProduct.rows];
-  if (productRows.length < limit) {
-    const fuzzyProduct = await client.query(`
-      select p.product_id, p.sku, p.title, p.marketplace_title, p.brand, p.supplier, p.barcode
-      from products p
-      where (
-        lower(p.sku) like $1
-        or lower(coalesce(p.barcode, '')) like $1
-        or lower(coalesce(p.vendor_sku, '')) like $1
-        or lower(coalesce(p.mfr_part_number, '')) like $1
-        or lower(coalesce(p.title, '')) like $2
-        or lower(coalesce(p.marketplace_title, '')) like $2
-        or exists (
-          select 1 from product_aliases pa
-          where pa.product_id = p.product_id
-            and pa.active = true
-            and lower(pa.alias_sku) like $1
-        )
-      )
-        and (cardinality($3::text[]) = 0 or p.product_id <> all($3::text[]))
-      order by
-        case when lower(p.sku) like $1 then 0
-             when lower(coalesce(p.barcode, '')) like $1 then 1
-             when lower(coalesce(p.vendor_sku, '')) like $1 then 2
-             else 3 end,
-        p.updated_at desc
-      limit $4
-    `, [startsWith, contains, exactIds, limit - productRows.length]);
-    productRows.push(...fuzzyProduct.rows);
-  }
-
-  const [orders, purchaseOrders, batches] = await Promise.all([
+  const [productRows, orders, purchaseOrders, batches] = await Promise.all([
+    productSearch,
     client.query(`
       select o.order_id, o.order_number, o.internal_order_number, o.marketplace_order_id,
         o.buyer, o.buyer_email, o.tracking_number, o.status, o.source, o.channel_source,
@@ -15928,6 +15883,69 @@ async function searchUniversal(query, options = {}) {
   return { products: productRows, orders: orders.rows, purchaseOrders: purchaseOrders.rows, batches: batches.rows };
 }
 
+const PRODUCT_SEARCH_IDENTIFIERS = [
+  ["products", "sku", "SKU"],
+  ["product_aliases", "alias_sku", "Alias"],
+  ["products", "barcode", "UPC"],
+  ["products", "vendor_sku", "Vendor SKU"],
+  ["products", "mfr_part_number", "Part number"],
+];
+
+function canonicalRemoteId(value = "") {
+  const match = /^dp[\s-]*([1-9]\d{4,17})$/i.exec(String(value).trim());
+  return match ? `DP${match[1]}` : "";
+}
+
+function catalogImagePresence(prefix = "") {
+  const fields = ["image", "imageUrl", "defaultImage", "originalImage", "primaryImage", "thumbnailUrl"];
+  const imageValue = fields.map(field => `nullif(${prefix}raw ->> '${field}', '')`).join(", ");
+  return `(
+    coalesce(nullif(${prefix}default_image, ''), ${imageValue}) is not null
+    or jsonb_array_length(case when jsonb_typeof(${prefix}raw -> 'images') = 'array' then ${prefix}raw -> 'images' else '[]'::jsonb end) > 0
+    or jsonb_array_length(case when jsonb_typeof(${prefix}raw -> 'productImages') = 'array' then ${prefix}raw -> 'productImages' else '[]'::jsonb end) > 0
+    or jsonb_array_length(case when jsonb_typeof(${prefix}raw -> 'shopifyImages') = 'array' then ${prefix}raw -> 'shopifyImages' else '[]'::jsonb end) > 0
+  )`;
+}
+
+function escapeProductSearchTerm(value) {
+  return value.replace(/[\\%_]/g, "\\$&");
+}
+
+async function selectProductSearchMatches(client, candidates, params, { keysOnly = false } = {}) {
+  const { rows } = await client.query(`
+    with candidates as (${candidates}), ranked as (
+      select distinct on (product_id) product_id, rank, match_label
+      from candidates
+      order by product_id, rank
+    ), matches as materialized (
+      select r.product_id, r.rank, r.match_label, p.sku, p.updated_at
+      from ranked r join products p on p.product_id=r.product_id
+      order by r.rank,p.updated_at desc,p.sku,p.product_id
+      ${keysOnly ? "" : "limit $2"}
+    )
+    select ${keysOnly ? "m.product_id,m.match_label" : `p.product_id,p.sku,p.title,p.marketplace_title,p.brand,p.manufacturer,
+      p.mfr_part_number,p.vendor_sku,p.barcode,p.supplier,p.cost,p.qty,p.active,p.to_be_discontinued,
+      p.uom,p.uom_qty,p.updated_at,p.raw,m.match_label,
+      case when ${catalogImagePresence("p.")} then '__dataplus_catalog_image__' else '' end as default_image`}
+    from matches m ${keysOnly ? "" : "join products p on p.product_id=m.product_id"}
+    order by m.rank,m.updated_at desc,m.sku,m.product_id
+  `, params);
+  return rows;
+}
+
+async function readExactProductSearchMatches(client, values, { limit = 20, keysOnly = false } = {}) {
+  const terms = [...new Set(values.map(value => String(value).toLowerCase()))];
+  const remoteIds = [...new Set(terms.map(canonicalRemoteId).filter(Boolean))];
+  const remoteProductIds = await catalogMasterService.readSearchProductIds(CATALOG_IDENTITY_SCOPE, remoteIds);
+  const remoteParam = keysOnly ? 2 : 3;
+  const candidates = PRODUCT_SEARCH_IDENTIFIERS.map(([table, field, label], rank) => `
+    select product_id,${rank + 1} as rank,'${label}'::text as match_label
+    from ${table} where lower(${field})=any($1::text[])${table === "product_aliases" ? " and active=true" : ""}
+  `);
+  candidates.push(`select product_id,0 as rank,'DP Remote ID'::text as match_label from unnest($${remoteParam}::text[]) as remote(product_id)`);
+  return selectProductSearchMatches(client, candidates.join(" union all "), keysOnly ? [terms, remoteProductIds] : [terms, limit, remoteProductIds], { keysOnly });
+}
+
 async function quickSearchProducts(query, options = {}) {
   const client = getPool();
   const value = nullableString(query);
@@ -15936,89 +15954,27 @@ async function quickSearchProducts(query, options = {}) {
 
   const limit = Math.max(1, Math.min(20, Number(options.limit || 10)));
   const normalized = value.toLowerCase();
-  const startsWith = `${normalized}%`;
-  const contains = `%${normalized}%`;
-  const exact = await client.query(`
-    with candidates as (
-      select product_id, 0 as rank, 'SKU'::text as match_label from products where lower(sku) = $1
-      union all
-      select product_id, 1, 'Alias' from product_aliases where active = true and lower(alias_sku) = $1
-      union all
-      select product_id, 2, 'UPC' from products where lower(barcode) = $1
-      union all
-      select product_id, 3, 'Vendor SKU' from products where lower(vendor_sku) = $1
-      union all
-      select product_id, 4, 'Part number' from products where lower(mfr_part_number) = $1
-    ), ranked as (
-      select distinct on (product_id) product_id, rank, match_label
-      from candidates
-      order by product_id, rank
-    )
-    select p.product_id, p.sku, p.title, p.marketplace_title, p.brand, p.manufacturer,
-      p.mfr_part_number, p.vendor_sku, p.barcode, p.supplier, p.cost, p.qty,
-      p.uom, p.uom_qty, p.raw, p.default_image, r.match_label
-    from ranked r
-    join products p on p.product_id = r.product_id
-    order by r.rank, p.updated_at desc, p.sku
-    limit $2
-  `, [normalized, limit]);
-  if (exact.rows.length) return exact.rows;
+  const exact = await readExactProductSearchMatches(client, [normalized], { limit });
+  if (exact.length || canonicalRemoteId(normalized)) return exact;
 
-  const prefix = await client.query(`
-    with candidates as (
-      select product_id, 10 as rank, 'SKU'::text as match_label from products where lower(sku) like $1
-      union all
-      select product_id, 11, 'Alias' from product_aliases where active = true and lower(alias_sku) like $1
-      union all
-      select product_id, 12, 'UPC' from products where lower(barcode) like $1
-      union all
-      select product_id, 13, 'Vendor SKU' from products where lower(vendor_sku) like $1
-      union all
-      select product_id, 14, 'Part number' from products where lower(mfr_part_number) like $1
-      limit $2
-    ), ranked as (
-      select distinct on (product_id) product_id, rank, match_label
-      from candidates
-      order by product_id, rank
-    )
-    select p.product_id, p.sku, p.title, p.marketplace_title, p.brand, p.manufacturer,
-      p.mfr_part_number, p.vendor_sku, p.barcode, p.supplier, p.cost, p.qty,
-      p.uom, p.uom_qty, p.raw, p.default_image, r.match_label
-    from ranked r
-    join products p on p.product_id = r.product_id
-    order by r.rank, p.updated_at desc, p.sku
-    limit $2
-  `, [startsWith, limit]);
-  if (prefix.rows.length) return prefix.rows;
-
-  const title = await client.query(`
-    with candidates as (
-      select product_id, 30 as rank, 'Title'::text as match_label
-      from products where lower(coalesce(title, '')) like $1
-      union all
-      select product_id, 31, 'Marketplace title'
-      from products where lower(coalesce(marketplace_title, '')) like $1
-      limit $2
-    ), ranked as (
-      select distinct on (product_id) product_id, rank, match_label
-      from candidates
-      order by product_id, rank
-    )
-    select p.product_id, p.sku, p.title, p.marketplace_title, p.brand, p.manufacturer,
-      p.mfr_part_number, p.vendor_sku, p.barcode, p.supplier, p.cost, p.qty,
-      p.uom, p.uom_qty, p.raw, p.default_image, r.match_label
-    from ranked r
-    join products p on p.product_id = r.product_id
-    order by r.rank, p.updated_at desc, p.sku
-    limit $2
-  `, [contains, limit]);
-  return title.rows;
+  const escaped = escapeProductSearchTerm(normalized);
+  const prefix = PRODUCT_SEARCH_IDENTIFIERS.map(([table, field, label], rank) => `
+    (select product_id,${rank + 10} as rank,'${label}'::text as match_label
+     from ${table} where lower(${field}) like $1${table === "product_aliases" ? " and active=true" : ""} limit $2)
+  `).join(" union all ");
+  const prefixRows = await selectProductSearchMatches(client, prefix, [`${escaped}%`, limit]);
+  if (prefixRows.length || normalized.length < 3) return prefixRows;
+  return selectProductSearchMatches(client, `
+    (select product_id,30 as rank,'Title'::text as match_label from products where lower(coalesce(title,'')) like $1 limit $2)
+    union all
+    (select product_id,31,'Marketplace title' from products where lower(coalesce(marketplace_title,'')) like $1 limit $2)
+  `, [`%${escaped}%`, limit]);
 }
 
 async function quickSearchOperations(query, options = {}) {
   const client = getPool();
   const value = nullableString(query);
-  if (!client || !value) return { orders: [], purchaseOrders: [], audits: [], batches: [] };
+  if (!client || !value || canonicalRemoteId(value)) return { orders: [], purchaseOrders: [], audits: [], batches: [] };
   await initRelationalSchema();
 
   const limit = Math.max(1, Math.min(20, Number(options.limit || 10)));
@@ -19835,23 +19791,17 @@ async function listProducts(options = {}) {
   const defaultEbayReturnPolicyId = sqlStringLiteral(ebayDefaults.returnPolicyId || ebayDefaults.ebayReturnPolicyId || process.env.EBAY_RETURN_POLICY_ID || "");
   const defaultEbayFulfillmentPolicyId = sqlStringLiteral(ebayDefaults.fulfillmentPolicyId || ebayDefaults.ebayFulfillmentPolicyId || process.env.EBAY_FULFILLMENT_POLICY_ID || "");
   const searchTerms = parseSearchTerms(q);
-  if (searchTerms.length > 1) {
-    params.push(searchTerms);
-    where.push(`(
-      lower(sku) = any($${params.length}::text[])
-      or lower(coalesce(vendor_sku, '')) = any($${params.length}::text[])
-      or lower(coalesce(mfr_part_number, '')) = any($${params.length}::text[])
-      or lower(coalesce(barcode, '')) = any($${params.length}::text[])
-      or exists (
-        select 1
-        from product_aliases pa
-        where pa.product_id = products.product_id
-          and pa.active = true
-          and lower(pa.alias_sku) = any($${params.length}::text[])
-      )
-    )`);
+  let searchMatches = new Map();
+  if (searchTerms.length) {
+    const matches = await readExactProductSearchMatches(client, searchTerms, { keysOnly: true });
+    searchMatches = new Map(matches.map(row => [row.product_id, row.match_label]));
+  }
+  const exactSearch = Boolean(searchMatches.size || searchTerms.length > 1 || searchTerms.some(canonicalRemoteId));
+  if (exactSearch) {
+    params.push([...searchMatches.keys()]);
+    where.push(`products.product_id = any($${params.length}::text[])`);
   } else if (q) {
-    params.push(`%${q.toLowerCase()}%`);
+    params.push(`%${escapeProductSearchTerm(q.toLowerCase())}%`);
     where.push(`(
       lower(sku) like $${params.length}
       or lower(coalesce(title, '')) like $${params.length}
@@ -19922,13 +19872,7 @@ async function listProducts(options = {}) {
   if (hasStockValues.length === 1) {
     where.push(hasStockValues[0] ? `coalesce(qty, 0) > 0` : `coalesce(qty, 0) <= 0`);
   }
-  const catalogImagePresenceExpression = `(
-    coalesce(default_image, '') <> ''
-    or coalesce(raw ->> 'image', raw ->> 'imageUrl', raw ->> 'defaultImage', raw ->> 'primaryImage', raw ->> 'thumbnailUrl', '') <> ''
-    or jsonb_array_length(case when jsonb_typeof(raw -> 'images') = 'array' then raw -> 'images' else '[]'::jsonb end) > 0
-    or jsonb_array_length(case when jsonb_typeof(raw -> 'productImages') = 'array' then raw -> 'productImages' else '[]'::jsonb end) > 0
-    or jsonb_array_length(case when jsonb_typeof(raw -> 'shopifyImages') = 'array' then raw -> 'shopifyImages' else '[]'::jsonb end) > 0
-  )`;
+  const catalogImagePresenceExpression = catalogImagePresence();
   const hasImageValues = [...new Set(splitFilterValues(filters.hasImage).map(parseFilterBoolean))];
   if (hasImageValues.length === 1) {
     where.push(hasImageValues[0] ? catalogImagePresenceExpression : `not ${catalogImagePresenceExpression}`);
@@ -20098,7 +20042,7 @@ async function listProducts(options = {}) {
   const requestedHazardousValues = splitFilterValues(filters.hazardous);
   const hazardousValues = requestedHazardousValues.length
     ? [...new Set(requestedHazardousValues.map(parseFilterBoolean))]
-    : [false];
+    : exactSearch ? [] : [false];
   if (hazardousValues.length === 1) {
     params.push(hazardousValues[0]);
     where.push(`case when lower(coalesce(raw ->> 'hazardous', 'false')) in ('true','1','yes','y') then true else false end = $${params.length}`);
@@ -20521,7 +20465,7 @@ async function listProducts(options = {}) {
     from products
     ${whereSql}
   `;
-  const countResult = fastPage && !includeTotal && !options.countOnly ? null : options.countOnly
+  const countResult = fastPage && !includeTotal && !options.countOnly && !(exactSearch && options.includeSearchTotal) ? null : options.countOnly && !exactSearch
     ? await require('./lib/catalog-count').boundedCatalogCount(client, countSql, params, {
       filters,
       background: options.backgroundCount === true,
@@ -20531,7 +20475,7 @@ async function listProducts(options = {}) {
     : await client.query(countSql, params);
   if (options.countOnly) return { inventory: [], total: countResult?.rows[0]?.total || 0,
     totalKnown: !!countResult && !countResult.timedOut,
-    totalQty: Number(countResult?.rows[0]?.total_qty || 0), page, limit, hasMore: false };
+    totalQty: Number(countResult?.rows[0]?.total_qty || 0), page, limit, hasMore: false, exactSearch };
   params.push(fastPage ? limit + 1 : limit, offset);
   if (options.keysOnly) {
     const keyResult = await client.query(`
@@ -20604,13 +20548,15 @@ async function listProducts(options = {}) {
   inventory = await hydrateProductsWithShopifyStatuses(inventory);
   if (options.includeVendorOffers) inventory = await hydrateProductsWithVendorOffers(inventory);
   if (options.includeLastSold) inventory = await hydrateProductsWithLastSold(inventory);
+  if (searchMatches.size) inventory = inventory.map(item => ({ ...item, matchLabel: searchMatches.get(item.id) || "" }));
   return {
     inventory,
     total: countResult?.rows[0]?.total || 0,
     totalQty: Number(countResult?.rows[0]?.total_qty || 0),
     page,
     limit,
-    hasMore
+    hasMore,
+    exactSearch
   };
 }
 
@@ -24455,6 +24401,10 @@ module.exports = {
   searchUniversal,
   quickSearchProducts,
   quickSearchOperations,
+  canonicalRemoteId,
+  productRowToState,
+  hydrateProductsWithInventoryLevels,
+  hydrateProductsWithShopifyStatuses,
   normalizedWarehouseAuditLookupNumbers,
   reconcileWarehouseAuditPurchaseOrderCatalog,
   readOrderByKey,

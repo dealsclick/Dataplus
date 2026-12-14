@@ -46,11 +46,22 @@ async function main() {
     assert(calls.includes('commit'));
     assert(released);
   }
-  const client = new Client({ host: '127.0.0.1', user: 'postgres', database: 'postgres', port: 5432 });
+  const connectionString = process.env.CATALOG_FILTER_TEST_DATABASE_URL;
+  if (connectionString) {
+    const url = new URL(connectionString);
+    assert(['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) && url.pathname.endsWith('_test'),
+      'CATALOG_FILTER_TEST_DATABASE_URL must use an isolated local _test database');
+  }
+  const client = new Client(connectionString ? { connectionString } : { host: '127.0.0.1', user: 'postgres', database: 'postgres', port: 5432 });
   await client.connect();
   const source = fs.readFileSync(path.join(__dirname, '../db.js'), 'utf8');
   const queries = [];
+  const { createCatalogMasterService } = require('../lib/catalog-master-products');
+  const { catalogSearchSummary } = require('../lib/catalog-search-summary');
+  const scope = { tenantId: 'search-tenant', companyId: 'search-company' };
+  const catalogMasterService = createCatalogMasterService({ getPool: () => client });
   const context = {
+    CATALOG_IDENTITY_SCOPE: scope, catalogMasterService,
     EBAY_LAUNCH_READINESS_VERSION: '2026-09-24-v2',
     readStateField: async () => ({}),
     parseSearchTerms: require('../lib/multi-search').parseSearchTerms,
@@ -58,7 +69,7 @@ async function main() {
     process, getPool: () => ({ query: (sql, args) => { queries.push(sql); return client.query(sql, args); } }),
     initRelationalSchema: async () => {}, nullableString: value => value == null ? null : String(value).trim() || null,
     splitFilterValues: value => (Array.isArray(value) ? value : String(value || '').split('|')).filter(Boolean),
-    parseFilterBoolean: value => ['true', '1'].includes(String(value)), productRowToState: row => row,
+    parseFilterBoolean: value => ['true', '1'].includes(String(value)), productRowToState: row => ({ ...row, id: row.product_id }),
     hydrateProductsWithShopifyStatuses: async rows => rows, hydrateProductsWithVendorOffers: async rows => rows,
     hydrateProductsWithInventoryLevels: async rows => rows
   };
@@ -69,6 +80,7 @@ async function main() {
   assert.deepEqual([...defaultSourceHazardFilter.params], [false]);
   assert.deepEqual([...context.vendorCatalogWhere({ filters: { hazardous: 'true' } }).params], [true]);
   assert.doesNotMatch(context.vendorCatalogWhere({ filters: { hazardous: 'true|false' } }).whereSql, /raw ->> 'hazardous'/);
+  vm.runInContext(source.slice(source.indexOf('const PRODUCT_SEARCH_IDENTIFIERS'), source.indexOf('async function quickSearchOperations(')), context);
   vm.runInContext(source.slice(source.indexOf('async function listProducts('), source.indexOf('async function inventoryReportingSummary(')), context);
   try {
     await client.query('begin');
@@ -78,6 +90,7 @@ async function main() {
       manufacturer text,mfr_part_number text,vendor_sku text,barcode text,category text,main_category text,source_category text,
       supplier text,supplier_code text,active boolean,to_be_discontinued boolean,uom text,uom_qty numeric,cost numeric,price numeric,
       qty numeric,default_image text,raw jsonb,created_at timestamptz,updated_at timestamptz);
+      create table product_aliases(product_id text,alias_sku text,active boolean);
       create table inventory_levels(product_id text,location_key text,on_hand numeric,available numeric,reserved numeric,committed numeric,incoming numeric,updated_at timestamptz);
       create table walmart_documents(doc_key text primary key,data jsonb,updated_at timestamptz);
       create table vendors(name text, code text);
@@ -234,7 +247,72 @@ async function main() {
     assert.equal((await run({ supplier: 'd&h|Uncoded' })).total, 3);
     assert.equal((await run({ supplier: 'unknown' })).total, 0);
     assert.equal((await run({ supplier: 'Uncoded' })).total, 1);
-    console.log('Catalog query tests passed: exact counts, eBay filters, inclusive creation dates, stable pagination and image projection.');
+    await catalogMasterService.init();
+    await client.query(`insert into catalog_master_products(tenant_id,master_id,master_number,master_sku,status,merged_into_master_id,created_by) values
+      ('search-tenant','match',10016,'DP10016','active',null,'fixture'),
+      ('search-tenant','merged',10017,'DP10017','merged','match','fixture');
+      insert into catalog_master_members(tenant_id,master_id,product_id,source_sku,match_basis,is_primary) values
+      ('search-tenant','match','HAZ','HAZ','original-product',true),
+      ('search-tenant','match','A','A','approved-match',false);
+      insert into product_aliases values('A','BUS-ALIAS',true),('D','BUS-OLD-ALIAS',false);
+      update products set mfr_part_number='08285',barcode='030772082850',raw=raw || '{"image":"","originalImage":"https://example.com/dawn.png"}'::jsonb where sku='HAZ';
+      insert into catalog_channel_accounts(tenant_id,company_id,account_id,channel_key,channel_name,account_key,account_label,source_connection_id,status) values
+      ('search-tenant','search-company','shop-one','temu','Temu','one','Shop one','temu','active'),
+      ('search-tenant','search-company','shop-two','temu','Temu','two','Shop two','temu','active'),
+      ('search-tenant','search-company','shop-disabled','whatnot','Whatnot','disabled','Disabled','whatnot','inactive'),
+      ('search-tenant','different-company','shop-other','walmart','Walmart','other','Other company','walmart','active');
+      insert into catalog_listing_shadows(tenant_id,company_id,account_id,listing_shadow_id,master_id,merchant_sku,merchant_sku_key,remote_ids,status,settings,created_by,updated_by)
+      values ('search-tenant','search-company','shop-one','listing-live','match','temu-1','temu-1','{"productId":"919"}','live','{"observation":{"checkedAt":"2026-12-09T00:00:00Z"}}','fixture','fixture'),
+      ('search-tenant','search-company','shop-two','listing-inactive','match','temu-2','temu-2','{"productId":"919"}','inactive','{}','fixture','fixture'),
+      ('search-tenant','search-company','shop-disabled','listing-disabled','match','disabled','disabled','{"listingId":"911"}','live','{}','fixture','fixture'),
+      ('search-tenant','different-company','shop-other','listing-other','match','other','other','{"itemId":"912"}','live','{}','fixture','fixture');`);
+    const search = (q, filters = {}) => context.listProducts({ q, fastPage: true, includeSearchTotal: true, limit: 5, filters });
+    const dp = await search('dp-10016');
+    assert.equal(dp.total, 1, 'DP searches return a single primary row with a known total');
+    assert.equal(dp.inventory[0].sku, 'HAZ');
+    assert.equal(dp.inventory[0].matchLabel, 'DP Remote ID');
+    assert.equal(dp.inventory[0].default_image, '__dataplus_catalog_image__');
+    assert.equal((await search('dp10017')).inventory[0].sku, 'HAZ', 'merged IDs resolve to the surviving identity');
+    assert.equal((await search('a')).inventory[0].sku, 'A', 'the supplier SKU opens its own source row');
+    assert.equal((await search('DP10016', { hazardous: 'false' })).total, 0, 'explicit filters still apply');
+    assert.equal((await search('DP99999')).total, 0);
+    assert.equal((await context.quickSearchProducts('a'))[0].match_label, 'SKU');
+    assert.equal((await context.quickSearchProducts('DP10016'))[0].match_label, 'DP Remote ID');
+    assert.equal((await context.quickSearchProducts('030772082850'))[0].match_label, 'UPC');
+    assert.equal((await context.quickSearchProducts('BUS-ALIAS'))[0].sku, 'A');
+    assert.equal((await context.quickSearchProducts('BUS-OLD-ALIAS')).length, 0);
+    assert.equal((await context.quickSearchProducts('hazardous item'))[0].sku, 'HAZ');
+    assert.equal((await context.quickSearchProducts('haz%')).length, 0);
+    const identities = await catalogMasterService.readSearchIdentities(scope, ['HAZ', 'A', 'D']);
+    assert.equal(identities.get('A').remoteId, 'DP10016');
+    assert.equal(identities.has('D'), false);
+    assert.deepEqual(identities.get('HAZ').listings.map(row => row.accountId), ['shop-one']);
+    const product = { sku: 'HAZ', shortTitle: 'Dish soap', mfrPartNumber: '08285', barcode: '030772082850', matchLabel: 'DP Remote ID',
+      warehouseStock: [{ warehouseId: 'warehouse-a', qty: 3, reserved: 1 }, { warehouseId: 'datawarehouse', available: 20 }],
+      shopifyId: 'gid://shopify/Product/123', shopifyPublished: true, shopifyStatus: 'ACTIVE',
+      ebayListing: { listingId: 'ebay-one', ebayStatus: 'Active', liveState: 'live', liveVerifiedAt: '2026-12-10' },
+      temuListings: { 'shop-two': { productId: '919', status: 'inactive', checkedAt: '2026-12-12' } },
+      channelSellingStatus: { ebay: { status: 'inactive' } } };
+    const summary = catalogSearchSummary(product, identities.get('HAZ'), { image: '/fixture.jpg' });
+    assert.equal(summary.name, 'Dish soap');
+    assert.equal(summary.href, '/products/master/DP10016');
+    assert.equal(summary.image, '/fixture.jpg');
+    assert.equal(summary.barcode, '030772082850');
+    assert.deepEqual(summary.inventory, { available: 22, physical: 2, supplier: 20 });
+    assert.deepEqual(summary.channels, [
+      { key: 'ebay', name: 'eBay', paused: true },
+      { key: 'shopify', name: 'Shopify', paused: false },
+      { key: 'temu', name: 'Temu', paused: false },
+    ]);
+    const ended = { ...product, temuListings: { 'shop-one': { goodsId: '919', status: 'off_sale', updatedAt: '2026-12-11' } } };
+    assert.equal(catalogSearchSummary(ended, identities.get('HAZ')).channels.some(row => row.key === 'temu'), false);
+    assert.deepEqual(catalogSearchSummary({ warehouseStock: [{ warehouseId: 'datawarehouse', available: 0 }], ebayListing: { offerId: 'draft' } }).inventory,
+      { available: 0, physical: null, supplier: 0 });
+    assert.equal(catalogSearchSummary({ warehouseStock: [{ qty: '' }], qty: '' }).inventory.available, null);
+    await client.query("delete from products where product_id='HAZ'");
+    assert.equal((await search('DP10016')).inventory[0].sku, 'A', 'a surviving confirmed supplier is still searchable');
+    assert.equal((await catalogMasterService.lookup(scope, { masterSku: 'DP10016' })).primarySku, 'A');
+    console.log('Catalog query tests passed with indexed DP ID and SKU search, channel evidence, inventory, filters and pagination.');
   } finally { await client.query('rollback'); await client.end(); }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

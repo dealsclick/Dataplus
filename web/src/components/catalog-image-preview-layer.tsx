@@ -6,7 +6,8 @@ export function CatalogImagePreviewLayer() {
   useEffect(() => {
     const openPreview = (event: MouseEvent) => {
       const target = event.target instanceof Element ? event.target.closest("img") : null
-      if (!(target instanceof HTMLImageElement) || !target.currentSrc || !target.closest("main") || target.closest("[data-no-image-preview], [data-catalog-image-viewer]")) return
+      if (!(target instanceof HTMLImageElement) || !target.currentSrc || target.closest("[data-no-image-preview], [data-catalog-image-viewer]")) return
+      if (!target.closest("main") && !target.hasAttribute("data-product-search-photo")) return
       event.preventDefault()
       event.stopPropagation()
       setActiveImage({ src: target.currentSrc, alt: target.alt || "Catalog image" })

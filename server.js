@@ -22,6 +22,7 @@ const { XMLParser, XMLBuilder } = require("fast-xml-parser");
 const postgres = require("./db");
 const { createCompanyStore, LEGACY_TENANT, LEGACY_COMPANY } = require("./lib/company-workspaces");
 const { createCatalogMasterService, expandChannelAccounts, CATALOG_MERCHANT_SKU_FIELDS } = require("./lib/catalog-master-products");
+const { catalogSearchSummary } = require("./lib/catalog-search-summary");
 const { createCatalogMasterHttp } = require("./lib/catalog-master-http");
 const { buildOrderIdentity } = require("./lib/order-identity");
 const liveSessionLedger = require("./lib/live-sessions");
@@ -32430,8 +32431,22 @@ function publicProductItem(item = {}) {
   return publicInventoryItem(item, publicInventoryContext());
 }
 
+function catalogPrimaryImage(item = {}) {
+  const primary = [item.defaultImage, item.originalImage, item.image, item.imageUrl, item.primaryImage, item.thumbnailUrl,
+    ...(Array.isArray(item.images) ? item.images : []),
+    ...(Array.isArray(item.productImages) ? item.productImages : []),
+    ...(Array.isArray(item.shopifyImages) ? item.shopifyImages : [])];
+  for (const candidate of primary) {
+    const image = String(typeof candidate === "object" && candidate ? candidate.url || candidate.src || candidate.imageUrl || "" : candidate || "").trim();
+    if (image === "__dataplus_catalog_image__" || /^data:image\//i.test(image)) return image;
+    const url = ebayImageUrlValue(image);
+    if (url) return url;
+  }
+  return productImageUrl(item);
+}
+
 function compactCatalogImageUrl(item = {}) {
-  const image = String(item.defaultImage || item.originalImage || "").trim();
+  const image = catalogPrimaryImage(item);
   if (!image) return "";
   const key = String(item.id || item.sku || "").trim();
   if (!key) return "";
@@ -32446,6 +32461,62 @@ function compactCatalogImageUrl(item = {}) {
 function publicWalmartListing(listing = {}) {
   // Public catalog identity only; account fingerprints and tokens remain server-side.
   return Object.fromEntries(['sku', 'itemId', 'wpid', 'itemPageUrl', 'publishedStatus', 'lifecycleStatus', 'ingestionStatus', 'environment', 'checkedAt'].filter(key => listing?.[key] != null).map(key => [key, listing[key]]));
+}
+
+async function catalogSearchSummaries(items, { hydrateShopify = false, warehouses } = {}) {
+  const rows = items.filter(item => item.id);
+  if (!rows.length) return new Map();
+  const managed = rows.filter(item => item.inProducts !== false && !item.sourceOnly);
+  const enabled = postgres.isPostgresEnabled();
+  const [products, state, identities] = await Promise.all([
+    enabled ? postgres.hydrateProductsWithInventoryLevels(managed).then(rows =>
+      hydrateShopify ? postgres.hydrateProductsWithShopifyStatuses(rows) : rows) : managed,
+    enabled ? postgres.readStateFields(warehouses ? ["connections"] : ["connections", "warehouses"], { fallbackToLegacy: false }) : (dbCache.data || {}),
+    enabled ? catalogMasterService.readSearchIdentities({ tenantId: LEGACY_TENANT, companyId: LEGACY_COMPANY }, managed.map(item => item.id)) : new Map(),
+  ]);
+  const byId = new Map(products.map(product => [product.id, product]));
+  return new Map(rows.map(row => {
+    const product = byId.get(row.id) || row;
+    return [row.id, catalogSearchSummary(product, byId.has(row.id) ? identities.get(row.id) : undefined, {
+      warehouses: warehouses || state.warehouses, connections: Array.isArray(state.connections) ? state.connections : [], image: compactCatalogImageUrl(product),
+    })];
+  }));
+}
+
+function quickProductSearchRecord(row, summary) {
+  const product = row.product_id ? postgres.productRowToState(row) : row;
+  return {
+    id: String(product.id || product.sku || ""),
+    sku: String(product.sku || ""),
+    title: String(product.title || product.marketplaceTitle || product.sku || "Untitled product"),
+    brand: String(product.brand || ""),
+    manufacturer: String(product.manufacturer || ""),
+    supplier: String(product.supplier || product.vendor || ""),
+    vendorSku: String(product.vendorSku || ""),
+    mfrPartNumber: String(summary?.mfrPartNumber || product.mfrPartNumber || ""),
+    barcode: String(summary?.barcode || product.barcode || ""),
+    cost: Number(product.cost ?? product.unitCost ?? 0),
+    qty: Number(product.qty || 0),
+    uom: String(product.uom || ""),
+    uomQty: Number(product.uomQty ?? product.uom_qty ?? 1),
+    supplierUom: String(product.purchasingUomOverride?.sourceUom || product.uom || ""),
+    supplierUomQty: Number(product.purchasingUomOverride?.sourceUomQty ?? product.uomQty ?? product.uom_qty ?? 1),
+    purchasingUomLocked: product.purchasingUomOverride?.locked === true,
+    purchasingUomMode: String(product.purchasingUomOverride?.locked === true ? product.purchasingUomOverride?.mode || "each" : "supplier"),
+    minQuantity: Number(product.minQuantity ?? product.min_quantity ?? 0),
+    quantityIncrements: Number(product.quantityIncrements ?? product.quantity_increments ?? 0),
+    image: summary?.image || compactCatalogImageUrl(product),
+    matchLabel: String(row.match_label || "Product"),
+    summary,
+  };
+}
+
+function summarizeProductSearchRows(rows) {
+  return catalogSearchSummaries(rows.map(row => ({
+    ...(row.product_id ? postgres.productRowToState(row) : row),
+    id: String(row.product_id || row.id || row.sku || ""),
+    matchLabel: row.match_label || "",
+  })), { hydrateShopify: true });
 }
 
 function publicInventoryListItem(item = {}, context = {}) {
@@ -61980,10 +62051,10 @@ async function handleApi(req, res) {
   }
 
   if (req.method === "GET" && parts[0] === "api" && parts[1] === "inventory" && parts[2] && parts[3] === "image" && parts.length === 4 && postgres.isPostgresEnabled()) {
-    const item = await postgres.readProductByKey(parts[2]);
+    const [direct] = await postgres.readProductsByKeys([parts[2]], { directProductIds: true, includeSourceEnrichment: true });
+    const item = direct || await postgres.readProductByKey(parts[2]);
     if (!item) return notFound(res);
-    const enriched = sourceEnrichedItem(item, readProductSourceEnrichmentSync());
-    const image = String(enriched.defaultImage || enriched.originalImage || "").trim();
+    const image = catalogPrimaryImage(item) || catalogPrimaryImage(sourceEnrichedItem(item, readProductSourceEnrichmentSync()));
     if (/^https?:\/\//i.test(image)) {
       res.writeHead(302, { Location: image, "Cache-Control": "public, max-age=3600" });
       return res.end();
@@ -62900,29 +62971,9 @@ async function handleApi(req, res) {
       rows = (db.inventory || []).filter((item) => [item.sku, item.barcode, item.vendorSku, item.mfrPartNumber, item.title, item.marketplaceTitle]
         .some((value) => String(value || "").toLowerCase().includes(needle))).slice(0, limit);
     }
-    return sendJson(res, 200, { products: rows.map((product) => ({
-      id: String(product.product_id || product.id || product.sku || ""),
-      sku: String(product.sku || ""),
-      title: String(product.title || product.marketplace_title || product.marketplaceTitle || product.sku || "Untitled product"),
-      brand: String(product.brand || ""),
-      manufacturer: String(product.manufacturer || ""),
-      supplier: String(product.supplier || product.vendor || ""),
-      vendorSku: String(product.vendor_sku || product.vendorSku || ""),
-      mfrPartNumber: String(product.mfr_part_number || product.mfrPartNumber || ""),
-      barcode: String(product.barcode || ""),
-      cost: Number(product.cost ?? product.unitCost ?? 0),
-      qty: Number(product.qty || 0),
-      uom: String(product.uom || product.raw?.uom || ""),
-      uomQty: Number(product.uom_qty ?? product.uomQty ?? product.raw?.uomQty ?? product.raw?.uom_qty ?? 1),
-      supplierUom: String(product.raw?.purchasingUomOverride?.sourceUom || product.uom || product.raw?.uom || ""),
-      supplierUomQty: Number(product.raw?.purchasingUomOverride?.sourceUomQty ?? product.uom_qty ?? product.uomQty ?? product.raw?.uomQty ?? product.raw?.uom_qty ?? 1),
-      purchasingUomLocked: product.raw?.purchasingUomOverride?.locked === true,
-      purchasingUomMode: String(product.raw?.purchasingUomOverride?.locked === true ? product.raw?.purchasingUomOverride?.mode || "each" : "supplier"),
-      minQuantity: Number(product.min_quantity ?? product.minQuantity ?? product.raw?.minQuantity ?? product.raw?.min_quantity ?? 0),
-      quantityIncrements: Number(product.quantity_increments ?? product.quantityIncrements ?? product.raw?.quantityIncrements ?? product.raw?.quantity_increments ?? 0),
-      image: String(product.default_image || product.defaultImage || ""),
-      matchLabel: String(product.match_label || "Product")
-    })).filter((product) => product.sku) });
+    const summaries = url.searchParams.get("searchDetails") === "true" ? await summarizeProductSearchRows(rows) : new Map();
+    return sendJson(res, 200, { products: rows.map(row => quickProductSearchRecord(row, summaries.get(row.product_id || row.id || row.sku)))
+      .filter(product => product.sku) });
   }
 
   if (req.method === "GET" && url.pathname === "/api/quick-search/operations") {
@@ -63013,7 +63064,7 @@ async function handleApi(req, res) {
     const query = String(url.searchParams.get("q") || "").trim();
     const limit = Math.max(1, Math.min(12, Number(url.searchParams.get("limit") || 6) || 6));
     if (query.length < 2) return sendJson(res, 200, { results: [] });
-    const cacheKey = `dataplus:universal-search:v7:${crypto.createHash("sha1").update(`${query.toLowerCase()}:${limit}`).digest("hex")}`;
+    const cacheKey = `dataplus:universal-search:v8:${crypto.createHash("sha1").update(`${query.toLowerCase()}:${limit}`).digest("hex")}`;
     const cached = await redisCache.getJson(cacheKey);
     if (cached) return sendJson(res, 200, { ...cached, cached: true });
 
@@ -63024,7 +63075,9 @@ async function handleApi(req, res) {
     let drafts = [];
     let vendors = [];
     let returns = [];
-    if (postgres.isPostgresEnabled()) {
+    if (postgres.isPostgresEnabled() && postgres.canonicalRemoteId(query)) {
+      relational.products = await postgres.quickSearchProducts(query, { limit });
+    } else if (postgres.isPostgresEnabled()) {
       [relational, drafts, vendors, returns] = await Promise.all([
         postgres.searchUniversal(query, { limit }),
         postgres.readStateField("orderDrafts"),
@@ -63051,15 +63104,20 @@ async function handleApi(req, res) {
     const returnRows = returnsWithPublicSlugs(returns).filter((record) => (
       [record.returnNumber, record.orderNumber, record.sku, record.reason, record.source, record.buyer, record.customerName].some(includes)
     )).slice(0, limit);
+    const productSummaries = await summarizeProductSearchRows(relational.products || []);
     const results = [
-      ...(relational.products || []).map((product) => ({
-        type: "product",
-        id: String(product.product_id || product.id || product.sku || ""),
-        title: String(product.sku || "Untitled SKU"),
-        subtitle: [product.title || product.marketplace_title, product.brand, product.supplier].filter(Boolean).join(" · "),
-        matchLabel: matchedField([["SKU", product.sku], ["UPC", product.barcode], ["Vendor SKU", product.vendor_sku || product.vendorSku], ["Part number", product.mfr_part_number || product.mfrPartNumber], ["Product title", product.title || product.marketplace_title]]),
-        href: `/products/${encodeURIComponent(String(product.sku || product.product_id || ""))}`
-      })),
+      ...(relational.products || []).map((row) => {
+        const product = quickProductSearchRecord(row, productSummaries.get(row.product_id || row.id || row.sku));
+        return {
+          type: "product",
+          id: product.id,
+          title: product.summary?.remoteId || product.sku,
+          subtitle: [product.title, product.brand, product.supplier].filter(Boolean).join(" · "),
+          matchLabel: product.matchLabel,
+          href: product.summary?.href || `/products/${encodeURIComponent(product.sku)}`,
+          product: product.summary,
+        };
+      }),
       ...(relational.orders || []).map((order) => ({
         type: "order",
         id: String(order.order_id || order.id || ""),
@@ -63128,6 +63186,7 @@ async function handleApi(req, res) {
         postgres.readStateField("warehouses").catch(() => [])
       ]);
       const catalogQuery = String(url.searchParams.get("q") || "").trim();
+      const withSearchDetails = Boolean(catalogQuery) && url.searchParams.get("searchDetails") === "true";
       const requestedFilters = resolveInventoryLocationFilters(
         catalogFilterParams(url.searchParams),
         Array.isArray(catalogWarehouses) ? catalogWarehouses : []
@@ -63148,7 +63207,7 @@ async function handleApi(req, res) {
       if (countOnly) for (const key of ['page', 'limit', 'sort', 'sortDirection', 'fastPage', 'includeTotal']) cacheParams.delete(key);
       cacheParams.sort();
       const cacheQuery = `${cacheParams.toString()}|feedCodes:${String(filters.includedSupplierCodes || "")}|inventoryLocations:${String(filters.inventoryLocationKeys || "")}|ebayDefaults:${stableJsonKey(ebayReadinessDefaults)}`;
-      const cacheKey = `dataplus:products:v12:${crypto.createHash("sha1").update(cacheQuery).digest("hex")}`;
+      const cacheKey = `dataplus:products:v13:${crypto.createHash("sha1").update(cacheQuery).digest("hex")}`;
       const cached = await redisCache.getJson(cacheKey);
       if (cached) return sendJson(res, 200, { ...cached, cached: true }, req);
       if (countOnly) {
@@ -63166,6 +63225,7 @@ async function handleApi(req, res) {
         limit: url.searchParams.get("limit") || 100000,
         fastPage,
         includeTotal: ["1", "true", "yes"].includes(String(url.searchParams.get("includeTotal") || "").toLowerCase()),
+        includeSearchTotal: withSearchDetails,
         countOnly: url.searchParams.get('countOnly') === 'true',
         sort: url.searchParams.get("sort") || "",
         sortDirection: url.searchParams.get("sortDirection") || "asc",
@@ -63182,7 +63242,7 @@ async function handleApi(req, res) {
           if (result.totalKnown) await redisCache.setJson(cacheKey, payload, REDIS_PRODUCTS_CACHE_TTL_SECONDS);
           return sendJson(res, 200, payload, req);
         }
-        const sourceMatches = isExactCatalogIdentifier(catalogQuery)
+        const sourceMatches = isExactCatalogIdentifier(catalogQuery) && !postgres.canonicalRemoteId(catalogQuery)
           ? await readExactSourceCatalogMatches(catalogQuery)
           : [];
         const managedKeys = new Set((result.inventory || []).flatMap((item) => sourceCatalogLookupKeys(item)));
@@ -63200,14 +63260,20 @@ async function handleApi(req, res) {
         // Source fallback enrichment remains available in the SKU detail and export workflows.
         const sourceFallbackMap = fastPage ? new Map() : await sourceCatalogExportFallbackMap(inventoryRows);
         const systemSettings = readSystemSettingsStore(dbCache.data?.systemSettings || {});
+        const searchDetails = withSearchDetails
+          ? await catalogSearchSummaries(inventoryRows, { warehouses: catalogWarehouses }) : new Map();
         const payload = {
-          inventory: inventoryRows.map((item) => publicInventoryListItem(item, { shopifyStatusMap, sourceEnrichmentMap, sourceFallbackMap, systemSettings })),
+          inventory: inventoryRows.map((item) => ({
+            ...publicInventoryListItem(item, { shopifyStatusMap, sourceEnrichmentMap, sourceFallbackMap, systemSettings }),
+            ...(searchDetails.has(item.id) ? { searchSummary: searchDetails.get(item.id), matchLabel: item.matchLabel || "" } : {}),
+          })),
           inventoryLoaded: true,
           total: Number(result.total || 0) + sourceOnlyMatches.length,
           totalQty: Number(result.totalQty || 0) + sourceOnlyMatches.reduce((sum, item) => sum + Number(item.stockQty ?? item.qty ?? 0), 0),
           page: result.page,
           limit: result.limit,
           hasMore: Boolean(result.hasMore),
+          totalKnown: withSearchDetails && result.exactSearch === true,
           storage: "postgres"
         };
         await redisCache.setJson(cacheKey, payload, REDIS_PRODUCTS_CACHE_TTL_SECONDS);
