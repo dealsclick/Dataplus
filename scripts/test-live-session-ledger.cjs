@@ -231,6 +231,58 @@ test("live order matching uses UPC, then manufacturer part number, then supplier
   assert.equal(matchSessionItemToOrderLine(item, { supplierSku: "BUS210787TRV" }).mode, "supplier-sku");
 });
 
+test("live order matching resolves a data-dump SKU through its confirmed DP Remote ID", () => {
+  const plan = smartPurchaseOrderAllocation([{
+    id: "po-145456-line-1",
+    sourceKey: "purchase_order:po-145456:line-1",
+    productId: "product-true-value",
+    sku: "BUS162448TRV",
+    catalogRemoteId: "DP3149080",
+    catalogRemoteIds: ["DP3149080"],
+    manufacturerSku: "48-11-2442",
+    sourceAvailableQty: 10,
+  }], [{
+    id: "tiktok-live-order",
+    status: "paid",
+    items: [{
+      productId: "product-do-it-best",
+      sku: "BUS498663DIB",
+      originalSku: "48-11-2442",
+      catalogRemoteId: "DP3149080",
+      catalogRemoteIds: ["DP3149080"],
+      quantity: 2,
+    }],
+  }], []);
+
+  assert.equal(plan.summary.matchedUnits, 2);
+  assert.equal(plan.summary.exceptionUnits, 0);
+  assert.equal(plan.items[0].sku, "BUS162448TRV");
+  assert.deepEqual(plan.items[0].smartMatchModes, ["catalog-remote-id"]);
+});
+
+test("shared MPN fallback stays in review when more than one PO identity matches", () => {
+  const plan = smartPurchaseOrderAllocation([{
+    id: "line-one",
+    sourceKey: "purchase_order:po-1:line-one",
+    sku: "SUPPLIER-ONE",
+    manufacturerSku: "48-11-2442",
+    sourceAvailableQty: 2,
+  }, {
+    id: "line-two",
+    sourceKey: "purchase_order:po-1:line-two",
+    sku: "SUPPLIER-TWO",
+    manufacturerSku: "48-11-2442",
+    sourceAvailableQty: 2,
+  }], [{
+    id: "order-ambiguous-mpn",
+    items: [{ manufacturerSkus: ["48-11-2442"], quantity: 1 }],
+  }], []);
+
+  assert.equal(plan.summary.matchedUnits, 0);
+  assert.equal(plan.summary.ambiguousLines, 1);
+  assert.equal(plan.ambiguous[0].matchMode, "manufacturer-part-number");
+});
+
 test("LS-105 order 97089 matches PO 141088 after catalog UPC enrichment", () => {
   const plan = smartPurchaseOrderAllocation([{
     id: "po-141088-buy06240738",

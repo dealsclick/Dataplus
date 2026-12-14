@@ -135,7 +135,8 @@ assert.match(uiSource, /Link PO to live/);
 assert.match(uiSource, /activeEventSourceLink/);
 assert.match(uiSource, /DataPlus immediately allocates matching received inventory from the linked POs in priority order/);
 assert.match(uiSource, /received, unreserved unit\(s\) remain on/);
-assert.match(serverSource, /smartPurchaseOrderAllocation\(receivedSourceItems, eventOrders, scopedSessions\)/);
+assert.match(serverSource, /enrichLiveAllocationIdentities\(receivedSourceItems, eventOrders\)/);
+assert.match(serverSource, /smartPurchaseOrderAllocation\(allocationInput\.sourceItems, allocationInput\.orders, scopedSessions\)/);
 assert.match(serverSource, /Automatic PO allocation is available after the TikTok LIVE event ends/);
 assert.match(serverSource, /allocationMode === "live_event_source"/);
 assert.match(serverSource, /sourceReconciliation:\s*postEventPlan[\s\S]*mode: "live_event_source"/);
@@ -160,6 +161,7 @@ assert.match(serverSource, /if \(!requestedEventOrders\) await enrichLiveOrderCa
 assert.match(serverSource, /session\.scheduledEndAt \|\| session\.updatedAt \|\| session\.createdAt/);
 assert.match(serverSource, /exact-room TikTok order\(s\) checked; \$\{allocatedUnits\} unit\(s\) were allocated/);
 assert.match(serverSource, /smartPurchaseOrderAllocation\(liveSourceInput\.items, liveSourceInput\.orders/);
+assert.match(serverSource, /catalogMasterService\.readSearchIdentities[\s\S]*catalogRemoteIds: remoteIds/);
 assert.match(serverSource, /sourceRemainingUnits: Math\.max\(0, sourceAvailableUnits - sourceAllocatedUnits\)/);
 assert.match(serverSource, /sessionProfitAndLoss\(\s*nextTarget/);
 assert.match(serverSource, /sourceAvailableCost: liveSourceCost\.cost/);

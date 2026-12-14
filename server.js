@@ -14250,6 +14250,181 @@ async function liveSessionOrderFeed(session = {}, options = {}) {
   return { total: related.length, orders: related.slice(0, limit).map((order) => liveSessionOrderSummary(order, session)) };
 }
 
+function liveAllocationUnique(values = []) {
+  const seen = new Set();
+  return values.flatMap((value) => {
+    const clean = String(value || "").trim();
+    const key = clean.toLowerCase();
+    if (!clean || seen.has(key)) return [];
+    seen.add(key);
+    return [clean];
+  });
+}
+
+function liveAllocationProductExactKeys(product = {}) {
+  return liveAllocationUnique([
+    product.id,
+    product.productId,
+    product.sku,
+    product.catalogSku,
+    product.vendorSku,
+    product.sourceSku,
+    ...(Array.isArray(product.aliases) ? product.aliases.flatMap((alias) => [alias?.aliasSku, alias?.sku, alias?.value]) : []),
+    ...(Array.isArray(product.supplierSourceSkus) ? product.supplierSourceSkus.flatMap((entry) => [entry?.sourceSku, entry?.sku]) : [])
+  ]);
+}
+
+function liveAllocationProductEvidence(product = {}, remoteId = "") {
+  const orderIdentifiers = Array.isArray(product.orderIdentifiers) ? product.orderIdentifiers : [];
+  const typed = (pattern) => orderIdentifiers
+    .filter((entry) => pattern.test(String(entry?.type || "")))
+    .map((entry) => entry?.value);
+  return {
+    productIds: liveAllocationUnique([product.id, product.productId]),
+    skus: liveAllocationProductExactKeys(product),
+    remoteIds: liveAllocationUnique([remoteId]),
+    upcs: liveAllocationUnique([
+      product.upc,
+      product.upcCode,
+      product.barcode,
+      product.gtin,
+      product.ean,
+      ...typed(/upc|gtin|barcode|ean/i)
+    ]),
+    manufacturerSkus: liveAllocationUnique([
+      product.mfrPartNumber,
+      product.manufacturerPartNumber,
+      product.mpn,
+      product.manufacturerSku,
+      ...typed(/manufacturer|mpn/i)
+    ]),
+    supplierSkus: liveAllocationUnique([
+      product.sku,
+      product.catalogSku,
+      product.vendorSku,
+      product.sourceSku,
+      ...(Array.isArray(product.supplierSourceSkus) ? product.supplierSourceSkus.flatMap((entry) => [entry?.sourceSku, entry?.sku]) : []),
+      ...(Array.isArray(product.aliases) ? product.aliases.flatMap((alias) => [alias?.aliasSku, alias?.sku, alias?.value]) : [])
+    ])
+  };
+}
+
+function liveAllocationRecordKeys(record = {}) {
+  return liveAllocationUnique([
+    record.sku,
+    record.catalogSku,
+    record.originalSku,
+    record.marketplaceSku,
+    record.channelSku,
+    record.channelVariantSku,
+    record.mappedFromSku,
+    record.vendorSku,
+    record.supplierSku,
+    record.sourceSku,
+    record.catalogIdentityMatch?.catalogSku,
+    record.catalogIdentityMatch?.sourceSku,
+    ...(Array.isArray(record.catalogFamilySkus) ? record.catalogFamilySkus : [])
+  ]);
+}
+
+function liveAllocationRecordProductIds(record = {}) {
+  return liveAllocationUnique([
+    record.productId,
+    record.catalogIdentityMatch?.productId,
+    ...(Array.isArray(record.catalogFamilyProductIds) ? record.catalogFamilyProductIds : [])
+  ]);
+}
+
+async function enrichLiveAllocationIdentities(sourceItems = [], orders = []) {
+  const sourceRows = Array.isArray(sourceItems) ? sourceItems : [];
+  const orderRows = Array.isArray(orders) ? orders : [];
+  const orderLines = orderRows.flatMap((order) => Array.isArray(order.items) ? order.items : Array.isArray(order.lineItems) ? order.lineItems : []);
+  const records = [...sourceRows, ...orderLines];
+  const directProductIds = liveAllocationUnique(records.flatMap(liveAllocationRecordProductIds));
+  const skuKeys = liveAllocationUnique(records.flatMap(liveAllocationRecordKeys));
+  if (!directProductIds.length && !skuKeys.length) return { sourceItems: sourceRows, orders: orderRows };
+
+  const [directProducts, keyedProducts] = await Promise.all([
+    directProductIds.length
+      ? postgres.readProductsByKeys(directProductIds, { directProductIds: true, includeMarketplaceIds: false, includeSourceEnrichment: true })
+      : Promise.resolve([]),
+    skuKeys.length
+      ? postgres.readProductsByKeys(skuKeys, { includeMarketplaceIds: false, includeSourceEnrichment: true })
+      : Promise.resolve([])
+  ]);
+  const products = [...new Map([...directProducts, ...keyedProducts]
+    .map((product) => [String(product.id || product.productId || product.sku || ""), product])
+    .filter(([key]) => key)).values()];
+  const identities = products.length
+    ? await catalogMasterService.readSearchIdentities(
+      { tenantId: LEGACY_TENANT, companyId: LEGACY_COMPANY },
+      liveAllocationUnique(products.map((product) => product.id || product.productId))
+    )
+    : new Map();
+  const productsById = new Map();
+  const productsByKey = new Map();
+  for (const product of products) {
+    for (const productId of liveAllocationUnique([product.id, product.productId])) productsById.set(productId.toLowerCase(), product);
+    for (const key of liveAllocationProductExactKeys(product)) {
+      const normalized = key.toLowerCase();
+      const matches = productsByKey.get(normalized) || [];
+      matches.push(product);
+      productsByKey.set(normalized, matches);
+    }
+  }
+
+  const evidenceFor = (record = {}) => {
+    const candidates = new Map();
+    for (const productId of liveAllocationRecordProductIds(record)) {
+      const product = productsById.get(productId.toLowerCase());
+      if (product) candidates.set(String(product.id || product.productId || product.sku), product);
+    }
+    for (const key of liveAllocationRecordKeys(record)) {
+      for (const product of productsByKey.get(key.toLowerCase()) || []) {
+        candidates.set(String(product.id || product.productId || product.sku), product);
+      }
+    }
+    return [...candidates.values()].reduce((result, product) => {
+      const productId = String(product.id || product.productId || "");
+      const identity = identities.get(productId);
+      const evidence = liveAllocationProductEvidence(product, identity?.remoteId || "");
+      result.productIds.push(...evidence.productIds);
+      result.skus.push(...evidence.skus);
+      result.remoteIds.push(...evidence.remoteIds);
+      result.upcs.push(...evidence.upcs);
+      result.manufacturerSkus.push(...evidence.manufacturerSkus);
+      result.supplierSkus.push(...evidence.supplierSkus);
+      return result;
+    }, { productIds: [], skus: [], remoteIds: [], upcs: [], manufacturerSkus: [], supplierSkus: [] });
+  };
+
+  const enrichRecord = (record = {}, includeImportedEvidence = false) => {
+    const evidence = evidenceFor(record);
+    const importedSku = record.originalSku || record.marketplaceSku || record.channelSku || record.sku || "";
+    const imported = includeImportedEvidence ? importedOrderLineLookupValues(importedSku, record) : { upcs: [], manufacturerSkus: [], supplierSkus: [] };
+    const remoteIds = liveAllocationUnique([record.catalogRemoteId, record.remoteId, ...(Array.isArray(record.catalogRemoteIds) ? record.catalogRemoteIds : []), ...evidence.remoteIds]);
+    return {
+      ...record,
+      catalogRemoteId: String(record.catalogRemoteId || remoteIds[0] || ""),
+      catalogRemoteIds: remoteIds,
+      catalogFamilyProductIds: liveAllocationUnique([...(Array.isArray(record.catalogFamilyProductIds) ? record.catalogFamilyProductIds : []), ...evidence.productIds]),
+      catalogFamilySkus: liveAllocationUnique([...(Array.isArray(record.catalogFamilySkus) ? record.catalogFamilySkus : []), ...evidence.skus]),
+      upcs: liveAllocationUnique([...(Array.isArray(record.upcs) ? record.upcs : []), ...imported.upcs, ...evidence.upcs]),
+      manufacturerSkus: liveAllocationUnique([...(Array.isArray(record.manufacturerSkus) ? record.manufacturerSkus : []), ...imported.manufacturerSkus, ...evidence.manufacturerSkus]),
+      supplierSkus: liveAllocationUnique([...(Array.isArray(record.supplierSkus) ? record.supplierSkus : []), ...imported.supplierSkus, ...evidence.supplierSkus])
+    };
+  };
+
+  return {
+    sourceItems: sourceRows.map((item) => enrichRecord(item)),
+    orders: orderRows.map((order) => {
+      const lineKey = Array.isArray(order.items) ? "items" : Array.isArray(order.lineItems) ? "lineItems" : "items";
+      const lines = Array.isArray(order[lineKey]) ? order[lineKey] : [];
+      return { ...order, [lineKey]: lines.map((line) => enrichRecord(line, true)) };
+    })
+  };
+}
+
 async function enrichLiveOrderCatalogIdentities(orders = [], channel = "") {
   if (!Array.isArray(orders) || !orders.length) return orders;
   const db = await readDbFast({ skipInventory: true });
@@ -14309,8 +14484,19 @@ async function reconcileTikTokLiveSessionsFromOrders(options = {}) {
         ? Promise.resolve(requestedEventOrders)
         : relatedLiveSessionOrders(session, { readLimit: 50000 })
     ]);
-    sourceLinkedInputs.set(String(session.id || ""), { sourcePool, eventOrders });
+    const allocationInput = await enrichLiveAllocationIdentities(sourcePool.items, eventOrders);
+    sourceLinkedInputs.set(String(session.id || ""), {
+      sourcePool: { ...sourcePool, items: allocationInput.sourceItems },
+      eventOrders: allocationInput.orders
+    });
   }));
+  if (sourceLinkedInputs.size) {
+    const enrichedOrders = new Map([...sourceLinkedInputs.values()]
+      .flatMap((input) => input.eventOrders || [])
+      .map((order) => [stableLiveOrderKey(order), order])
+      .filter(([key]) => key));
+    liveOrders = liveOrders.map((order) => enrichedOrders.get(stableLiveOrderKey(order)) || order);
+  }
   const mutation = await postgres.mutateLiveSessionsAtomically((sessions) => {
     const scopedIds = new Set(scopedSessions.map((session) => String(session.id || "")));
     let workingSessions = sessions;
@@ -65572,7 +65758,8 @@ async function handleApi(req, res) {
           sourceAvailableQty: Math.max(0, Number(item.receivedQty || 0)),
           requestedQty: 0
         }));
-        smartAllocation = liveSessionLedger.smartPurchaseOrderAllocation(receivedSourceItems, eventOrders, scopedSessions);
+        const allocationInput = await enrichLiveAllocationIdentities(receivedSourceItems, eventOrders);
+        smartAllocation = liveSessionLedger.smartPurchaseOrderAllocation(allocationInput.sourceItems, allocationInput.orders, scopedSessions);
       }
     } else if (sourceType === "warehouse_audit") {
       const audit = prefetchedSourceRecord;
@@ -66063,10 +66250,11 @@ async function handleApi(req, res) {
           const sourcePool = await liveSessionPurchaseOrderPool(target);
           if (!sourcePool.items.length) return sendJson(res, 409, { error: "The linked purchase orders for this TikTok LIVE session could not be found." });
           const eventOrders = await relatedLiveSessionOrders(target, { readLimit: 50000 });
+          const allocationInput = await enrichLiveAllocationIdentities(sourcePool.items, eventOrders);
           liveSourceInput = {
-            items: sourcePool.items,
+            items: allocationInput.sourceItems,
             links: sourcePool.links,
-            orders: eventOrders
+            orders: allocationInput.orders
           };
         }
       }
@@ -66770,6 +66958,11 @@ async function handleApi(req, res) {
         const eventSummary = tiktokLiveEventSummary(activeSourceEvent, []);
         if (eventSummary.status !== "live") return sendJson(res, 409, { error: "This TikTok LIVE is no longer active. Refresh the event and use post-event PO reconciliation." });
       }
+      if (postEventAllocation) {
+        const allocationInput = await enrichLiveAllocationIdentities(sourceItems, postEventOrders);
+        sourceItems = allocationInput.sourceItems;
+        postEventOrders = allocationInput.orders;
+      }
     } else if (sourceType === "warehouse_audit") {
       const audit = await postgres.readWarehouseAudit(sourceId);
       if (!audit) return sendJson(res, 404, { error: "Warehouse audit not found." });
@@ -66825,7 +67018,7 @@ async function handleApi(req, res) {
         postEventPlan = liveSessionLedger.smartPurchaseOrderAllocation(sourceItems, postEventOrders, scoped);
         resolvedItems = postEventPlan.items;
         if (!postEventPlan.summary.orderCount) throw Object.assign(new Error("No imported TikTok orders are attributed to this ended LIVE event yet. Sync orders and try again."), { statusCode: 409 });
-        if (!resolvedItems.length) throw Object.assign(new Error("None of the ended LIVE event items matched this PO by UPC, MPN, or supplier SKU."), { statusCode: 409 });
+        if (!resolvedItems.length) throw Object.assign(new Error("None of the ended LIVE event items matched this PO by confirmed DP Remote ID, UPC, MPN, or supplier SKU."), { statusCode: 409 });
       }
       if (sourceType === "previous_session") {
         const canonicalSource = canonicalLiveSessionReference(sourceId).toLowerCase();
@@ -67328,21 +67521,27 @@ async function handleApi(req, res) {
     const sourceMode = String(body.mode || body.action || "replace").trim().toLowerCase() === "add" ? "add" : "replace";
     const sourceId = String(body.sourceId || body.purchaseOrderId || body.poNumber || "").trim();
     if (!sourceId) return sendJson(res, 400, { error: "Enter the purchase order number or ID." });
-    const [po, db] = await Promise.all([
+    const [po, db, existingSessions] = await Promise.all([
       postgres.readPurchaseOrderByKey(sourceId),
-      readDbFast({ skipInventory: true })
+      readDbFast({ skipInventory: true }),
+      postgres.readEntityDocumentCollectionFast("liveSessions")
     ]);
     if (!po) return sendJson(res, 404, { error: "Purchase order not found." });
     if (String(po.fulfillmentMode || "").toLowerCase() === "dropship_per_order" || po.directToCustomer === true) {
       return sendJson(res, 409, { error: "A direct-to-customer PO cannot supply a warehouse live session." });
     }
-    const sourceItems = (po.items || []).map((line, index) => liveSessionItemFromPurchaseOrderLine(po, line, index, new Map()));
+    const canonicalKey = canonicalLiveSessionReference(key).toLowerCase();
+    const existingTarget = liveSessionRecordForKey(existingSessions, scope, key);
+    if (!existingTarget) return sendJson(res, 404, { error: "Live session not found." });
+    let sourceItems = (po.items || []).map((line, index) => liveSessionItemFromPurchaseOrderLine(po, line, index, new Map()));
     if (!sourceItems.length) return sendJson(res, 409, { error: "The replacement purchase order has no usable item lines." });
+    const relinkIdentityInput = await enrichLiveAllocationIdentities(sourceItems, [{ items: existingTarget.items || [] }]);
+    sourceItems = relinkIdentityInput.sourceItems;
+    const currentIdentityById = new Map((relinkIdentityInput.orders[0]?.items || []).map((item, index) => [String(item.id || `line:${index}`), item]));
     const warehouse = (db.warehouses || []).find((row) => String(row.id || "") === String(po.warehouseId || "")) || null;
     if (po.warehouseId && !warehouse) return sendJson(res, 409, { error: "The replacement purchase order is not assigned to an available physical warehouse." });
     const actor = String(authUser?.name || authUser?.username || authUser?.email || body.user || "DataPlus user");
     const changedAt = new Date().toISOString();
-    const canonicalKey = canonicalLiveSessionReference(key).toLowerCase();
     const mutation = await postgres.mutateLiveSessionsAtomically((sessions) => {
       const scoped = liveSessionRowsForScope(sessions, scope);
       const target = scoped.find((session) => String(session.id || "").toLowerCase() === key.toLowerCase()
@@ -67417,7 +67616,24 @@ async function handleApi(req, res) {
           result: { session: next, added: true }
         };
       }
-      const relinked = liveSessionLedger.relinkSessionToPurchaseOrder(target, sourceItems, scoped, {
+      const targetWithIdentity = {
+        ...target,
+        items: (target.items || []).map((item, index) => {
+          const evidence = currentIdentityById.get(String(item.id || `line:${index}`));
+          if (!evidence) return item;
+          return {
+            ...item,
+            catalogRemoteId: evidence.catalogRemoteId || item.catalogRemoteId || "",
+            catalogRemoteIds: evidence.catalogRemoteIds || item.catalogRemoteIds || [],
+            catalogFamilyProductIds: evidence.catalogFamilyProductIds || item.catalogFamilyProductIds || [],
+            catalogFamilySkus: evidence.catalogFamilySkus || item.catalogFamilySkus || [],
+            upcs: evidence.upcs || item.upcs || [],
+            manufacturerSkus: evidence.manufacturerSkus || item.manufacturerSkus || [],
+            supplierSkus: evidence.supplierSkus || item.supplierSkus || []
+          };
+        })
+      };
+      const relinked = liveSessionLedger.relinkSessionToPurchaseOrder(targetWithIdentity, sourceItems, scoped, {
         id: po.id,
         number: po.poNumber || po.id,
         label: `Purchase order ${po.poNumber || po.id}`,
@@ -67468,7 +67684,7 @@ async function handleApi(req, res) {
       message: mutation?.result?.added
         ? `${po.poNumber || po.id} was added to ${updated?.sessionNumber || "the live session"}. Existing TikTok orders are being matched in the background; new imports will use its received inventory after earlier linked POs.`
         : reconciliationQueued
-          ? `${updated?.sessionNumber || "Live session"} now uses ${po.poNumber || po.id}. The PO link is saved and TikTok orders are being matched in the background by UPC, MPN, then supplier SKU.`
+          ? `${updated?.sessionNumber || "Live session"} now uses ${po.poNumber || po.id}. The PO link is saved and TikTok orders are being matched in the background by confirmed DP Remote ID, UPC, MPN, then supplier SKU.`
           : `${updated?.sessionNumber || "Live session"} now uses ${po.poNumber || po.id}. Inventory was re-reserved from that PO.`
     });
   }
