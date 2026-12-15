@@ -248,6 +248,14 @@ Operational jobs are stored in `operations_jobs` with artifacts in `operation_ar
 
 Use `GET /api/system/readiness` to confirm Postgres source-of-truth health, row counts, job mode, quality snapshot size, Shopify status rows, and API log retention. Use Jobs > Backup Postgres to create a background backup of operational tables. By default the huge source catalog tables are skipped; turn on `DATAPLUS_BACKUP_INCLUDE_SOURCE_CATALOG=true` or the matching system setting only when you want a full source-catalog backup too.
 
+### Nightly database backups
+
+The full nightly backup runs on the production host at 07:15 UTC. Install `scripts/backup-postgres.sh` as `/usr/local/sbin/dataplus-backup-postgres` and `scripts/dataplus-postgres-backup.cron` as `/etc/cron.d/dataplus-postgres-backup`. Check `backups/backup.log` for the run ID, phase and result. The midnight New York check reports less than 40 GiB free or no completed backup in 24 hours via `journalctl -t dataplus-postgres-backup`.
+
+The job shares the deployment lock, reserves 20 GiB and streams directly to a private partial file on the backup disk. It decodes the entire archive with `pg_restore` to a null output and computes a SHA-256 checksum before publishing. Retention keeps three completed pairs by default. Failed runs remove their own fragments. After a hard interruption, the next check or backup reclaims abandoned fragments only while it holds the lock. Supplier recovery is restricted to a tagged session holding the rebuild advisory lock. The separate Jobs backup cleans up its own new export directory on failure.
+
+Use `scripts/test-backup-postgres.sh` inside a disposable PostgreSQL 18 instance for failure, interruption, disk reserve, retention and restore tests. Run `node scripts/test-backup-recovery.cjs` with `DATAPLUS_TEST_DATABASE_URL` pointing to an isolated local database ending in `_backup_guard_test` to test session protection and Jobs backup cleanup.
+
 For long-running production work, switch Jobs > Job runner to `External worker`, then run:
 
 ```powershell

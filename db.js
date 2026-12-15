@@ -5,6 +5,7 @@ const brandAliases = require("./lib/catalog-brand-aliases");
 const { sourcePriceFloors } = require("./lib/product-price-floors");
 const crypto = require("crypto");
 const fs = require("fs");
+const { pipeline } = require("node:stream/promises");
 const path = require("path");
 const zlib = require("zlib");
 const { isDataWarehouseLocation, withDataWarehouseStock } = require("./lib/inventory-locations");
@@ -8334,17 +8335,30 @@ function vendorCatalogWhere(options = {}) {
   };
 }
 
+const SUPPLIER_REBUILD_OWNER = "dataplus-supplier-coverage-rebuild";
+
 async function terminateStaleSupplierCoverageQueries({ minimumAgeMinutes = 10 } = {}) {
   const catalogPool = getPool();
   if (!catalogPool) return { enabled: false, terminated: 0, pids: [] };
   const ageMinutes = Math.max(1, Math.min(1440, Number(minimumAgeMinutes) || 10));
   const result = await catalogPool.query(`
-    select pid, pg_terminate_backend(pid) as terminated
-    from pg_stat_activity
-    where pid <> pg_backend_pid()
-      and datname = current_database()
-      and state <> 'idle'
-      and coalesce(xact_start, query_start) < now() - ($1::text || ' minutes')::interval
+    select a.pid, pg_terminate_backend(a.pid) as terminated
+    from pg_stat_activity a
+    where a.pid <> pg_backend_pid()
+      and a.datname = current_database()
+      and a.backend_type = 'client backend'
+      and a.application_name = $2
+      and a.state <> 'idle'
+      and a.query_start < now() - ($1::text || ' minutes')::interval
+      and a.query !~* '^[[:space:]]*copy[[:space:]]'
+      -- A full backup reads these same tables. Only the tagged rebuild
+      -- connection holding our single-bigint advisory lock can be recovered.
+      and exists (
+        select 1 from pg_locks l
+        where l.pid = a.pid and l.database = a.datid and l.locktype = 'advisory'
+          and l.granted and l.mode = 'ExclusiveLock' and l.objsubid = 1
+          and ((l.classid::bigint << 32) | l.objid::bigint) = hashtext($2)::bigint
+      )
       and (
         query ilike '%vendor_supplier_coverage_next%'
         or query ilike '%product_supplier_links_next%'
@@ -8353,7 +8367,7 @@ async function terminateStaleSupplierCoverageQueries({ minimumAgeMinutes = 10 } 
         or query ilike '%supplier_coverage_link_stage%'
         or (query ilike '%supplier_match_reviews%' and query ilike '%linked-vendor-sku%')
       )
-  `, [String(ageMinutes)]);
+  `, [String(ageMinutes), SUPPLIER_REBUILD_OWNER]);
   const terminated = result.rows.filter((row) => row.terminated);
   return {
     enabled: true,
@@ -8373,7 +8387,7 @@ async function refreshVendorSupplierCoverage({ onProgress, isCanceled, runId } =
   const keyBatchSize = Math.max(100, Math.min(25000, Number(process.env.SUPPLIER_COVERAGE_KEY_BATCH_SIZE) || 5000));
   const batchTimeoutMs = Math.max(30000, Math.min(900000, Number(process.env.SUPPLIER_COVERAGE_BATCH_TIMEOUT_MS) || 300000));
   const maxIdentityMatches = Math.max(10, Math.min(10000, Number(process.env.SUPPLIER_COVERAGE_MAX_IDENTITY_MATCHES) || 250));
-  const lockName = "dataplus-supplier-coverage-rebuild";
+  const lockName = SUPPLIER_REBUILD_OWNER;
   const vendorBarcodeValueSql = "coalesce(nullif(trim(item.barcode), ''), nullif(trim(item.raw ->> 'upc'), ''), nullif(trim(item.raw ->> 'gtin'), ''), nullif(trim(item.raw ->> 'upcCode'), ''), '')";
   const productBarcodeValueSql = "coalesce(nullif(trim(product.barcode), ''), nullif(trim(product.raw ->> 'upc'), ''), nullif(trim(product.raw ->> 'gtin'), ''), nullif(trim(product.raw ->> 'upcCode'), ''), '')";
   const validVendorBarcodeSql = `lower(trim(${vendorBarcodeValueSql})) not in ('0', '0.0', 'n', 'na', 'n/a', 'none', 'null', 'unknown') and ${canonicalSupplierBarcodeSql(vendorBarcodeValueSql)} !~ '^0+$'`;
@@ -8420,6 +8434,7 @@ async function refreshVendorSupplierCoverage({ onProgress, isCanceled, runId } =
     const lockResult = await client.query("select pg_try_advisory_lock(hashtext($1)) as locked", [lockName]);
     ownsLock = lockResult.rows[0]?.locked === true;
     if (!ownsLock) throw new Error("Another supplier coverage rebuild is already active.");
+    await client.query("select set_config('application_name', $1, false)", [lockName]);
     await client.query("set lock_timeout to '30s'");
     await client.query(`set statement_timeout to '${batchTimeoutMs}ms'`);
 
@@ -9121,7 +9136,8 @@ async function refreshVendorSupplierCoverage({ onProgress, isCanceled, runId } =
   } finally {
     await rollback();
     if (ownsLock) await client.query("select pg_advisory_unlock(hashtext($1))", [lockName]).catch(() => {});
-    client.release();
+    // Never return the rebuild session's tag or timeout overrides to the pool.
+    client.release(ownsLock);
   }
 }
 
@@ -18747,29 +18763,24 @@ async function writeTableBackup({ table, outputDir, pageSize = 5000, onProgress,
   const totalRows = await countTableRows(safeTable);
   const fileName = `${safeTable}.jsonl.gz`;
   const filePath = path.join(outputDir, fileName);
-  const gzip = zlib.createGzip();
-  const stream = fs.createWriteStream(filePath);
-  gzip.pipe(stream);
   let written = 0;
   const batchSize = Math.max(100, Math.min(20000, Number(pageSize || 5000)));
-  for (let offset = 0; offset < totalRows || (totalRows === 0 && offset === 0); offset += batchSize) {
-    if (typeof isCanceled === "function" && isCanceled()) throw new Error("Backup job canceled.");
-    const result = await client.query(
-      `select row_to_json(t)::text as row_json from (select * from ${safeTable} offset $1 limit $2) t`,
-      [offset, batchSize]
-    );
-    if (!result.rows.length) break;
-    for (const row of result.rows) gzip.write(`${row.row_json}\n`);
-    written += result.rows.length;
-    if (typeof onProgress === "function") onProgress({ table: safeTable, tableRows: written, tableTotal: totalRows });
-    if (result.rows.length < batchSize) break;
+  async function* records() {
+    for (let offset = 0; offset < totalRows || offset === 0; offset += batchSize) {
+      if (typeof isCanceled === "function" && isCanceled()) throw new Error("Backup job canceled.");
+      const result = await client.query(
+        `select row_to_json(t)::text as row_json from (select * from ${safeTable} offset $1 limit $2) t`,
+        [offset, batchSize]
+      );
+      if (!result.rows.length) break;
+      for (const row of result.rows) yield `${row.row_json}\n`;
+      written += result.rows.length;
+      if (typeof onProgress === "function") onProgress({ table: safeTable, tableRows: written, tableTotal: totalRows });
+      if (result.rows.length < batchSize) break;
+    }
   }
-  await new Promise((resolve, reject) => {
-    stream.on("finish", resolve);
-    stream.on("error", reject);
-    gzip.on("error", reject);
-    gzip.end();
-  });
+  // Propagate disk errors and close both streams before cleaning up a failed job.
+  await pipeline(records(), zlib.createGzip(), fs.createWriteStream(filePath, { flags: "wx" }));
   const stat = fs.statSync(filePath);
   return { table: safeTable, rows: written, fileName, filePath, byteSize: stat.size };
 }
@@ -18779,9 +18790,24 @@ async function createPostgresBackup({ outputDir, includeSourceCatalog = false, p
   if (!client) throw new Error("Postgres is not configured.");
   await initRelationalSchema();
   const backupId = crypto.randomUUID();
-  const rootDir = outputDir || path.join(process.cwd(), "data", "backups");
+  const rootDir = path.resolve(outputDir || path.join(process.cwd(), "data", "backups"));
   const backupDir = path.join(rootDir, `dataplus-postgres-${new Date().toISOString().replace(/[:.]/g, "-")}-${backupId.slice(0, 8)}`);
-  fs.mkdirSync(backupDir, { recursive: true });
+  await fs.promises.mkdir(rootDir, { recursive: true });
+  // Exclusive creation means this invocation can never clean a pre-existing backup.
+  await fs.promises.mkdir(backupDir, { mode: 0o700 });
+  try {
+    return await writePostgresBackup({ client, backupId, backupDir, includeSourceCatalog, pageSize, onProgress, isCanceled });
+  } catch (error) {
+    if (path.dirname(backupDir) === rootDir) {
+      await fs.promises.rm(backupDir, { recursive: true, force: true }).catch(cleanupError => {
+        console.error("Unable to remove incomplete backup", backupDir, cleanupError.message);
+      });
+    }
+    throw error;
+  }
+}
+
+async function writePostgresBackup({ client, backupId, backupDir, includeSourceCatalog, pageSize, onProgress, isCanceled }) {
   const tables = [...BACKUP_CORE_TABLES, ...(includeSourceCatalog ? BACKUP_LARGE_TABLES : [])];
   const totals = [];
   let totalRows = 0;

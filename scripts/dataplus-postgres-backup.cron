@@ -1,0 +1,4 @@
+# Production host runs on UTC. The backup starts at 2:15 AM ET in winter and 3:15 AM ET in summer.
+15 7 * * * root DATAPLUS_APP_DIR=/root/dataplus /usr/local/sbin/dataplus-backup-postgres >> /root/dataplus/backups/backup.log 2>&1
+# Both UTC offsets cover New York, and the local-hour guard selects exactly one.
+0 4,5 * * * root if [ "$(TZ=America/New_York date +\%H)" = 00 ]; then DATAPLUS_APP_DIR=/root/dataplus /usr/local/sbin/dataplus-backup-postgres --check >> /root/dataplus/backups/backup.log 2>&1; fi
