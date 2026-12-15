@@ -608,6 +608,62 @@ test("grouped conversion previews, resumes, and preserves supplier, order and li
     assert.equal(held.standaloneReviewMembers,121);
     assert.deepEqual(held.review.map(row=>row.reason),["identifier-group-too-large"]);
     assert.equal(new Set(held.assignments.map(([,remoteId])=>remoteId)).size,121);
+
+    // Two UPC merges in one transaction, one linked higher-number ID and
+    // a deferred MPN fallback. A stale manifest cannot redirect a new ID.
+    const {indexRows} = require("./plan-catalog-remote-ids.cjs");
+    const source = [
+      ["ra", "M-A", "042100005264"], ["rb", "M-B", "42100005264"],
+      ["rc", "M-C", "049000028911"], ["rd", "M-D", "049000028911"], ["re", "M-C", null],
+    ];
+    for (const [key] of source) await feed([[key,null,null]]);
+    const originals = Object.fromEntries(await Promise.all(source.map(async ([key]) => [key,await id(key)])));
+    const snapshotIndex = indexRows();
+    snapshotIndex.add(["start","start"]);
+    snapshotIndex.add(["s","rb"]);
+    for (const [key, part, barcode] of source) {
+      await pool.query("update products set barcode=$2,mfr_part_number=$3,title='Replacement cartridge 203' where product_id=$1",[key,barcode,part]);
+      snapshotIndex.add(["p",key,key,barcode,part]);
+      snapshotIndex.add(["g",key,originals[key],1]);
+      snapshotIndex.add(["m",key,key,1,0]);
+    }
+    snapshotIndex.add(["end","end"]);
+    const files = { upc: [], mpn: [] };
+    const summary = snapshotIndex.finish((lane, group) => files[lane].push(group));
+    assert.equal(summary.ready.upc.redirects,2);
+    assert.equal(summary.ready.mpn.redirects,1);
+    assert.equal(files.upc[0].keep,originals.rb);
+    const options = { lane: "upc", runId: "a".repeat(64), apply: true };
+    const preview = await conversion.reconcileReviewed(files.upc,{lane:"upc"});
+    assert.equal(preview.groups,1);
+    assert.equal(preview.held.length,1);
+    assert.equal(await id("rd"),originals.rd);
+    // Mirror the mapping detected by the offline preview.
+    await service.saveMerchantSku(scope, {id:"rb",sku:"rb"}, "ebay-live",
+      {merchantSku:"rb",status:"live",unitsPerPack:1,remoteIds:{listingId:"456789123"}}, "seed");
+    const beforeListings = await snapshot("catalog_listing_shadows");
+    const tampered = structuredClone(files.upc);
+    tampered[0].members[0][1] = "changed";
+    tampered[1].members[0][5] = "changed";
+    assert.equal((await conversion.reconcileReviewed(tampered,options)).held.length,2);
+    await assert.rejects(conversion.reconcileReviewed([files.upc[0],files.upc[0]],options),/overlapping/);
+    const result = await conversion.reconcileReviewed(files.upc,options);
+    assert.equal(result.redirectedMasters,2);
+    assert.equal(result.movedMembers,2);
+    assert.equal(await id("ra"),originals.rb);
+    assert.equal(await id("rd"),originals.rc);
+    assert.equal(await id("re"),originals.re);
+    assert.equal((await conversion.reconcileReviewed(files.upc,options)).already,2);
+    assert.equal((await conversion.reconcileReviewed(files.mpn,{...options,lane:"mpn"})).held[0].reason,"unconfirmed-mpn");
+    const { descriptionProof } = require("../lib/catalog-remote-id-conversion");
+    assert.equal(descriptionProof("Replacement"), "");
+    assert.notEqual(descriptionProof("Replacement cartridge 1/2"),descriptionProof("Replacement cartridge 12"));
+    files.mpn[0].proof = descriptionProof("Replacement cartridge 203");
+    assert.equal((await conversion.reconcileReviewed(files.mpn,{...options,lane:"mpn"})).redirectedMasters,1);
+    assert.equal(await id("re"),originals.rc);
+    assert.equal((await service.lookup(scope,{masterSku:originals.ra})).masterSku,originals.rb);
+    assert.deepEqual(await snapshot("catalog_listing_shadows"),beforeListings);
+    assert.equal((await pool.query("select 1 from catalog_master_events where detail->>'runId'=$1",[options.runId])).rowCount,6);
   } finally {
     await pool.end();
     await admin.query("drop schema " + schema + " cascade");

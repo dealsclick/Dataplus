@@ -79,6 +79,21 @@ npm run catalog:remote-id-conversion -- --reconcile-existing --sku BUS495-49-22-
 
 After reviewing the preview, repeat the same scoped command with `--apply --confirm RECONCILE-DP-REMOTE-IDS`. Reconciliation only moves complete, confirmed groups. It preserves the sole mapped DP number or otherwise the lowest DP number, records an audit event on each affected ID, and keeps the previous numbers as redirects. It skips conflicting marketplace mappings, incomplete groups, rejections and ambiguous matches. Reconciliation creates no products, channel mappings or new DP numbers.
 
+### Consolidating the full catalog
+
+The maintenance scripts compare most records off the database host. They never upload products to channels and leave order lines, PO receipts, inventory, supplier SKUs, prices and marketplace SKU strings intact. One active ID survives. Old numbers stay searchable through redirects.
+
+1. Use a consistent read-only snapshot. Run `psql -X -Atq -v ON_ERROR_STOP=1 -f scripts/catalog-remote-id-snapshot.sql` against the operational catalog, saving stdout as UTF-8 JSON Lines. A gzip stream also works. Keep identifiers under ignored, access-controlled storage. Verify the transferred bytes by checksum.
+2. On a machine with adequate memory run `node --max-old-space-size=20000 scripts/plan-catalog-remote-ids.cjs catalog.jsonl outputs/plan`. Use a fresh directory. Review `summary.json`, `upc.jsonl` and `review.jsonl`. The preview covers all product statuses. Each member tuple contains product ID, source SKU, current DP number, primary flag, normalized GTIN and normalized MPN. Missing IDs are listed separately. Each UPC group is evaluated once. The second pass expects the survivor and primary from the first pass.
+3. For missing barcodes run `scripts/catalog-remote-id-descriptions.sql` with the same psql flags, then `node scripts/confirm-catalog-mpn.cjs outputs/plan descriptions.jsonl`. An identical MPN can occur on unrelated products. This bulk pass requires every member to have the same descriptive title after whitespace and case normalization. Punctuation, sizes and numbers remain significant. Review `confirmed-mpn.json` and `review-mpn.jsonl`. Title text cannot link products by itself. The extra check applies only to consolidation of existing IDs.
+4. Start with a small live **preview** using the exact file and its SHA-256. After checking the output, repeat with `--apply --confirm RECONCILE-DP-REMOTE-IDS`. Complete the UPC pass before using `--lane mpn` with `confirmed-mpn.jsonl` and its own hash. Keep the JSON Lines log for each invocation.
+
+```sh
+node scripts/reconcile-catalog-remote-ids.cjs --file outputs/plan/upc.jsonl --sha256 "$REVIEWED_SHA256" --lane upc --limit 50
+```
+
+The maintenance process holds a single-writer advisory lock. Each transaction checks membership, the winner, the original source identifiers, previous reviews and marketplace dependencies again. It locks source rows and memberships before writing. Changed or unsafe groups are reported in `held`. Re-preview them from a fresh snapshot. One audit event per affected number records the file hash as `runId`, original master, original match basis and primary flags. No ID is deleted or reissued. Stop between checkpoints or resume with `--after N` using the last committed group count from the same file. A repeated batch skips completed groups. The file volume needs 6 GiB free for apply. Check PostgreSQL disk capacity separately if it uses a different volume. Use `--rows` (120–500) and `--pause-ms` to tune load.
+
 PostgreSQL Datadump discovery writes Remote ID membership with each imported product, including inactive and discontinued records accepted by discovery. Existing IDs stay attached when later feeds update commercial data. See [Datadump supplier discovery](datadump-supplier-discovery.md) for the details reported by the import job.
 
 Catalog > Products exports the source SKU and `Remote_ID` on each row. Platform fields such as `Ebay_merchant_sku` and `Temu_merchant_sku` use verified live listings from active channel accounts. With multiple listings on a platform, the CSV cell contains a JSON list of account IDs, account names, Merchant SKUs, and units per sale. The product's account-level Merchant SKU export provides dedicated account columns or one row per listing.

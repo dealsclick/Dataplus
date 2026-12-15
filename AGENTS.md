@@ -134,6 +134,8 @@ The catalog is the approved operational product system. A product can have sourc
 
 ### Product identity and supplier matching
 
+For consolidation of existing DP numbers, see `docs/catalog-master-products.md`. Preview the entire membership and verify the reviewed file hash. Process confirmed UPC groups first. The separate missing-barcode pass for existing IDs checks exact normalized MPN and descriptive title. Preserve source SKUs, order history, receipts, channel mappings and redirects. Keep conflicts for review. Run `scripts/test-catalog-master-products.cjs` with an isolated local `CATALOG_MASTER_TEST_DATABASE_URL` ending in `_catalog_master_test`.
+
 Match and retain supplier coverage in this order:
 
 1. Exact UPC/GTIN/identifier match.
