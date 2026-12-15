@@ -382,7 +382,7 @@ test("master membership merges safely and channel accounts retain separate Merch
 });
 
 
-const { canonicalCatalogGtin, createCatalogRemoteIdConversion } = require("../lib/catalog-remote-id-conversion");
+const { canonicalCatalogGtin, createCatalogRemoteIdConversion, assignProductRemoteIds } = require("../lib/catalog-remote-id-conversion");
 
 test("catalog conversion compares check-digit-valid GTINs without losing package identity", () => {
   assert.equal(canonicalCatalogGtin("030-772 082850"), "00030772082850");
@@ -452,14 +452,14 @@ test("grouped conversion previews, resumes, and preserves supplier, order and li
     assert.equal(initial.after,"p01");
     assert.equal(initial.through,"p25");
     assert.equal(initial.newMasters,0);
-    assert.equal(initial.newMembers,1);
+    assert.equal(initial.newMembers,2);
     assert.equal(previewBatches.length,1);
     assert.equal(await service.lookup(scope,{ productId:"p11" }),null);
 
     const first = await conversion.run({ apply:true,activeOnly:true,limit:1,batchSize:1 });
-    assert.equal(first.newMembers,1);
+    assert.equal(first.newMembers,2);
     assert.deepEqual(await service.lookup(scope,{ productId:"p11" }),{ masterSku:existing.masterSku });
-    assert.deepEqual((await service.readSupplierGroup(scope,"p11")).members.map(row => row.uomQty),[12,1]);
+    assert.deepEqual((await service.readSupplierGroup(scope,"p11")).members.map(row => row.uomQty),[12,1,1]);
     const next = [];
     const finish = await conversion.run({ apply:true,activeOnly:true,through:first.through,after:first.after,batchSize:3,onBatch: batch => next.push(batch) });
     assert.equal(finish.complete,true);
@@ -468,7 +468,7 @@ test("grouped conversion previews, resumes, and preserves supplier, order and li
     assert.equal(await service.lookup(scope,{ productId:"p09" }),null);
     assert.equal(await service.lookup(scope,{ productId:"p25" }),null);
     assert.equal(await service.lookup(scope,{ productId:"p16" }),null);
-    assert.notDeepEqual(await service.lookup(scope,{productId:"p02"}),await service.lookup(scope,{productId:"p01"}));
+    assert.deepEqual(await service.lookup(scope,{productId:"p02"}),await service.lookup(scope,{productId:"p01"}));
     assert.notDeepEqual(await service.lookup(scope,{productId:"p03"}),await service.lookup(scope,{productId:"p13"}));
     assert.notDeepEqual(await service.lookup(scope,{productId:"p10"}),await service.lookup(scope,{productId:"p20"}));
     assert.deepEqual(await service.lookup(scope,{productId:"p04"}),await service.lookup(scope,{productId:"p14"}));
@@ -516,13 +516,98 @@ test("grouped conversion previews, resumes, and preserves supplier, order and li
     assert.equal((await service.readExportIdentities(scope,["p08","p27"])).get("p08").catalogRemoteId,existing.masterSku);
     assert.equal((await conversion.run({ apply:true,archivedOnly:true,unassignedOnly:true })).newMembers,0);
     const allStatuses = await conversion.run({ apply:true,unassignedOnly:true,batchSize:3 });
-    assert.equal(allStatuses.newMembers,3);
-    assert.equal(allStatuses.standaloneReviewMembers,3);
-    for (const id of ["p06","p16","p25"]) assert.match((await service.lookup(scope,{ productId:id })).masterSku,/^DP\d+$/);
+    assert.equal(allStatuses.newMembers,4);
+    assert.equal(allStatuses.standaloneReviewMembers,4);
+    for (const id of ["p06","p07","p16","p25"]) assert.match((await service.lookup(scope,{ productId:id })).masterSku,/^DP\d+$/);
     assert.notDeepEqual(await service.lookup(scope,{ productId:"p06" }),await service.lookup(scope,{ productId:"p16" }));
     assert.deepEqual(await snapshot("products"),beforeArchived);
     assert.deepEqual(await snapshot("order_line_items"),beforeArchivedOrders);
     assert.deepEqual(await snapshot("catalog_listing_shadows"),beforeArchivedListings);
+
+    // Recreate a seven-member UPC group plus a singleton assigned before
+    // the UPC-only rule. Reconciliation should change one membership only.
+    const skus = ["BUS197386TRV","BUS004417337RZ","BUS12197DIB","BUS44314656MSC","BUS49221105MIL","BUSMIL49221105MAR","BUY06241097"];
+    for (const [i, sku] of skus.entries()) {
+      await insert(["u"+i,sku,"Vendor "+i,i === 2 ? null : "49-22-1105",["45242343560","045242343560","00045242343560"][i%3],"EA",1,true,false]);
+    }
+    const id = productId => service.lookup(scope,{productId}).then(row => row?.masterSku);
+    await conversion.run({apply:true,skus:[skus[0]]});
+    const survivor = await id("u0");
+    for (const i of skus.keys()) assert.equal(await id("u"+i),survivor);
+    const ors = "BUS495-49-22-1105ESB";
+    await insert(["ors",ors,"ORS NASCO","495-49-22-1105",null,"EA",1,true,false]);
+    await conversion.run({apply:true,skus:[ors]});
+    const redirect = await id("ors");
+    assert.notEqual(redirect,survivor);
+    await pool.query("update products set barcode='45242343560' where product_id='ors'");
+    const beforeMerge = await snapshot("products");
+    const batches = [];
+    const args = {skus:[ors],reconcileExisting:true};
+    const proposed = await conversion.run({...args,onBatch:batch=>batches.push(...batch.merges)});
+    assert.equal(proposed.redirectedMasters,1);
+    assert.equal(proposed.movedMembers,1);
+    assert.deepEqual(batches,[{upc:"00045242343560",mpn:"",keep:survivor,redirect:[redirect],movedSkus:[ors]}]);
+    assert.equal(await id("ors"),redirect,"preview cannot move members");
+    await pool.query("insert into catalog_master_match_reviews(tenant_id,review_id,product_a_id,product_b_id,match_basis,status) values($1,'block','ors','u4','exact-upc','rejected')",[scope.tenantId]);
+    assert.equal((await conversion.run({...args,apply:true})).reviewGroups,1);
+    assert.equal(await id("ors"),redirect);
+    await pool.query("delete from catalog_master_match_reviews where review_id='block'");
+    assert.equal((await conversion.run({...args,apply:true})).movedMembers,1);
+    assert.equal((await conversion.run({...args,apply:true})).movedMembers,0);
+    assert.equal(await id("ors"),survivor);
+    assert.equal((await service.lookup(scope,{masterSku:redirect})).masterSku,survivor);
+    const updatedGroup = await service.readSupplierGroup(scope,"ors");
+    assert.equal(updatedGroup.members.length,8);
+    assert.equal(updatedGroup.members.filter(m=>m.primary).length,1);
+    assert.equal(updatedGroup.members.find(m=>m.productId==="ors").matchBasis,"exact-upc");
+    assert.deepEqual(await snapshot("products"),beforeMerge);
+    assert.deepEqual(await snapshot("order_line_items"),ordersBefore);
+    assert.deepEqual(await snapshot("catalog_listing_shadows"),listingsBefore);
+    assert.equal((await pool.query("select 1 from catalog_master_events where action='remote_ids_reconciled'")).rowCount,2);
+
+    // Simulate individual feed inserts in both directions. Stored barcode
+    // evidence must remain empty even when a fallback resolved to a UPC.
+    const feed = async rows => {
+      const client = await pool.connect();
+      try {
+        await client.query("begin");
+        for (const [key,mpn,barcode] of rows) await client.query(
+          "insert into products(product_id,sku,mfr_part_number,barcode) values ($1,$1,$2,$3)",[key,mpn,barcode]);
+        const report = await assignProductRemoteIds(client,rows.map(row=>row[0]),{datadump:true});
+        await client.query("commit");
+        return report;
+      } catch (e) {
+        await client.query("rollback");
+        throw e;
+      } finally { client.release(); }
+    };
+    await feed([["prefixed","NEW-49-22-1105","045242343560"],["fallback","49 22/1105","  "]]);
+    assert.equal(await id("prefixed"),survivor);
+    assert.equal(await id("fallback"),survivor);
+    assert.deepEqual((await pool.query("select match_basis,evidence->>'upc' as upc from catalog_master_members where product_id='fallback'")).rows,
+      [{match_basis:"mpn-fallback",upc:""}]);
+    await feed([["first","part-A1",null],["second","PART A-1",""]]);
+    assert.ok(await id("first"));
+    assert.equal(await id("second"),await id("first"));
+    await feed([["later","PaRt/A1","036000291452"]]);
+    assert.equal(await id("later"),await id("first"));
+    const collision = await feed([["box","PART A1","012345678905"],["missing","part-a1",null]]);
+    assert.deepEqual(collision.review.map(row=>row.reason),["ambiguous-mpn"]);
+    assert.equal(new Set(await Promise.all(["later","box","missing"].map(id))).size,3);
+    await pool.query("update products set mfr_part_number='new-part' where product_id in ('later','box','missing')");
+    const stale = await feed([["different-upc","part-a1","4006381333931"]]);
+    assert.equal(stale.reviewGroups,1);
+    assert.notEqual(await id("different-upc"),await id("first"),"an MPN cannot bridge to another UPC via a prior assignment");
+    await pool.query("update products set mfr_part_number='unrelated' where product_id='different-upc'");
+    await feed([["direct-upc","part-a1","012345678905"]]);
+    assert.equal(await id("direct-upc"),await id("box"),"a conflicting fallback must not override a known UPC");
+    await feed([["na1","N/A",null],["na2","N/A",null],["no1",null,null],["no2",null,null]]);
+    assert.equal(new Set(await Promise.all(["na1","na2","no1","no2"].map(id))).size,4);
+    const oversized = Array.from({length:121},(_,i)=>["bulk"+i,"hot-mpn",null]);
+    const held = await feed(oversized);
+    assert.equal(held.standaloneReviewMembers,121);
+    assert.deepEqual(held.review.map(row=>row.reason),["identifier-group-too-large"]);
+    assert.equal(new Set(held.assignments.map(([,remoteId])=>remoteId)).size,121);
   } finally {
     await pool.end();
     await admin.query("drop schema " + schema + " cascade");

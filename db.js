@@ -20708,16 +20708,24 @@ function salesReportingLineSalesSelect(orderSource = "sales_report_filtered_orde
               union all
               select remote_member.product_id, 80 as priority
               from (
+                with recursive linked_masters as (
+                  select tenant_id, master_id, status, merged_into_master_id
+                  from catalog_master_products fallback_master
+                  where fallback_master.tenant_id = 'organization-default'
+                    and fallback_master.master_sku = upper(coalesce(
+                      nullif(fields."catalogIdentityMatch" ->> 'remoteId', ''),
+                      case when coalesce(nullif(li.mapped_sku, ''), nullif(li.sku, ''), nullif(li.original_sku, '')) ~* '^DP[0-9]+$'
+                        then coalesce(nullif(li.mapped_sku, ''), nullif(li.sku, ''), nullif(li.original_sku, '')) end
+                    ))
+                  union
+                  select next_master.tenant_id, next_master.master_id, next_master.status, next_master.merged_into_master_id
+                  from linked_masters old_master join catalog_master_products next_master
+                    on next_master.tenant_id = old_master.tenant_id and next_master.master_id = old_master.merged_into_master_id
+                  where old_master.status = 'merged'
+                )
                 select fallback_member.product_id
-                from catalog_master_products fallback_master
-                join catalog_master_members fallback_member using(tenant_id, master_id)
-                where fallback_master.tenant_id = 'organization-default' and fallback_master.status = 'active'
-                  and fallback_member.membership_status = 'confirmed'
-                  and fallback_master.master_sku = upper(coalesce(
-                    nullif(fields."catalogIdentityMatch" ->> 'remoteId', ''),
-                    case when coalesce(nullif(li.mapped_sku, ''), nullif(li.sku, ''), nullif(li.original_sku, '')) ~* '^DP[0-9]+$'
-                      then coalesce(nullif(li.mapped_sku, ''), nullif(li.sku, ''), nullif(li.original_sku, '')) end
-                  ))
+                from linked_masters g join catalog_master_members fallback_member using(tenant_id, master_id)
+                where g.status = 'active' and fallback_member.membership_status = 'confirmed'
                 order by fallback_member.is_primary desc, fallback_member.created_at, fallback_member.product_id
                 limit 1
               ) remote_member

@@ -129,9 +129,11 @@ test("repeated sales keep their own pack, PO and missing-price status", { skip: 
         fulfillment_routes jsonb default '[]', po_ids jsonb default '[]', po_numbers jsonb default '[]'
       );
       insert into sales_report_filtered_orders (order_id, order_number)
-        select n::text, n::text from generate_series(1, 6) n;
+        select n::text, n::text from generate_series(1, 7) n;
       insert into catalog_master_products (tenant_id, master_id, master_sku, status)
         values ('organization-default', 'g', 'DP12345', 'active');
+      insert into catalog_master_products (tenant_id, master_id, master_sku, status, merged_into_master_id)
+        values ('organization-default', 'old', 'DP615002', 'merged', 'g');
       insert into catalog_master_members (tenant_id, master_id, product_id, membership_status)
         values ('organization-default', 'g', 'a', 'confirmed'), ('organization-default', 'g', 'b', 'confirmed');
       insert into products (product_id, sku, supplier_code, cost, uom_qty, raw) values
@@ -147,7 +149,8 @@ test("repeated sales keep their own pack, PO and missing-price status", { skip: 
         ('3', '3', 0, 'ABC', 1, 10, '{"purchaseOrderId":"po"}'),
         ('4', '4', 0, 'ESB-TEST', 1, 10, '{}'),
         ('5', '5', 0, 'unknown', 1, 10, '{}'),
-        ('6', '6', 0, 'ABC', 1, 10, '{}');
+        ('6', '6', 0, 'ABC', 1, 10, '{}'),
+        ('7', '7', 0, 'DP615002', 1, 10, '{}');
       insert into purchase_order_records (po_id, po_number, status, raw)
         values ('po', 'PO-1', 'received', '{}'), ('drop', 'PO-2', 'sent', '{}');
       insert into purchase_order_line_items (po_id, line_id, sku, estimated_unit_cost, raw)
@@ -158,11 +161,14 @@ test("repeated sales keep their own pack, PO and missing-price status", { skip: 
     const { rows } = await client.query(`select * from (${lineQuery}) report order by line_id`);
     assert.deepEqual(rows.map(row => [row.line_id, row.cost_basis, Number(row.line_cost)]), [
       ["1", "supplier_average", 5], ["2", "supplier_average", 10], ["3", "verified_po", 0],
-      ["4", "supplier_cost_unavailable", 0], ["5", "missing_supplier", 0], ["6", "verified_po", 3.25]
+      ["4", "supplier_cost_unavailable", 0], ["5", "missing_supplier", 0], ["6", "verified_po", 3.25],
+      ["7", "supplier_average", 5]
     ]);
     assert.equal(rows[0].remote_id, "DP12345");
     assert.equal(rows[0].supplier_cost_count, 2);
     assert.equal(rows[3].average_supplier_each_cost, null);
+    assert.equal(rows[6].remote_id, "DP12345");
+    assert.equal(rows[6].sku, "DP615002", "keep the original order identifier");
   } finally {
     await client.query("rollback").catch(() => {});
     await client.end();

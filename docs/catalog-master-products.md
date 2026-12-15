@@ -6,7 +6,7 @@ Every managed DataPlus SKU has a DP Remote ID regardless of selling status. Prod
 
 - `catalog_master_products` owns the tenant-wide DP identity (`DP10000`, `DP10001`, and so on). The UUID is the immutable key; the DP number is the operator-facing master SKU.
 - `catalog_master_members` links existing DataPlus product records and supplier SKUs to one master. Existing product IDs and SKUs remain unchanged and searchable.
-- `catalog_master_match_reviews` holds possible duplicate products. Exact UPC/GTIN and exact SKU/alias matches are proposed for review. Manufacturer part numbers are normalized for punctuation and spacing but always require review. Brand is not a matching signal.
+- `catalog_master_match_reviews` holds manual review candidates and decisions. A rejected match blocks automatic grouping. Brand is never a matching signal.
 - `catalog_channel_accounts` represents a specific marketplace account owned by a company.
 - `catalog_listing_shadows` maps one master product to the Merchant SKU and remote IDs used by a specific channel account. These rows are local projections; saving them does not call a marketplace API.
 
@@ -46,7 +46,9 @@ Run the unit tests with `npm run test:catalog-master`. Set `CATALOG_MASTER_TEST_
 
 ## Catalog Remote ID conversion
 
-Run the grouped conversion separately from the original one-to-one backfill. It reads managed products in primary-key order. An identical, check-digit-valid UPC/GTIN and manufacturer part number normalized for punctuation, spaces and case identify one product across suppliers. Leading GTIN zeroes normalize consistently. The listing's selling unit stays on its marketplace mapping.
+Run the grouped conversion separately from the original one-to-one backfill. It reads managed products in primary-key order. A matching check-digit-valid UPC/GTIN is sufficient, even if the MPN differs or is blank. Leading GTIN zeroes normalize consistently. The listing's selling unit stays on its marketplace mapping.
+
+When either SKU lacks a barcode, DataPlus compares MPNs after removing punctuation and spaces and ignoring case. A missing-barcode SKU can join a single matching UPC group or other missing-barcode SKUs with that MPN. When the MPN spans multiple valid UPCs, the barcoded groups stay separate and the missing-barcode SKU needs review. A supplied but invalid barcode cannot qualify for an automatic MPN match. The source identifiers remain unchanged.
 
 The conversion reuses a confirmed DP ID already attached to a matching product. Unmatched products get their own DP ID. Groups with conflicting existing DP IDs, a rejected match, or too many records for a complete check appear in the review output. An unassigned SKU in one of those groups gets its own DP ID. The conversion touches only the master, membership and audit tables. Existing supplier records, order lines, and Merchant SKUs keep their identities.
 
@@ -68,6 +70,14 @@ Each completed batch emits its last source product ID as `after` and the run's h
 After the initial pass, run a preview with `--unassigned-only` to find records added or reactivated during the conversion. The scan still checks existing supplier groups before assigning those products.
 
 Use `--archived-only --unassigned-only` for inactive and discontinued catalog records. This mode uses the same identifier match, including active matches with existing DP IDs. Use `--active-only` to preview the original active-only matching behavior. The source product keeps its original selling status.
+
+To preview an existing split group, use a source SKU. The preview lists the surviving DP number, redirects, affected SKUs and review reasons.
+
+```powershell
+npm run catalog:remote-id-conversion -- --reconcile-existing --sku BUS495-49-22-1105ESB
+```
+
+After reviewing the preview, repeat the same scoped command with `--apply --confirm RECONCILE-DP-REMOTE-IDS`. Reconciliation only moves complete, confirmed groups. It preserves the sole mapped DP number or otherwise the lowest DP number, records an audit event on each affected ID, and keeps the previous numbers as redirects. It skips conflicting marketplace mappings, incomplete groups, rejections and ambiguous matches. Reconciliation creates no products, channel mappings or new DP numbers.
 
 PostgreSQL Datadump discovery writes Remote ID membership with each imported product, including inactive and discontinued records accepted by discovery. Existing IDs stay attached when later feeds update commercial data. See [Datadump supplier discovery](datadump-supplier-discovery.md) for the details reported by the import job.
 
