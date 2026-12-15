@@ -17,12 +17,19 @@ if ! flock -n 9; then
   exit 0
 fi
 
+# psql expands :'name' variables in input scripts, not SQL passed to -c.
+# Keep the values quoted by psql and pass both statements through stdin.
+read_dump_status() {
+  docker exec -i dataplus-postgres psql -X -U postgres -d dataplus -Atq \
+    -v ON_ERROR_STOP=1 -v job_id="$PRODUCT_DUMP_JOB_ID" <<'SQL'
+select lower(status) from operations_jobs where job_id = :'job_id' limit 1;
+SQL
+}
+
 deadline=$((SECONDS + TIMEOUT_SECONDS))
 echo "Waiting for product datadump job $PRODUCT_DUMP_JOB_ID before replacing $PRESERVED_WORKER_ID."
 while (( SECONDS < deadline )); do
-  status="$(docker exec dataplus-postgres psql -U postgres -d dataplus -Atq \
-    -v job_id="$PRODUCT_DUMP_JOB_ID" \
-    -c "select lower(status) from operations_jobs where job_id = :'job_id' limit 1" 2>/dev/null || true)"
+  status="$(read_dump_status || true)"
   if [[ -n "$status" && "$status" != "running" ]]; then
     echo "Product datadump job is now ${status:-missing}; handing the background lane to the deployed image."
     break
@@ -36,9 +43,9 @@ if (( SECONDS >= deadline )); then
 fi
 
 docker compose stop worker-background
-docker exec dataplus-postgres psql -U postgres -d dataplus \
-  -v worker_id="$PRESERVED_WORKER_ID" \
-  -v source_job_id="$PRODUCT_DUMP_JOB_ID" -c "
+trap 'docker compose start worker-background' ERR
+docker exec -i dataplus-postgres psql -X -U postgres -d dataplus \
+  -v ON_ERROR_STOP=1 -v source_job_id="$PRODUCT_DUMP_JOB_ID" <<'SQL'
   update operations_jobs
   set status = 'stopped',
       ended_at = now(),
@@ -57,6 +64,7 @@ docker exec dataplus-postgres psql -U postgres -d dataplus \
     and raw ->> 'workerTask' = 'supplier-coverage-refresh'
     and raw -> 'workerPayload' ->> 'trigger' = 'product-dump-import'
     and raw -> 'workerPayload' ->> 'sourceJobId' = :'source_job_id';
-"
+SQL
 docker compose up -d --force-recreate worker-background
+trap - ERR
 echo "Background worker handoff completed."
