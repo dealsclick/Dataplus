@@ -18,6 +18,47 @@ test("identifier normalization ignores supplier formatting without using brand",
   assert.equal(normalizeMpn(" 08-28 / 5 "), "08285");
   assert.equal(normalizeGtin("123"), "");
 });
+test("DP aliases compare GE to General Electric by field without guessing other initials", () => {
+  const { maker, fallbackGroups } = require("../lib/catalog-remote-id-screen");
+  assert.equal(maker(" GE "), maker("General   Electric"));
+  assert.notEqual(maker("GE"), maker("GE Lighting"));
+  assert.notEqual(maker("GE"), maker("General Equipment"));
+  assert.notEqual(maker("GE"), maker("GEH"));
+  const row = (id, brand, manufacturer, upc = "") => ({id, brand: maker(brand), manufacturer: maker(manufacturer), mpn: "we11m23", upc});
+  const group = (...rows) => fallbackGroups("we11m23", rows, 120);
+  const a = row(1, "GE", ""), b = row(2, "GENERAL ELECTRIC", "");
+  assert.equal(group(a, b)[0].basis.get(2), "mpn-brand");
+  assert.equal(group(a, row(3, "", "GE")).length, 2);
+  assert.equal(group(row(4, "", "GE"), row(5, "", "General Electric"))[0].basis.get(4), "mpn-manufacturer");
+  assert.equal(group(a, row(6, "GE", "", "a"), row(7, "General Electric", "", "b"))[0].reason, "ambiguous-mpn");
+});
+
+test("bulk review permits duplicate supplier records and holds conflicting models", () => {
+  const {indexRows} = require("./plan-catalog-remote-ids.cjs");
+  const index = indexRows();
+  const products = [
+    ["WE11M23", "GE", "", "RZ"], ["WE11M23", "General Electric", "", "rz "],
+    ["ABC7", "X", "Maker", "GEC"], ["abc7", "Y", "Maker", "GEC"],
+    ["25-300-30/0-MIP", "Noshok", "", "RZ"], ["25-300-300-MIP", "Noshok", "", "RZ"],
+    ["ABC8", "North Star", "", "MAR"], ["ABC8", "North Star", "", null],
+    ["ABC9", "North Star", "", "MAR"], ["ABC9", "North Star", "", "MAR"],
+  ];
+  index.add(["start","start"]);
+  for (const [i,[part,brand,mfr,supplier]] of products.entries()) {
+    const id = "prod" + i;
+    index.add(["p",id,id,null,part,brand,mfr,supplier]);
+    index.add(["g",id,"DP" + (10000+i),1]);
+    index.add(["m",id,id,1,i===9?2:0]);
+  }
+  index.add(["end","end"]);
+  const out = [];
+  const summary = index.finish((lane,g)=>out.push([lane,g.key]));
+  assert.deepEqual(out.filter(([lane])=>lane==="mpn"),[
+    ["mpn","mpn:we11m23|brand:general electric"], ["mpn","mpn:abc7|manufacturer:maker"],
+  ]);
+  assert.deepEqual(summary.review,{"supplier-format-conflict":1,"unknown-supplier":1,"prior-review-or-manual":1});
+});
+
 test("existing listings keep their Merchant SKU while new listings default to the DP master SKU", () => {
   const existing = deriveExistingListingIdentity({ sku: "BUS76655RJS", ebayListing: { merchantSku: "BUS76655RJS", listingId: "123" } }, { id: "ebay", name: "eBay" }, "DP10000");
   assert.equal(existing.merchantSku, "BUS76655RJS");
@@ -640,6 +681,13 @@ test("grouped conversion previews, resumes, and preserves supplier, order and li
     const changedMaker = await feed([["new-brand","T02331",null,"North Star",null]]);
     assert.equal(changedMaker.review[0].reason,"ambiguous-mpn");
     assert.notEqual(await id("new-brand"),await id("brand-a"));
+    await feed([["ge-short","WE11M23",null,"GE","GE"]]);
+    await feed([["ge-long","WE11M23",null,"GENERAL ELECTRIC","GENERAL ELECTRIC"],
+      ["ge-different","WE11M24",null,"GE","GE"]]);
+    assert.equal(await id("ge-short"), await id("ge-long"));
+    assert.notEqual(await id("ge-long"), await id("ge-different"));
+    assert.deepEqual((await pool.query("select brand,manufacturer from products where product_id='ge-short'")).rows,
+      [{brand:"GE",manufacturer:"GE"}]);
 
     // Two UPC merges in one transaction, one linked higher-number ID and
     // a deferred MPN fallback. A stale manifest cannot redirect a new ID.
@@ -677,7 +725,7 @@ test("grouped conversion previews, resumes, and preserves supplier, order and li
     await pool.query("update products set supplier='ra' where product_id='rb'");
     await pool.query("update products set title='Assorted drill set' where product_id='rd'");
     const changed = await conversion.reconcileReviewed(files.upc,{lane:"upc"});
-    assert.deepEqual(changed.held.map(g=>g.reason),["supplier-reuse"]);
+    assert.deepEqual(changed.held.map(g=>g.reason),["supplier-part-conflict"]);
     assert.equal(changed.groups,1);
     assert.equal(await id("ra"),originals.ra);
     assert.equal(await id("rd"),originals.rd);
@@ -702,6 +750,31 @@ test("grouped conversion previews, resumes, and preserves supplier, order and li
     assert.equal((await service.lookup(scope,{masterSku:originals.ra})).masterSku,originals.rb);
     assert.deepEqual(await snapshot("catalog_listing_shadows"),beforeListings);
     assert.equal((await pool.query("select 1 from catalog_master_events where detail->>'runId'=$1",[options.runId])).rowCount,6);
+
+    // Existing IDs sharing a supplier require agreement with the original
+    // part numbers, even if punctuation was changed after the preview.
+    const aliasSnapshot = indexRows();
+    aliasSnapshot.add(["start","start"]);
+    const sameSupplier = [["ge-1","GE"],["ge-2","General Electric"]];
+    for (const [key,brand] of sameSupplier) {
+      await feed([[key,null,null,brand]]);
+      await pool.query("update products set supplier='MAR', mfr_part_number='AL-123' where product_id=$1",[key]);
+      aliasSnapshot.add(["p",key,key,null,"AL-123",brand,null,"MAR"]);
+      aliasSnapshot.add(["g",key,await id(key),1]);
+      aliasSnapshot.add(["m",key,key,1,0]);
+    }
+    aliasSnapshot.add(["end","end"]);
+    const aliases = [];
+    aliasSnapshot.finish((lane,g)=>{assert.equal(lane,"mpn"); aliases.push(g)});
+    await pool.query("update products set mfr_part_number='AL1-23' where product_id='ge-2'");
+    const aliasOptions={lane:"mpn",runId:"b".repeat(64),apply:true};
+    const staleMatch=await conversion.reconcileReviewed(aliases,aliasOptions);
+    assert.equal(staleMatch.held[0].reason,"supplier-format-conflict");
+    assert.notEqual(await id("ge-1"),await id("ge-2"));
+    await pool.query("update products set mfr_part_number='AL-123' where product_id='ge-2'");
+    assert.equal((await conversion.reconcileReviewed(aliases,aliasOptions)).redirectedMasters,1);
+    assert.equal(await id("ge-1"),await id("ge-2"));
+    assert.equal((await conversion.reconcileReviewed(aliases,aliasOptions)).already,1);
   } finally {
     await pool.end();
     await admin.query("drop schema " + schema + " cascade");

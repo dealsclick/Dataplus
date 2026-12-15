@@ -27,7 +27,7 @@ function indexRows({ hold = new Set() } = {}) {
       const { upc, mpn, brand: label, manufacturer: maker } = identifiersFor({barcode: b, mfr_part_number: c, brand, manufacturer});
       stats[upc ? "validUpc" : String(b ?? "").trim() ? "invalidBarcode" : mpn ? "mpnOnly" : "noKey"]++;
       stats.products++;
-      products.set(id, { id, sku: a, upc, mpn, brand: label, manufacturer: maker, supplier, master: null, primary: false, flag: 0 });
+      products.set(id, { id, sku: a, upc, mpn, part: c, brand: label, manufacturer: maker, supplier, master: null, primary: false, flag: 0 });
     } else if (kind === "g") {
       stats.activeIds += b;
       masters.set(id, { dp: a, active: !!b, mapped: mapped.has(id), count: 0, primaries: 0 });
@@ -84,7 +84,7 @@ function indexRows({ hold = new Set() } = {}) {
         else if (linked.length > 1) reason = "multiple-mapped-masters";
       }
       const members = rows.map(r => [r.id, r.sku, r.master?.dp || "", r.primary, r.upc, r.mpn, r.brand, r.manufacturer]);
-      if (!reason) reason = hold.has(key) ? "operator-review" : reviewReason({members}, new Map(rows.map(r => [r.id, r.supplier])));
+      if (!reason) reason = hold.has(key) ? "operator-review" : reviewReason({members}, new Map(rows.map(r => [r.id, r])));
       if (reason) {
         stats.review[reason] = (stats.review[reason] || 0) + 1;
         emit("review", { key, reason, members });
