@@ -71,7 +71,7 @@ async function main() {
   };
   const dump = [
     fixture,
-    { ...fixture, _id: siblingSku, supplier: "Zoro", supplier_code: "RZ", barcode: "0030772082850", mfr_part_number: "08-28 / 5", uom: "Case", uom_qty: 12 },
+    { ...fixture, _id: siblingSku, supplier: "Zoro", supplier_code: "RZ", barcode: "0030772082850", mfr_part_number: "495-08-28 / 5", uom: "Case", uom_qty: 12 },
     { ...fixture, _id: standaloneSku, barcode: "30039800016851", mfr_part_number: "E 92" },
     { ...fixture, _id: inactiveSku, active: false },
     { ...fixture, _id: discontinuedSku, to_be_discontinued: true },
@@ -150,7 +150,7 @@ async function main() {
     assert.equal((await service.readSupplierGroup(scope, reactivated.id)).sku, originalIdentity.masterSku);
     await Promise.all(concurrentPair.map((sku, index) => db.upsertProductsFromState([{
       sku, id: `feed-concurrent-${index}`, active: true,
-      supplier: `Parallel supplier ${index}`, barcode: "050197054058", mfrPartNumber: "P-45",
+      supplier: `Parallel supplier ${index}`, barcode: "050197054058", mfrPartNumber: index ? "495-P-45" : "",
     }], { insertOnly: true, datadumpRemoteIds: true, jobId })));
     const [left, right] = await Promise.all(concurrentPair.map(async sku => {
       const product = await db.readProductByKey(sku);

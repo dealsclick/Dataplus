@@ -78,6 +78,7 @@ import {
 import { loadAppReferences } from "../lib/app-state"
 import { api,dateLabel,moneyLabel,numberLabel } from "../lib/client-api"
 import { VendorCreateDialog } from "./vendor-create-dialog"
+import { BrandDirectory } from "./brand-directory"
 
 import { Detail,Field,MetricCard,PageHeader,ToggleField } from "./app-ui"
 import { CatalogImage,PriceModeSelect,VendorFeedScheduleManager } from "./product-workspaces"
@@ -128,7 +129,7 @@ function brandLogo(brand: Brand) {
   return brand.logoDataUrl || brand.logoUrl || ""
 }
 
-function openBrand(brand: BrandSummary | Brand) {
+function openBrand(brand: Pick<Brand, "id" | "name">) {
   const identifier = brand.id || encodeURIComponent(brand.name)
   const query = brand.id ? "" : `?name=${encodeURIComponent(brand.name)}`
   window.history.pushState({}, "", `/brands/${identifier}${query}`)
@@ -212,12 +213,21 @@ function BrandEditorDialog({
 }
 
 export function BrandsPage({ vendors, onCreateBrand }: { vendors: Vendor[]; onCreateBrand: (patch: Record<string, unknown>) => Promise<Brand> }) {
+  const [open, setOpen] = useState(false)
+  return <>
+    <BrandDirectory create={() => setOpen(true)} open={openBrand}>
+      <BrandPerformance vendors={vendors} />
+    </BrandDirectory>
+    <BrandEditorDialog open={open} onOpenChange={setOpen} vendors={vendors} onSave={async (patch) => { const brand = await onCreateBrand(patch); openBrand(brand) }} />
+  </>
+}
+
+function BrandPerformance({ vendors }: { vendors: Vendor[] }) {
   const [rows, setRows] = useState<BrandSummary[]>([])
   const [loading, setLoading] = useState(true)
   const [query, setQuery] = useState("")
   const [status, setStatus] = useState("all")
   const [vendor, setVendor] = useState("all")
-  const [open, setOpen] = useState(false)
   const load = async () => {
     setLoading(true)
     try { const result = await api<{ rows?: BrandSummary[] }>("/api/brands/summary"); setRows(result.rows || []) } catch (error) { toast.error(error instanceof Error ? error.message : "Unable to load brands.") } finally { setLoading(false) }
@@ -231,11 +241,10 @@ export function BrandsPage({ vendors, onCreateBrand }: { vendors: Vendor[]; onCr
     return text.includes(query.toLowerCase()) && (status === "all" || String(brand.status || "active").toLowerCase() === status) && (vendor === "all" || brand.preferredVendorId === vendor || (brand.vendorIds || []).includes(vendor))
   })
   const catalogSkus = rows.reduce((sum, row) => sum + Number(row.sourceProductCount || 0), 0)
-  return <div className="grid gap-5"><PageHeader eyebrow="Catalog" title="Brands" description="Manage brand policy, supplier relationships, catalog coverage, and marketplace performance in one place." action={<Button onClick={() => setOpen(true)}>Create brand</Button>} />
+  return <div className="grid min-w-0 gap-5">
     <div className="grid gap-3 md:grid-cols-4"><MetricCard label="Brands" value={rows.length} icon={Store} /><MetricCard label="Catalog SKUs" value={catalogSkus} icon={Boxes} /><MetricCard label="Shopify live" value={rows.reduce((sum, row) => sum + row.shopifyLive, 0)} icon={ShoppingBag} /><MetricCard label="eBay listed" value={rows.reduce((sum, row) => sum + row.ebayListed, 0)} icon={ExternalLink} /></div>
     <Card><CardHeader className="gap-3 border-b"><div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between"><div><CardTitle className="text-base">Brand register</CardTitle><CardDescription>SKU and marketplace counts are calculated from the catalog database.</CardDescription></div><Button variant="outline" size="sm" onClick={() => void load()}><RefreshCw className="size-4" /> Refresh</Button></div><div className="grid gap-2 sm:grid-cols-3"><div className="relative"><Search className="absolute left-2 top-2.5 size-4 text-muted-foreground" /><Input className="pl-8" placeholder="Search brand, supplier, notes" value={query} onChange={(event) => setQuery(event.target.value)} /></div><Select value={status} onValueChange={setStatus}><SelectTrigger><SelectValue placeholder="Status" /></SelectTrigger><SelectContent><SelectItem value="all">All statuses</SelectItem><SelectItem value="active">Active</SelectItem><SelectItem value="inactive">Inactive</SelectItem><SelectItem value="void">Void</SelectItem></SelectContent></Select><Select value={vendor} onValueChange={setVendor}><SelectTrigger><SelectValue placeholder="Vendor" /></SelectTrigger><SelectContent><SelectItem value="all">All vendors</SelectItem>{vendors.map((item) => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}</SelectContent></Select></div></CardHeader>
       <CardContent className="p-0"><div className="overflow-x-auto"><Table><TableHeader><TableRow><TableHead>Brand</TableHead><TableHead>Status</TableHead><TableHead>Preferred vendor</TableHead><TableHead className="text-right">Catalog SKUs</TableHead><TableHead className="text-right">In stock</TableHead><TableHead className="text-right">Shopify</TableHead><TableHead className="text-right">eBay</TableHead><TableHead>Last order</TableHead><TableHead className="text-right">Order value</TableHead></TableRow></TableHeader><TableBody>{loading ? <TableRow><TableCell colSpan={9} className="h-32 text-center text-muted-foreground"><Loader2 className="mx-auto size-5 animate-spin" />Loading brands</TableCell></TableRow> : filtered.map((brand) => <TableRow key={`${brand.id || "source"}-${brand.brandKey}`} className="cursor-pointer" onClick={() => openBrand(brand)}><TableCell><div className="flex items-center gap-3"><BrandLogo brand={brand} /><div className="min-w-0"><button className="block max-w-56 truncate text-left font-medium text-primary hover:underline">{brand.name}</button><p className="max-w-56 truncate text-xs text-muted-foreground">{brand.category || (brand.suppliers || []).slice(0, 2).join(", ") || "No category"}</p></div></div></TableCell><TableCell><Badge variant={String(brand.status || "active").toLowerCase() === "active" ? "success" : "outline"}>{brand.status || "active"}</Badge></TableCell><TableCell>{vendorNames.get(brand.preferredVendorId || "") || "-"}</TableCell><TableCell className="text-right tabular-nums">{numberLabel(brand.sourceProductCount)}</TableCell><TableCell className="text-right tabular-nums">{numberLabel(brand.sourceInStockCount)}</TableCell><TableCell className="text-right"><Badge variant={brand.shopifyLive ? "success" : "outline"}>{numberLabel(brand.shopifyLive)}</Badge></TableCell><TableCell className="text-right"><Badge variant={brand.ebayListed ? "info" : "outline"}>{numberLabel(brand.ebayListed)}</Badge></TableCell><TableCell>{dateLabel(brand.lastOrderAt)}</TableCell><TableCell className="text-right font-medium tabular-nums">{moneyLabel(brand.orderValue)}</TableCell></TableRow>)}{!loading && !filtered.length && <TableRow><TableCell colSpan={9} className="h-32 text-center text-muted-foreground">No brands match these filters.</TableCell></TableRow>}</TableBody></Table></div></CardContent></Card>
-    <BrandEditorDialog open={open} onOpenChange={setOpen} vendors={vendors} onSave={async (patch) => { const brand = await onCreateBrand(patch); openBrand(brand) }} />
   </div>
 }
 

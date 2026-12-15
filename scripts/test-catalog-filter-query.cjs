@@ -61,6 +61,7 @@ async function main() {
   const scope = { tenantId: 'search-tenant', companyId: 'search-company' };
   const catalogMasterService = createCatalogMasterService({ getPool: () => client });
   const context = {
+    brandAliases: require('../lib/catalog-brand-aliases'),
     CATALOG_IDENTITY_SCOPE: scope, catalogMasterService,
     EBAY_LAUNCH_READINESS_VERSION: '2026-09-24-v2',
     readStateField: async () => ({}),
@@ -86,6 +87,7 @@ async function main() {
     await client.query('begin');
     await client.query('create schema catalog_query_fixture');
     await client.query('set local search_path to catalog_query_fixture');
+    await context.brandAliases.ensureBrandAliases(client);
     await client.query(`create table products(product_id text primary key,sku text,title text,marketplace_title text,brand text,
       manufacturer text,mfr_part_number text,vendor_sku text,barcode text,category text,main_category text,source_category text,
       supplier text,supplier_code text,active boolean,to_be_discontinued boolean,uom text,uom_qty numeric,cost numeric,price numeric,
@@ -106,6 +108,14 @@ async function main() {
       ('B','warehouse-a',0,0,0,0,0,now())`);
     await client.query(fs.readFileSync(path.join(__dirname, 'catalog-filter-indexes.sql'), 'utf8').replaceAll('CONCURRENTLY ', ''));
     const run = filters => context.listProducts({ fastPage: true, includeTotal: true, limit: 1, filters });
+    await client.query("update products set brand=case sku when 'A' then 'GE' when 'B' then 'GENERAL ELECTRIC' end");
+    assert.equal((await run({ brand: 'General Electric' })).total, 2);
+    assert.equal((await run({ brand: 'GE' })).total, 2);
+    const byName = await context.listProducts({ q: 'General Electric', fastPage: true, limit: 10 });
+    assert.deepEqual([...byName.inventory].map(r => r.sku).sort(), ['A', 'B']);
+    const supplier = context.vendorCatalogWhere({ filters: { brand: 'General Electric' }, brandRegistry: await context.brandAliases.readRegistry(client) });
+    assert.deepEqual([...supplier.params[0]].sort(), ['ge', 'general electric']);
+    await client.query("update products set brand=null");
     const missing = await run({ channelStatus: 'ebay-missing' });
     assert.equal(missing.total, 2); assert.equal(missing.inventory[0].sku, 'A'); assert.equal(missing.hasMore, true);
     const offer = await run({ channelStatus: 'ebay-offer' });

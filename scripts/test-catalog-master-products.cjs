@@ -18,6 +18,47 @@ test("identifier normalization ignores supplier formatting without using brand",
   assert.equal(normalizeMpn(" 08-28 / 5 "), "08285");
   assert.equal(normalizeGtin("123"), "");
 });
+test("DP aliases compare GE to General Electric by field without guessing other initials", () => {
+  const { maker, fallbackGroups } = require("../lib/catalog-remote-id-screen");
+  assert.equal(maker(" GE "), maker("General   Electric"));
+  assert.notEqual(maker("GE"), maker("GE Lighting"));
+  assert.notEqual(maker("GE"), maker("General Equipment"));
+  assert.notEqual(maker("GE"), maker("GEH"));
+  const row = (id, brand, manufacturer, upc = "") => ({id, brand: maker(brand), manufacturer: maker(manufacturer), mpn: "we11m23", upc});
+  const group = (...rows) => fallbackGroups("we11m23", rows, 120);
+  const a = row(1, "GE", ""), b = row(2, "GENERAL ELECTRIC", "");
+  assert.equal(group(a, b)[0].basis.get(2), "mpn-brand");
+  assert.equal(group(a, row(3, "", "GE")).length, 2);
+  assert.equal(group(row(4, "", "GE"), row(5, "", "General Electric"))[0].basis.get(4), "mpn-manufacturer");
+  assert.equal(group(a, row(6, "GE", "", "a"), row(7, "General Electric", "", "b"))[0].reason, "ambiguous-mpn");
+});
+
+test("bulk review permits duplicate supplier records and holds conflicting models", () => {
+  const {indexRows} = require("./plan-catalog-remote-ids.cjs");
+  const index = indexRows();
+  const products = [
+    ["WE11M23", "GE", "", "RZ"], ["WE11M23", "General Electric", "", "rz "],
+    ["ABC7", "X", "Maker", "GEC"], ["abc7", "Y", "Maker", "GEC"],
+    ["25-300-30/0-MIP", "Noshok", "", "RZ"], ["25-300-300-MIP", "Noshok", "", "RZ"],
+    ["ABC8", "North Star", "", "MAR"], ["ABC8", "North Star", "", null],
+    ["ABC9", "North Star", "", "MAR"], ["ABC9", "North Star", "", "MAR"],
+  ];
+  index.add(["start","start"]);
+  for (const [i,[part,brand,mfr,supplier]] of products.entries()) {
+    const id = "prod" + i;
+    index.add(["p",id,id,null,part,brand,mfr,supplier,"vendor-" + Math.floor(i/2),"EA",1]);
+    index.add(["g",id,"DP" + (10000+i),1]);
+    index.add(["m",id,id,1,i===9?2:0]);
+  }
+  index.add(["end","end"]);
+  const out = [];
+  const summary = index.finish((lane,g)=>out.push([lane,g.key]));
+  assert.deepEqual(out.filter(([lane])=>lane==="mpn"),[
+    ["mpn","mpn:we11m23|brand:general electric"], ["mpn","mpn:abc7|manufacturer:maker"],
+  ]);
+  assert.deepEqual(summary.review,{"supplier-format-conflict":1,"unknown-supplier":1,"prior-review-or-manual":1});
+});
+
 test("existing listings keep their Merchant SKU while new listings default to the DP master SKU", () => {
   const existing = deriveExistingListingIdentity({ sku: "BUS76655RJS", ebayListing: { merchantSku: "BUS76655RJS", listingId: "123" } }, { id: "ebay", name: "eBay" }, "DP10000");
   assert.equal(existing.merchantSku, "BUS76655RJS");
@@ -382,7 +423,7 @@ test("master membership merges safely and channel accounts retain separate Merch
 });
 
 
-const { canonicalCatalogGtin, createCatalogRemoteIdConversion } = require("../lib/catalog-remote-id-conversion");
+const { canonicalCatalogGtin, createCatalogRemoteIdConversion, assignProductRemoteIds } = require("../lib/catalog-remote-id-conversion");
 
 test("catalog conversion compares check-digit-valid GTINs without losing package identity", () => {
   assert.equal(canonicalCatalogGtin("030-772 082850"), "00030772082850");
@@ -406,7 +447,7 @@ test("grouped conversion previews, resumes, and preserves supplier, order and li
   try {
     await pool.query("create table products(product_id text primary key,sku text unique,title text,supplier text,vendor_sku text,mfr_part_number text,"
       + "barcode text,uom text,uom_qty numeric,cost numeric,qty numeric,active boolean,to_be_discontinued boolean,"
-      + "raw jsonb not null default '{}',supplier_code text,updated_at timestamptz not null default now())");
+      + "raw jsonb not null default '{}',supplier_code text,brand text default 'Default',manufacturer text,updated_at timestamptz not null default now())");
     await pool.query("create table order_line_items(line_id text primary key,sku text,original_sku text,quantity integer)");
     await pool.query("insert into order_line_items values ('order-line-1','ALT-DP','LEGACY-EBAY-PACK',2)");
     await service.init();
@@ -452,14 +493,14 @@ test("grouped conversion previews, resumes, and preserves supplier, order and li
     assert.equal(initial.after,"p01");
     assert.equal(initial.through,"p25");
     assert.equal(initial.newMasters,0);
-    assert.equal(initial.newMembers,1);
+    assert.equal(initial.newMembers,2);
     assert.equal(previewBatches.length,1);
     assert.equal(await service.lookup(scope,{ productId:"p11" }),null);
 
     const first = await conversion.run({ apply:true,activeOnly:true,limit:1,batchSize:1 });
-    assert.equal(first.newMembers,1);
+    assert.equal(first.newMembers,2);
     assert.deepEqual(await service.lookup(scope,{ productId:"p11" }),{ masterSku:existing.masterSku });
-    assert.deepEqual((await service.readSupplierGroup(scope,"p11")).members.map(row => row.uomQty),[12,1]);
+    assert.deepEqual((await service.readSupplierGroup(scope,"p11")).members.map(row => row.uomQty),[12,1,1]);
     const next = [];
     const finish = await conversion.run({ apply:true,activeOnly:true,through:first.through,after:first.after,batchSize:3,onBatch: batch => next.push(batch) });
     assert.equal(finish.complete,true);
@@ -468,7 +509,7 @@ test("grouped conversion previews, resumes, and preserves supplier, order and li
     assert.equal(await service.lookup(scope,{ productId:"p09" }),null);
     assert.equal(await service.lookup(scope,{ productId:"p25" }),null);
     assert.equal(await service.lookup(scope,{ productId:"p16" }),null);
-    assert.notDeepEqual(await service.lookup(scope,{productId:"p02"}),await service.lookup(scope,{productId:"p01"}));
+    assert.deepEqual(await service.lookup(scope,{productId:"p02"}),await service.lookup(scope,{productId:"p01"}));
     assert.notDeepEqual(await service.lookup(scope,{productId:"p03"}),await service.lookup(scope,{productId:"p13"}));
     assert.notDeepEqual(await service.lookup(scope,{productId:"p10"}),await service.lookup(scope,{productId:"p20"}));
     assert.deepEqual(await service.lookup(scope,{productId:"p04"}),await service.lookup(scope,{productId:"p14"}));
@@ -516,13 +557,250 @@ test("grouped conversion previews, resumes, and preserves supplier, order and li
     assert.equal((await service.readExportIdentities(scope,["p08","p27"])).get("p08").catalogRemoteId,existing.masterSku);
     assert.equal((await conversion.run({ apply:true,archivedOnly:true,unassignedOnly:true })).newMembers,0);
     const allStatuses = await conversion.run({ apply:true,unassignedOnly:true,batchSize:3 });
-    assert.equal(allStatuses.newMembers,3);
-    assert.equal(allStatuses.standaloneReviewMembers,3);
-    for (const id of ["p06","p16","p25"]) assert.match((await service.lookup(scope,{ productId:id })).masterSku,/^DP\d+$/);
+    assert.equal(allStatuses.newMembers,4);
+    assert.equal(allStatuses.standaloneReviewMembers,4);
+    for (const id of ["p06","p07","p16","p25"]) assert.match((await service.lookup(scope,{ productId:id })).masterSku,/^DP\d+$/);
     assert.notDeepEqual(await service.lookup(scope,{ productId:"p06" }),await service.lookup(scope,{ productId:"p16" }));
     assert.deepEqual(await snapshot("products"),beforeArchived);
     assert.deepEqual(await snapshot("order_line_items"),beforeArchivedOrders);
     assert.deepEqual(await snapshot("catalog_listing_shadows"),beforeArchivedListings);
+
+    // Recreate a seven-member UPC group plus a singleton assigned before
+    // the UPC-only rule. Reconciliation should change one membership only.
+    const skus = ["BUS197386TRV","BUS004417337RZ","BUS12197DIB","BUS44314656MSC","BUS49221105MIL","BUSMIL49221105MAR","BUY06241097"];
+    for (const [i, sku] of skus.entries()) {
+      await insert(["u"+i,sku,"Vendor "+i,i === 2 ? null : "49-22-1105",["45242343560","045242343560","00045242343560"][i%3],"EA",1,true,false]);
+    }
+    const id = productId => service.lookup(scope,{productId}).then(row => row?.masterSku);
+    await conversion.run({apply:true,skus:[skus[0]]});
+    const survivor = await id("u0");
+    for (const i of skus.keys()) assert.equal(await id("u"+i),survivor);
+    const ors = "BUS495-49-22-1105ESB";
+    await insert(["ors",ors,"ORS NASCO","495-49-22-1105",null,"EA",1,true,false]);
+    await conversion.run({apply:true,skus:[ors]});
+    const redirect = await id("ors");
+    assert.notEqual(redirect,survivor);
+    await pool.query("update products set barcode='45242343560' where product_id='ors'");
+    const beforeMerge = await snapshot("products");
+    const batches = [];
+    const args = {skus:[ors],reconcileExisting:true};
+    const proposed = await conversion.run({...args,onBatch:batch=>batches.push(...batch.merges)});
+    assert.equal(proposed.redirectedMasters,1);
+    assert.equal(proposed.movedMembers,1);
+    assert.deepEqual(batches,[{upc:"00045242343560",mpn:"",keep:survivor,redirect:[redirect],movedSkus:[ors]}]);
+    assert.equal(await id("ors"),redirect,"preview cannot move members");
+    await pool.query("insert into catalog_master_match_reviews(tenant_id,review_id,product_a_id,product_b_id,match_basis,status) values($1,'block','ors','u4','exact-upc','rejected')",[scope.tenantId]);
+    assert.equal((await conversion.run({...args,apply:true})).reviewGroups,1);
+    assert.equal(await id("ors"),redirect);
+    await pool.query("delete from catalog_master_match_reviews where review_id='block'");
+    assert.equal((await conversion.run({...args,apply:true})).movedMembers,1);
+    assert.equal((await conversion.run({...args,apply:true})).movedMembers,0);
+    assert.equal(await id("ors"),survivor);
+    assert.equal((await service.lookup(scope,{masterSku:redirect})).masterSku,survivor);
+    const updatedGroup = await service.readSupplierGroup(scope,"ors");
+    assert.equal(updatedGroup.members.length,8);
+    assert.equal(updatedGroup.members.filter(m=>m.primary).length,1);
+    assert.equal(updatedGroup.members.find(m=>m.productId==="ors").matchBasis,"exact-upc");
+    assert.deepEqual(await snapshot("products"),beforeMerge);
+    assert.deepEqual(await snapshot("order_line_items"),ordersBefore);
+    assert.deepEqual(await snapshot("catalog_listing_shadows"),listingsBefore);
+    assert.equal((await pool.query("select 1 from catalog_master_events where action='remote_ids_reconciled'")).rowCount,2);
+
+    // Simulate individual feed inserts in both directions. Stored barcode
+    // evidence must remain empty even when a fallback resolved to a UPC.
+    const feed = async rows => {
+      const client = await pool.connect();
+      try {
+        await client.query("begin");
+        for (const [key,mpn,barcode,brand="Default",maker=null,title=null] of rows) await client.query(
+          "insert into products(product_id,sku,mfr_part_number,barcode,brand,manufacturer,title) values ($1,$1,$2,$3,$4,$5,$6)",[key,mpn,barcode,brand,maker,title]);
+        const report = await assignProductRemoteIds(client,rows.map(row=>row[0]),{datadump:true});
+        await client.query("commit");
+        return report;
+      } catch (e) {
+        await client.query("rollback");
+        throw e;
+      } finally { client.release(); }
+    };
+    await feed([["prefixed","NEW-49-22-1105","045242343560"],["fallback","49 22/1105","  "]]);
+    assert.equal(await id("prefixed"),survivor);
+    assert.equal(await id("fallback"),survivor);
+    assert.deepEqual((await pool.query("select match_basis,evidence->>'upc' as upc from catalog_master_members where product_id='fallback'")).rows,
+      [{match_basis:"mpn-brand",upc:""}]);
+    await feed([["first","part-A1",null],["second","PART A-1",""]]);
+    assert.ok(await id("first"));
+    assert.equal(await id("second"),await id("first"));
+    await feed([["later","PaRt/A1","036000291452"]]);
+    assert.equal(await id("later"),await id("first"));
+    const collision = await feed([["box","PART A1","012345678905"],["missing","part-a1",null]]);
+    assert.deepEqual(collision.review.map(row=>row.reason),["ambiguous-mpn"]);
+    assert.equal(new Set(await Promise.all(["later","box","missing"].map(id))).size,3);
+    await pool.query("update products set mfr_part_number='new-part' where product_id in ('later','box','missing')");
+    const stale = await feed([["different-upc","part-a1","4006381333931"]]);
+    assert.equal(stale.reviewGroups,1);
+    assert.notEqual(await id("different-upc"),await id("first"),"an MPN cannot bridge to another UPC via a prior assignment");
+    await pool.query("update products set mfr_part_number='unrelated' where product_id='different-upc'");
+    await feed([["direct-upc","part-a1","012345678905"]]);
+    assert.equal(await id("direct-upc"),await id("box"),"a conflicting fallback must not override a known UPC");
+    await feed([["na1","N/A",null],["na2","N/A",null],["no1",null,null],["no2",null,null]]);
+    assert.equal(new Set(await Promise.all(["na1","na2","no1","no2"].map(id))).size,4);
+    const oversized = Array.from({length:121},(_,i)=>["bulk"+i,"hot-mpn",null]);
+    const held = await feed(oversized);
+    assert.equal(held.standaloneReviewMembers,121);
+    assert.deepEqual(held.review.map(row=>row.reason),["identifier-group-too-large"]);
+    assert.equal(new Set(held.assignments.map(([,remoteId])=>remoteId)).size,121);
+
+    // Only a like-for-like maker field may qualify a missing-barcode SKU.
+    await feed([
+      ["brand-a","T-02331",null,"North Star","Tool Works","Same Title 10"],
+      ["brand-b","T02331",null," north   STAR ","Other maker","Different title"],
+      ["other-maker","T02331",null,"West","East","Same Title 10"],
+      ["crossed","T02331",null,"Tool Works","North Star","Same Title 10"],
+      ["blank-1","T02331",null,null,null,"Same Title 10"],
+      ["blank-2","T02331",null,"N/A","Unknown","Same Title 10"],
+      ["blank-3","T02331",null,"Unbranded","Generic","Same Title 10"],
+      ["mfr-a","MAKE-12",null,"Alpha","Mfg One","Paper"],
+      ["mfr-b","MAKE12",null,"Beta","mfg one","Towel"],
+      ["another-mpn","MAKE13",null,"Beta","mfg one","Towel"],
+    ]);
+    assert.equal(await id("brand-a"),await id("brand-b"));
+    assert.equal(await id("mfr-a"),await id("mfr-b"));
+    assert.notEqual(await id("mfr-b"),await id("another-mpn"));
+    assert.equal(new Set(await Promise.all(["brand-a","other-maker","crossed","blank-1","blank-2","blank-3"].map(id))).size,6);
+    assert.equal((await pool.query("select match_basis from catalog_master_members where product_id='mfr-b'")).rows[0].match_basis,"mpn-manufacturer");
+    await feed([["upc-one","r-45","036000291452","Brand A","M1"],["upc-two","r-45","012345678905","Brand B","M2"]]);
+    await feed([["only-one","R45",null,"Brand B","M3"]]);
+    assert.equal(await id("only-one"),await id("upc-two"));
+    const ambiguous = await feed([["cross-match","R45",null,"Brand A","M2"]]);
+    assert.equal(ambiguous.review[0].reason,"ambiguous-mpn");
+    assert.equal(new Set(await Promise.all(["upc-one","upc-two","cross-match"].map(id))).size,3);
+    const bridge = await feed([["n1","chain",null,"A","X"],["n2","chain",null,"A","Y"],["n3","chain",null,"B","Y"]]);
+    assert.equal(bridge.review[0].reason,"ambiguous-mpn");
+    assert.equal(new Set(await Promise.all(["n1","n2","n3"].map(id))).size,3);
+    await pool.query("update products set brand='Changed' where product_id='brand-b'");
+    const changedMaker = await feed([["new-brand","T02331",null,"North Star",null]]);
+    assert.equal(changedMaker.review[0].reason,"ambiguous-mpn");
+    assert.notEqual(await id("new-brand"),await id("brand-a"));
+    await feed([["ge-short","WE11M23",null,"GE","GE"]]);
+    await feed([["ge-long","WE11M23",null,"GENERAL ELECTRIC","GENERAL ELECTRIC"],
+      ["ge-different","WE11M24",null,"GE","GE"]]);
+    assert.equal(await id("ge-short"), await id("ge-long"));
+    assert.notEqual(await id("ge-long"), await id("ge-different"));
+    assert.deepEqual((await pool.query("select brand,manufacturer from products where product_id='ge-short'")).rows,
+      [{brand:"GE",manufacturer:"GE"}]);
+
+    const aliasService = require("../lib/catalog-brand-aliases");
+    await aliasService.ensureBrandAliases(pool);
+    const brands = aliasService.createBrandService(pool);
+    await feed([["acme-one","A-741",null,"Acme Tools"], ["acme-maker","A-742",null,null,"Acme Tools"]]);
+    const merge = { action:"merge", sources:["ACT"], master:"Acme Tools" };
+    const aliasPreview = await brands.change("preview", merge, [], "operator");
+    await brands.change("apply", aliasPreview, [], "operator");
+    await feed([["acme-two","A741",null,"ACT"], ["acme-company","A742",null,null,"ACT"], ["acme-unrelated","A741",null,"Other"]]);
+    assert.equal(await id("acme-one"), await id("acme-two"));
+    assert.equal(await id("acme-maker"), await id("acme-company"));
+    assert.notEqual(await id("acme-one"), await id("acme-unrelated"));
+    assert.equal((await pool.query("select brand from products where product_id='acme-two'")).rows[0].brand, "ACT");
+
+    // Two UPC merges in one transaction, one linked higher-number ID and
+    // a deferred MPN fallback. A stale manifest cannot redirect a new ID.
+    const {indexRows} = require("./plan-catalog-remote-ids.cjs");
+    const source = [
+      ["ra", "M-A", "042100005264"], ["rb", "M-B", "42100005264"],
+      ["rc", "M-C", "049000028911"], ["rd", "M-D", "049000028911"], ["re", "M-C", null],
+    ];
+    for (const [key] of source) await feed([[key,null,null]]);
+    const originals = Object.fromEntries(await Promise.all(source.map(async ([key]) => [key,await id(key)])));
+    const snapshotIndex = indexRows();
+    snapshotIndex.add(["start","start"]);
+    snapshotIndex.add(["s","rb"]);
+    for (const [key, part, barcode] of source) {
+      await pool.query("update products set barcode=$2,mfr_part_number=$3,title='Replacement cartridge 203',supplier=product_id where product_id=$1",[key,barcode,part]);
+      snapshotIndex.add(["p",key,key,barcode,part,"Default",null,key]);
+      snapshotIndex.add(["g",key,originals[key],1]);
+      snapshotIndex.add(["m",key,key,1,0]);
+    }
+    snapshotIndex.add(["end","end"]);
+    const files = { upc: [], mpn: [] };
+    const summary = snapshotIndex.finish((lane, group) => files[lane].push(group));
+    assert.equal(summary.ready.upc.redirects,2);
+    assert.equal(summary.ready.mpn.redirects,1);
+    assert.equal(files.upc[0].keep,originals.rb);
+    const options = { lane: "upc", runId: "a".repeat(64), apply: true };
+    const preview = await conversion.reconcileReviewed(files.upc,{lane:"upc"});
+    assert.equal(preview.groups,1);
+    assert.equal(preview.held.length,1);
+    assert.equal(await id("rd"),originals.rd);
+    // Mirror the mapping detected by the offline preview.
+    await service.saveMerchantSku(scope, {id:"rb",sku:"rb"}, "ebay-live",
+      {merchantSku:"rb",status:"live",unitsPerPack:1,remoteIds:{listingId:"456789123"}}, "seed");
+    const beforeListings = await snapshot("catalog_listing_shadows");
+    await pool.query("update products set supplier='ra' where product_id='rb'");
+    await pool.query("update products set title='Assorted drill set' where product_id='rd'");
+    const changed = await conversion.reconcileReviewed(files.upc,{lane:"upc"});
+    assert.deepEqual(changed.held.map(g=>g.reason),["supplier-part-conflict"]);
+    assert.equal(changed.groups,1);
+    assert.equal(await id("ra"),originals.ra);
+    assert.equal(await id("rd"),originals.rd);
+    await pool.query("update products set supplier=product_id,title='Replacement cartridge 203' where product_id in ('rb','rd')");
+    const tampered = structuredClone(files.upc);
+    tampered[0].members[0][1] = "changed";
+    tampered[1].members[0][5] = "changed";
+    assert.equal((await conversion.reconcileReviewed(tampered,options)).held.length,2);
+    await assert.rejects(conversion.reconcileReviewed([files.upc[0],files.upc[0]],options),/overlapping/);
+    const result = await conversion.reconcileReviewed(files.upc,options);
+    assert.equal(result.redirectedMasters,2);
+    assert.equal(result.movedMembers,2);
+    assert.equal(await id("ra"),originals.rb);
+    assert.equal(await id("rd"),originals.rc);
+    assert.equal(await id("re"),originals.re);
+    assert.equal((await conversion.reconcileReviewed(files.upc,options)).already,2);
+    await pool.query("update products set brand='Other' where product_id='re'");
+    assert.equal((await conversion.reconcileReviewed(files.mpn,{...options,lane:"mpn"})).held.length,1);
+    await pool.query("update products set brand='Default',title='Separate wording' where product_id='re'");
+    assert.equal((await conversion.reconcileReviewed(files.mpn,{...options,lane:"mpn"})).redirectedMasters,1);
+    assert.equal(await id("re"),originals.rc);
+    assert.equal((await service.lookup(scope,{masterSku:originals.ra})).masterSku,originals.rb);
+    assert.deepEqual(await snapshot("catalog_listing_shadows"),beforeListings);
+    assert.equal((await pool.query("select 1 from catalog_master_events where detail->>'runId'=$1",[options.runId])).rowCount,6);
+
+    // Existing IDs sharing a supplier require agreement with the original
+    // part numbers, even if punctuation was changed after the preview.
+    const aliasSnapshot = indexRows();
+    aliasSnapshot.add(["start","start"]);
+    const sameSupplier = [["ge-1","GE"],["ge-2","General Electric"]];
+    for (const [key,brand] of sameSupplier) {
+      await feed([[key,null,null,brand]]);
+      await pool.query("update products set supplier='MAR',vendor_sku='AL123',mfr_part_number='AL-123',uom='EA',uom_qty=1 where product_id=$1",[key]);
+      aliasSnapshot.add(["p",key,key,null,"AL-123",brand,null,"MAR","AL123","EA",1]);
+      aliasSnapshot.add(["g",key,await id(key),1]);
+      aliasSnapshot.add(["m",key,key,1,0]);
+    }
+    aliasSnapshot.add(["end","end"]);
+    const aliases = [];
+    aliasSnapshot.finish((lane,g)=>{assert.equal(lane,"mpn"); aliases.push(g)});
+    await pool.query("update products set mfr_part_number='AL1-23' where product_id='ge-2'");
+    const aliasOptions={lane:"mpn",runId:"b".repeat(64),apply:true};
+    const staleMatch=await conversion.reconcileReviewed(aliases,aliasOptions);
+    assert.equal(staleMatch.held[0].reason,"supplier-format-conflict");
+    assert.notEqual(await id("ge-1"),await id("ge-2"));
+    await pool.query("update products set mfr_part_number='AL-123',vendor_sku='AL123-XL' where product_id='ge-2'");
+    assert.equal((await conversion.reconcileReviewed(aliases,aliasOptions)).held[0].reason,"supplier-sku-conflict");
+    await pool.query("update products set vendor_sku='AL123',uom_qty=12 where product_id='ge-2'");
+    assert.equal((await conversion.reconcileReviewed(aliases,aliasOptions)).held[0].reason,"supplier-unit-conflict");
+    await pool.query("update products set uom_qty=1 where product_id='ge-2'");
+    assert.equal((await conversion.reconcileReviewed(aliases,aliasOptions)).redirectedMasters,1);
+    assert.equal(await id("ge-1"),await id("ge-2"));
+    assert.equal((await conversion.reconcileReviewed(aliases,aliasOptions)).already,1);
+    const db = await pool.connect();
+    try {
+      await db.query("begin");
+      await db.query("insert into products(product_id,sku,supplier,vendor_sku,mfr_part_number,brand) values "
+        + "('size-a','size-a','RZ','SIZE-40','B1212','Berne'),('size-b','size-b','RZ','SIZE-42','B1212','Berne')");
+      const sizes=await assignProductRemoteIds(db,["size-a","size-b"],{datadump:true});
+      assert.equal(sizes.review[0].reason,"supplier-sku-conflict");
+      assert.equal(new Set(sizes.assignments.map(([,dp])=>dp)).size,2);
+    } finally { await db.query("rollback"); db.release(); }
   } finally {
     await pool.end();
     await admin.query("drop schema " + schema + " cascade");

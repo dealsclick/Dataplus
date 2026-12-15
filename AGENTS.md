@@ -134,6 +134,8 @@ The catalog is the approved operational product system. A product can have sourc
 
 ### Product identity and supplier matching
 
+For DP Remote ID assignment and consolidation, a matching valid UPC/GTIN is sufficient. If a barcode is missing, require an exact normalized MPN and either the same nonplaceholder brand or the same nonplaceholder manufacturer. Compare like fields only. Never use titles or descriptions, bridge distinct valid barcodes or group on MPN alone. Otherwise keep separate IDs. See `docs/catalog-master-products.md`. Preview complete memberships, screen for supplier identifier reuse and verify the reviewed file hash. Process confirmed UPC groups first. Preserve source SKUs, order history, receipts, channel mappings and redirects. Keep conflicts for review. Run `scripts/test-catalog-master-products.cjs` with an isolated local `CATALOG_MASTER_TEST_DATABASE_URL` ending in `_catalog_master_test`.
+
 Match and retain supplier coverage in this order:
 
 1. Exact UPC/GTIN/identifier match.
@@ -141,7 +143,7 @@ Match and retain supplier coverage in this order:
 3. Exact manufacturer part number match as a reviewable candidate unless another confirmed identifier also links the records.
 4. Close match only as a reviewable suggestion; never silently merge it.
 
-Brand is descriptive context only. It must never create, reject, or increase confidence in a supplier-product match because multiple suppliers may carry the same brands and supplier feeds may contain inconsistent brand text. Show every potential identifier-based supplier candidate with the matched UPC, MPN, vendor SKU, source SKU, and match basis so an operator can approve or reject uncertain relationships.
+Outside the DP Remote ID fallback above, brand is descriptive context only. It must never create, reject, or increase confidence in a supplier-product match because multiple suppliers may carry the same brands and supplier feeds may contain inconsistent brand text. Show every potential identifier-based supplier candidate with the matched UPC, MPN, vendor SKU, source SKU, and match basis so an operator can approve or reject uncertain relationships.
 
 Products may belong to multiple suppliers. Show supplier coverage in the catalog and on the product detail page. Do not use a generic “Load alternates” workflow as the primary relationship model.
 

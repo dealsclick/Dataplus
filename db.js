@@ -1,6 +1,7 @@
 const { SHOPIFY_ORDER_TASKS, EBAY_ORDER_TASKS, TEMU_ORDER_TASKS, TIKTOK_ORDER_TASKS, WALMART_TASKS, CRITICAL_JOB_POLICIES, HEAVY_RESOURCE_TASKS, WORKLOAD_LIMITS, validateLane, laneSql } = require('./lib/worker-lanes');
 const { shippingClassSql, shippingFunctionSql } = require("./lib/shipping-filter-sql");
 const { Pool } = require("pg");
+const brandAliases = require("./lib/catalog-brand-aliases");
 const { sourcePriceFloors } = require("./lib/product-price-floors");
 const crypto = require("crypto");
 const fs = require("fs");
@@ -545,6 +546,7 @@ async function initRelationalSchema() {
       await client.query("select pg_advisory_lock($1)", [8249317]);
       lockAcquired = true;
       if (relationalSchemaReady) return true;
+      await brandAliases.ensureBrandAliases(client);
       const migrationTable = await client.query("select to_regclass('public.schema_migrations') as table_name");
       if (migrationTable.rows[0]?.table_name) {
         const schemaVersion = await client.query(
@@ -8203,6 +8205,11 @@ function vendorCatalogWhere(options = {}) {
       }
     }
   }
+  const brandMatches = options.brandRegistry?.search(q) || [];
+  if (brandMatches.length) {
+    params.push(brandMatches);
+    where[0] = `(${where[0]} or lower(brand) = any($${params.length}::text[]))`;
+  }
   const suppliers = String(filters.suppliers || filters.supplier || "")
     .split("|")
     .map((value) => nullableString(value)?.toLowerCase())
@@ -8286,8 +8293,8 @@ function vendorCatalogWhere(options = {}) {
   }
   const brands = splitFilterValues(filters.brand).map((value) => value.toLowerCase());
   if (brands.length) {
-    params.push(brands);
-    where.push(`lower(coalesce(brand, '')) = any($${params.length})`);
+    params.push(options.brandRegistry?.expand(brands) || brands);
+    where.push(`lower(brand) = any($${params.length}::text[])`);
   }
   const manufacturers = splitFilterValues(filters.manufacturer).map((value) => value.toLowerCase());
   if (manufacturers.length) {
@@ -9256,7 +9263,8 @@ async function listVendorCatalogItems(options = {}) {
   }
   const filters = await vendorCatalogFiltersWithSupplierKeys(client, options.filters || {});
   const hasUserFilters = Object.values(filters).some((value) => nullableString(value));
-  if (exactQ && /^[a-z0-9_-]{5,}$/i.test(exactQ) && !hasUserFilters) {
+  const brandRegistry = exactQ || filters.brand ? await brandAliases.readRegistry(client) : null;
+  if (exactQ && /^[a-z0-9_-]{5,}$/i.test(exactQ) && !hasUserFilters && !brandRegistry.search(exactQ).length) {
     const result = await client.query(`
       with matches as (
         select * from vendor_catalog_items where lower(source_sku) = $1
@@ -9279,7 +9287,7 @@ async function listVendorCatalogItems(options = {}) {
     };
   }
   const textSearchReady = (await client.query("select to_regclass('vendor_catalog_items_search_trgm_idx') is not null as ready")).rows[0]?.ready;
-  const vendorCatalogQuery = vendorCatalogWhere({ ...options, filters, textSearchReady });
+  const vendorCatalogQuery = vendorCatalogWhere({ ...options, filters, textSearchReady, brandRegistry });
   const params = [...vendorCatalogQuery.params];
   let whereSql = vendorCatalogQuery.whereSql;
   if (latestCursor) {
@@ -9335,7 +9343,8 @@ async function collectVendorCatalogItems(options = {}) {
   const limit = Math.max(1, Math.min(25000, Number(options.limit || 10000)));
   const filters = await vendorCatalogFiltersWithSupplierKeys(client, options.filters || {});
   const textSearchReady = (await client.query("select to_regclass('vendor_catalog_items_search_trgm_idx') is not null as ready")).rows[0]?.ready;
-  const { params, whereSql } = vendorCatalogWhere({ ...options, filters, textSearchReady });
+  const brandRegistry = options.q || options.query || filters.brand ? await brandAliases.readRegistry(client) : null;
+  const { params, whereSql } = vendorCatalogWhere({ ...options, filters, textSearchReady, brandRegistry });
   const includeCount = options.includeCount !== false;
   const listLimit = includeCount ? limit : limit + 1;
   const listParams = [...params, listLimit];
@@ -19776,6 +19785,7 @@ async function listProducts(options = {}) {
     where.push(`products.product_id = any($${params.length}::text[])`);
   }
   const filters = options.filters || {};
+  const brandRegistry = q || filters.brand ? await brandAliases.readRegistry(client) : null;
   const shippingClasses = splitFilterValues(filters.shippingClass);
   if (shippingClasses.length) {
     params.push(shippingClasses);
@@ -19801,9 +19811,12 @@ async function listProducts(options = {}) {
     params.push([...searchMatches.keys()]);
     where.push(`products.product_id = any($${params.length}::text[])`);
   } else if (q) {
+    const matchedBrands = brandRegistry.search(q);
+    if (matchedBrands.length) params.push(matchedBrands);
     params.push(`%${escapeProductSearchTerm(q.toLowerCase())}%`);
     where.push(`(
       lower(sku) like $${params.length}
+      ${matchedBrands.length ? `or lower(brand) = any($${params.length - 1}::text[])` : ""}
       or lower(coalesce(title, '')) like $${params.length}
       or lower(coalesce(brand, '')) like $${params.length}
       or lower(coalesce(vendor_sku, '')) like $${params.length}
@@ -19884,7 +19897,7 @@ async function listProducts(options = {}) {
   }
   const brandValues = splitFilterValues(filters.brand).map((value) => value.toLowerCase());
   if (brandValues.length) {
-    params.push(brandValues);
+    params.push(brandRegistry.expand(brandValues));
     where.push(`lower(coalesce(brand, '')) = any($${params.length})`);
   }
   const manufacturerValues = splitFilterValues(filters.manufacturer).map((value) => value.toLowerCase());
@@ -20647,24 +20660,375 @@ async function inventoryReportingSummary(options = {}) {
   };
 }
 
-async function salesReportingSummary(options = {}) {
-  const pool = getPool();
-  if (!pool) return null;
-  await initRelationalSchema();
-  await catalogMasterService.init();
-  // A report expands the same filtered order set across several dimensions.
-  // Keep that work on one bounded read-only connection so a report cannot
-  // monopolize the pool and delay sessions or operational requests.
-  const client = await pool.connect();
+function salesReportingLineSalesSelect(orderSource = "sales_report_filtered_orders", resolveBrands = false) {
+  // Keep PO allocations at line level, but price each distinct catalog group once.
+  // A persisted catalog ID normally resolves the sale. COALESCE skips the
+  // alias, listing and Remote ID lookups unless that product no longer exists.
+  return `
+    with sold_lines as materialized (
+      select li.line_id, li.line_index, fo.order_id, fo.order_number, fo.fulfillment_routes,
+        li.sku, li.mapped_sku, li.original_sku, li.title, coalesce(li.qty, 0) as qty,
+        lower(coalesce(nullif(li.mapped_sku, ''), nullif(li.sku, ''), nullif(li.original_sku, ''))) as po_sku,
+        nullif(fields."purchaseOrderId", '') as direct_po_id,
+        nullif(fields."catalogIdentityMatch" ->> 'remoteId', '') as remote_id,
+        coalesce(li.price, 0) as line_price,
+        case when pack.multiplier ~ '^[1-9][0-9]*(\\.[0-9]+)?$' then pack.multiplier::numeric else 1::numeric end as units_per_sale,
+        coalesce(
+          (select raw_product.product_id from products raw_product
+           where raw_product.product_id = nullif(fields."catalogIdentityMatch" ->> 'productId', '')),
+          (select candidate.product_id
+           from (
+              select mapped_product.product_id, 10 as priority
+              from products mapped_product
+              where nullif(li.mapped_sku, '') is not null and lower(mapped_product.sku) = lower(li.mapped_sku)
+              union all
+              select order_product.product_id, 20 as priority
+              from products order_product
+              where nullif(li.sku, '') is not null and lower(order_product.sku) = lower(li.sku)
+              union all
+              select mapped_alias.product_id, 30 as priority
+              from product_aliases mapped_alias
+              where mapped_alias.active = true and nullif(li.mapped_sku, '') is not null
+                and lower(mapped_alias.alias_sku) = lower(li.mapped_sku)
+              union all
+              select order_alias.product_id, 40 as priority
+              from product_aliases order_alias
+              where order_alias.active = true and nullif(li.sku, '') is not null
+                and lower(order_alias.alias_sku) = lower(li.sku)
+              union all
+              select listing_product.product_id, 50 as priority
+              from (
+                select min(listing.source_product_id) as product_id
+                from catalog_listing_shadows listing
+                join catalog_channel_accounts account using(tenant_id, company_id, account_id)
+                where listing.tenant_id = 'organization-default' and listing.company_id = 'linq-usa'
+                  and listing.status = 'live' and account.status = 'active'
+                  and listing.merchant_sku_key = lower(coalesce(nullif(li.original_sku, ''), nullif(li.sku, '')))
+                  and regexp_replace(lower(account.channel_key), '[^a-z0-9]', '', 'g') =
+                    regexp_replace(lower(coalesce(nullif(fo.source, ''), nullif(fo.channel_source, ''))), '[^a-z0-9]', '', 'g')
+                having count(distinct listing.master_id) = 1
+              ) listing_product
+              where listing_product.product_id is not null
+              union all
+              select original_product.product_id, 60 as priority
+              from products original_product
+              where nullif(li.original_sku, '') is not null and lower(original_product.sku) = lower(li.original_sku)
+              union all
+              select original_alias.product_id, 70 as priority
+              from product_aliases original_alias
+              where original_alias.active = true and nullif(li.original_sku, '') is not null
+                and lower(original_alias.alias_sku) = lower(li.original_sku)
+              union all
+              select remote_member.product_id, 80 as priority
+              from (
+                with recursive linked_masters as (
+                  select tenant_id, master_id, status, merged_into_master_id
+                  from catalog_master_products fallback_master
+                  where fallback_master.tenant_id = 'organization-default'
+                    and fallback_master.master_sku = upper(coalesce(
+                      nullif(fields."catalogIdentityMatch" ->> 'remoteId', ''),
+                      case when coalesce(nullif(li.mapped_sku, ''), nullif(li.sku, ''), nullif(li.original_sku, '')) ~* '^DP[0-9]+$'
+                        then coalesce(nullif(li.mapped_sku, ''), nullif(li.sku, ''), nullif(li.original_sku, '')) end
+                    ))
+                  union
+                  select next_master.tenant_id, next_master.master_id, next_master.status, next_master.merged_into_master_id
+                  from linked_masters old_master join catalog_master_products next_master
+                    on next_master.tenant_id = old_master.tenant_id and next_master.master_id = old_master.merged_into_master_id
+                  where old_master.status = 'merged'
+                )
+                select fallback_member.product_id
+                from linked_masters g join catalog_master_members fallback_member using(tenant_id, master_id)
+                where g.status = 'active' and fallback_member.membership_status = 'confirmed'
+                order by fallback_member.is_primary desc, fallback_member.created_at, fallback_member.product_id
+                limit 1
+              ) remote_member
+           ) candidate
+            order by candidate.priority, candidate.product_id
+            limit 1
+          )
+        ) as product_id
+      from ${orderSource} fo
+      join order_line_items li on li.order_id = fo.order_id
+      cross join lateral jsonb_to_record(li.raw) fields(
+        "catalogIdentityMatch" jsonb, "purchaseOrderId" text, "inventoryMultiplier" text, "unitsPerPack" text
+      )
+      cross join lateral (
+        select coalesce(nullif(fields."inventoryMultiplier", ''), nullif(fields."catalogIdentityMatch" ->> 'unitsPerSale', ''), nullif(fields."unitsPerPack", '')) as multiplier
+      ) pack
+    ), report_products as materialized (
+      select p.product_id, p.sku, p.title, p.brand, p.supplier,
+        coalesce(nullif(p.mfr_part_number, ''), nullif(p.raw ->> 'mpn', ''), nullif(p.raw ->> 'manufacturerPartNumber', '')) as mpn,
+        coalesce(nullif(p.barcode, ''), nullif(p.raw ->> 'upc', ''), nullif(p.raw ->> 'gtin', '')) as upc,
+        member.match_basis, master_product.master_id, master_product.master_sku,
+        coalesce('master:' || master_product.master_id, 'product:' || p.product_id) as cost_key
+      from (select distinct product_id from sold_lines where product_id is not null) sold
+      join products p on p.product_id = sold.product_id
+      left join catalog_master_members member on member.tenant_id = 'organization-default'
+        and member.product_id = p.product_id and member.membership_status = 'confirmed'
+      left join catalog_master_products master_product on master_product.tenant_id = member.tenant_id
+        and master_product.master_id = member.master_id and master_product.status = 'active'
+    ), group_products as materialized (
+      select groups.cost_key, group_member.product_id
+      from (select distinct cost_key, master_id from report_products where master_id is not null) groups
+      join catalog_master_members group_member on group_member.tenant_id = 'organization-default'
+        and group_member.master_id = groups.master_id and group_member.membership_status = 'confirmed'
+      union all
+      select cost_key, product_id from report_products where master_id is null
+    ), linked_sources as (
+      select distinct on (gp.cost_key, link.vendor_id, link.source_sku)
+        gp.cost_key, lower(link.vendor_id) as supplier_key,
+        coalesce(nullif(vendor.name, ''), nullif(vendor.code, ''), link.vendor_id) as supplier_name,
+        vendor.raw -> 'pricingRules' ->> 'costBasis' as configured_cost_basis,
+        item.cost, item.uom_qty, item.raw, true as linked
+      from group_products gp
+      join product_supplier_links link on link.product_id = gp.product_id
+      left join vendor_catalog_items item on item.vendor_id = link.vendor_id and item.source_sku = link.source_sku
+      left join vendors vendor on vendor.vendor_id = link.vendor_id
+      order by gp.cost_key, link.vendor_id, link.source_sku, item.updated_at desc nulls last
+    ), product_sources as materialized (
+      select gp.cost_key, p.cost, p.uom_qty, p.raw,
+        lower(coalesce(nullif(p.supplier_code, ''), nullif(p.supplier, ''))) as source_key,
+        lower(coalesce(nullif(p.supplier, ''), nullif(p.supplier_code, ''))) as source_name
+      from group_products gp
+      join products p on p.product_id = gp.product_id
+      where lower(coalesce(nullif(p.supplier_code, ''), nullif(p.supplier, ''))) not in ('unassigned', 'unknown', 'none', 'n/a')
+    ), supplier_directory as materialized (
+      select source.*, matched.vendor_id, matched.name, matched.configured_cost_basis
+      from (select distinct source_key, source_name from product_sources) source
+      left join lateral (
+        select v.vendor_id, v.name, v.raw -> 'pricingRules' ->> 'costBasis' as configured_cost_basis
+        from vendors v
+        where lower(v.vendor_id) = source.source_key or lower(coalesce(v.code, '')) = source.source_key
+          or lower(v.name) = source.source_name
+        order by (lower(v.vendor_id) = source.source_key) desc,
+          (lower(coalesce(v.code, '')) = source.source_key) desc, v.updated_at desc, v.vendor_id
+        limit 1
+      ) matched on true
+    ), supplier_sources as (
+      select * from linked_sources
+      union all
+      select p.cost_key, coalesce(lower(d.vendor_id), p.source_key), coalesce(nullif(d.name, ''), p.source_name),
+        d.configured_cost_basis, p.cost, p.uom_qty, p.raw, false
+      from product_sources p join supplier_directory d using (source_key, source_name)
+    ), supplier_prices as (
+      select cost_key, supplier_key, linked,
+        case
+          -- ORS NASCO / ESB uses these repeated placeholder prices. Keep the
+          -- supplier as evidence, but never charge them as an estimated cost.
+          when cost <= 0 or (supplier_key = 'esb' and cost in (99999, 99999.99)) then null
+          when lower(coalesce(configured_cost_basis, '')) = 'sell-unit'
+            or lower(supplier_name) in ('rjs', 'uss')
+            or lower(supplier_name) like '%rj schinner%'
+            or lower(supplier_name) like '%essendant%'
+            then cost / greatest(supplier_uom_qty, 1)
+          else cost
+        end as each_cost
+      from supplier_sources
+      cross join lateral (
+        select greatest(1::numeric, uom_qty,
+          case when coalesce(raw ->> 'minQuantity', raw ->> 'min_quantity', '') ~ '^[0-9]+(\\.[0-9]+)?$'
+            then coalesce(raw ->> 'minQuantity', raw ->> 'min_quantity')::numeric end,
+          case when coalesce(raw ->> 'quantityIncrements', raw ->> 'quantity_increments', '') ~ '^[0-9]+(\\.[0-9]+)?$'
+            then coalesce(raw ->> 'quantityIncrements', raw ->> 'quantity_increments')::numeric end
+        ) as supplier_uom_qty
+      ) uom
+    ), normalized_supplier_costs as (
+      -- Use the linked feed first for each supplier, then its managed SKU.
+      -- Multiple SKUs from one vendor still contribute only one average.
+      select cost_key, supplier_key,
+        coalesce(avg(each_cost) filter (where linked), avg(each_cost) filter (where not linked)) as each_unit_cost
+      from supplier_prices
+      group by cost_key, supplier_key
+    ), supplier_costs as materialized (
+      select cost_key, avg(each_unit_cost) as average_each_unit_cost,
+        count(each_unit_cost)::integer as priced_supplier_count, count(*)::integer as supplier_evidence_count
+      from normalized_supplier_costs group by cost_key
+    ), po_links as materialized (
+      -- Expand legacy links once. Looking for a matching SKU in every PO for
+      -- each sold line made unlinked orders the most expensive ones to report.
+      select order_id, direct_po_id as po_id from sold_lines where direct_po_id is not null
+      union
+      select fo.order_id, ids.value from ${orderSource} fo
+      cross join lateral jsonb_array_elements_text(fo.po_ids) ids(value)
+      union
+      select fo.order_id, po.po_id from ${orderSource} fo
+      cross join lateral jsonb_array_elements_text(fo.po_numbers) numbers(value)
+      join purchase_order_records po on lower(po.po_number) = lower(numbers.value)
+      union
+      select fo.order_id, po.po_id
+      from purchase_order_records po
+      cross join lateral jsonb_array_elements_text(
+        case when jsonb_typeof(po.raw -> 'orderIds') = 'array' then po.raw -> 'orderIds' else '[]'::jsonb end
+      ) ids(value)
+      join ${orderSource} fo on fo.order_id = ids.value
+    ), direct_costs as materialized (
+      select distinct on (li.line_id) li.line_id,
+        purchase_line.estimated_unit_cost * coalesce(nullif(demand_allocation.quantity, 0) / nullif(li.qty, 0), 1::numeric) as unit_cost,
+        purchase_order.po_id, purchase_order.po_number
+      from po_links link
+      join sold_lines li on li.order_id = link.order_id
+      join purchase_order_records purchase_order on purchase_order.po_id = link.po_id
+        and lower(coalesce(purchase_order.status, '')) not in ('canceled', 'cancelled', 'rejected', 'superseded', 'deleted', 'void', 'voided')
+      join purchase_order_line_items purchase_line on purchase_line.po_id = link.po_id
+      left join lateral (
+        select sum(case when coalesce(demand_link.value ->> 'qty', '') ~ '^[0-9]+(\\.[0-9]+)?$' then (demand_link.value ->> 'qty')::numeric else 0 end) as quantity
+        from jsonb_array_elements(case when jsonb_typeof(purchase_line.raw -> 'purchaseDemandLinks') = 'array' then purchase_line.raw -> 'purchaseDemandLinks' else '[]'::jsonb end) demand_link(value)
+        where demand_link.value ->> 'orderId' = li.order_id
+          and (
+            nullif(demand_link.value ->> 'sku', '') is null
+            or lower(demand_link.value ->> 'sku') = li.po_sku
+          )
+      ) demand_allocation on true
+      where purchase_line.estimated_unit_cost is not null
+        and lower(coalesce(nullif(purchase_line.sku, ''), purchase_line.raw ->> 'sku', '')) = li.po_sku
+        and (
+          demand_allocation.quantity is not null
+          or purchase_line.raw ->> 'orderId' = li.order_id
+          or purchase_line.raw -> 'linkedOrderIds' @> jsonb_build_array(li.order_id)
+          or (
+            purchase_order.raw -> 'orderIds' @> jsonb_build_array(li.order_id)
+            and (
+              purchase_line.raw -> 'orderNumbers' @> jsonb_build_array(li.order_number)
+              or purchase_order.raw -> 'orderNumbers' @> jsonb_build_array(li.order_number)
+            )
+          )
+          or purchase_order.po_id = li.direct_po_id
+        )
+      order by li.line_id,
+        (demand_allocation.quantity is not null) desc,
+        (purchase_line.raw ->> 'orderId' = li.order_id) desc,
+        purchase_order.updated_at desc,
+        purchase_line.line_index, purchase_line.line_id
+    )
+    select
+      li.line_id,
+      li.line_index,
+      li.order_id,
+      li.sku,
+      li.mapped_sku,
+      li.original_sku,
+      p.product_id,
+      coalesce(nullif(p.sku, ''), nullif(li.mapped_sku, ''), nullif(li.sku, ''), nullif(li.original_sku, ''), 'Unmapped') as source_sku,
+      p.master_id,
+      coalesce(nullif(p.master_sku, ''), li.remote_id) as remote_id,
+      coalesce(nullif(p.match_basis, ''), case when p.product_id is null then 'unmapped' else 'order-sku' end) as match_basis,
+      p.mpn, p.upc,
+      coalesce(nullif(p.title, ''), li.title) as title,
+      coalesce(li.qty, 0) as qty,
+      li.units_per_sale,
+      li.line_price,
+      case
+        when verified_po.unit_cost is not null then verified_po.unit_cost
+        when supplier_cost.average_each_unit_cost is not null then supplier_cost.average_each_unit_cost * li.units_per_sale
+        else 0::numeric
+      end as line_cost,
+      case
+        when verified_po.unit_cost is not null then 'verified_po'
+        when supplier_cost.average_each_unit_cost is not null then 'supplier_average'
+        when coalesce(supplier_cost.supplier_evidence_count, 0) > 0 then 'supplier_cost_unavailable'
+        else 'missing_supplier'
+      end as cost_basis,
+      (verified_po.unit_cost is not null) as cost_verified,
+      coalesce(supplier_cost.priced_supplier_count, 0)::integer as supplier_cost_count,
+      coalesce(supplier_cost.supplier_evidence_count, 0)::integer as supplier_evidence_count,
+      supplier_cost.average_each_unit_cost as average_supplier_each_cost,
+      verified_po.po_id as cost_purchase_order_id,
+      verified_po.po_number as cost_purchase_order_number,
+      coalesce(${resolveBrands ? "bn.name," : ""} nullif(p.brand, ''), 'Unbranded') as brand,
+      coalesce(nullif(p.supplier, ''), 'Unassigned') as supplier
+    from sold_lines li
+    left join report_products p on p.product_id = li.product_id
+    ${resolveBrands ? "left join sales_report_brand_names bn on bn.key = lower(trim(regexp_replace(normalize(p.brand, NFKC), '[[:space:]]+', ' ', 'g')))" : ""}
+    left join supplier_costs supplier_cost on supplier_cost.cost_key = p.cost_key
+    left join direct_costs direct_cost on direct_cost.line_id = li.line_id
+    left join lateral (
+      with route_links as (
+        select route.value as route
+        from jsonb_array_elements(li.fulfillment_routes) route(value)
+        where (
+            (coalesce(route.value ->> 'lineIndex', '') ~ '^[0-9]+$' and (route.value ->> 'lineIndex')::integer = li.line_index)
+            or nullif(route.value ->> 'lineId', '') = li.line_id
+          )
+          and coalesce(nullif(route.value ->> 'purchaseOrderId', ''), nullif(route.value ->> 'purchaseOrderNumber', '')) is not null
+          and lower(coalesce(route.value ->> 'status', '')) not in ('canceled', 'cancelled', 'supplier_commitment_canceled')
+      ), route_cost_rows as (
+        select
+          purchase_order.po_id,
+          purchase_order.po_number,
+          purchase_line.estimated_unit_cost,
+          coalesce(
+            nullif(link_allocation.quantity, 0),
+            (case when coalesce(route_link.route ->> 'qty', route_link.route ->> 'quantity', '') ~ '^[0-9]+(\\.[0-9]+)?$'
+              then coalesce(route_link.route ->> 'qty', route_link.route ->> 'quantity')::numeric else coalesce(li.qty, 0) end)
+              * (case when coalesce(route_link.route ->> 'purchaseUnitsPerSale', '') ~ '^[0-9]+(\\.[0-9]+)?$'
+                then (route_link.route ->> 'purchaseUnitsPerSale')::numeric else 1::numeric end),
+            coalesce(li.qty, 0)
+          ) as allocated_purchase_units
+        from route_links route_link
+        join purchase_order_records purchase_order on (
+          purchase_order.po_id = nullif(route_link.route ->> 'purchaseOrderId', '')
+          or (nullif(route_link.route ->> 'purchaseOrderId', '') is null
+            and lower(purchase_order.po_number) = lower(route_link.route ->> 'purchaseOrderNumber'))
+        ) and lower(coalesce(purchase_order.status, '')) not in ('canceled', 'cancelled', 'rejected', 'superseded', 'deleted', 'void', 'voided')
+        join lateral (
+          select purchase_line_candidate.*
+          from purchase_order_line_items purchase_line_candidate
+          where purchase_line_candidate.po_id = purchase_order.po_id
+            and purchase_line_candidate.estimated_unit_cost is not null
+            and (
+              nullif(purchase_line_candidate.raw ->> 'routeId', '') = nullif(route_link.route ->> 'id', '')
+              or exists (
+                select 1
+                from jsonb_array_elements(case when jsonb_typeof(purchase_line_candidate.raw -> 'purchaseDemandLinks') = 'array' then purchase_line_candidate.raw -> 'purchaseDemandLinks' else '[]'::jsonb end) demand_link(value)
+                where nullif(demand_link.value ->> 'routeId', '') = nullif(route_link.route ->> 'id', '')
+              )
+              or (
+                coalesce(nullif(purchase_line_candidate.raw ->> 'orderId', ''), nullif(route_link.route ->> 'orderId', ''), li.order_id) = li.order_id
+                and lower(coalesce(nullif(purchase_line_candidate.sku, ''), purchase_line_candidate.raw ->> 'sku', '')) = lower(coalesce(nullif(route_link.route ->> 'supplierManagedSku', ''), nullif(route_link.route ->> 'sku', ''), nullif(li.mapped_sku, ''), nullif(li.sku, ''), nullif(li.original_sku, '')))
+              )
+            )
+          order by
+            (nullif(purchase_line_candidate.raw ->> 'routeId', '') = nullif(route_link.route ->> 'id', '')) desc,
+            (exists (
+              select 1
+              from jsonb_array_elements(case when jsonb_typeof(purchase_line_candidate.raw -> 'purchaseDemandLinks') = 'array' then purchase_line_candidate.raw -> 'purchaseDemandLinks' else '[]'::jsonb end) demand_link(value)
+              where nullif(demand_link.value ->> 'routeId', '') = nullif(route_link.route ->> 'id', '')
+            )) desc,
+            purchase_line_candidate.line_index
+          limit 1
+        ) purchase_line on true
+        left join lateral (
+          select sum(case when coalesce(demand_link.value ->> 'qty', '') ~ '^[0-9]+(\\.[0-9]+)?$' then (demand_link.value ->> 'qty')::numeric else 0 end) as quantity
+          from jsonb_array_elements(case when jsonb_typeof(purchase_line.raw -> 'purchaseDemandLinks') = 'array' then purchase_line.raw -> 'purchaseDemandLinks' else '[]'::jsonb end) demand_link(value)
+          where nullif(demand_link.value ->> 'routeId', '') = nullif(route_link.route ->> 'id', '')
+            or (nullif(demand_link.value ->> 'routeId', '') is null and demand_link.value ->> 'orderId' = li.order_id)
+        ) link_allocation on true
+      )
+      select
+        sum(estimated_unit_cost * allocated_purchase_units) / nullif(coalesce(li.qty, 0), 0) as unit_cost,
+        (array_agg(po_id order by po_id))[1] as po_id,
+        (array_agg(po_number order by po_number))[1] as po_number
+      from route_cost_rows
+    ) route_cost on true
+    cross join lateral (
+      select coalesce(route_cost.unit_cost, direct_cost.unit_cost) as unit_cost,
+        case when route_cost.unit_cost is not null then route_cost.po_id else direct_cost.po_id end as po_id,
+        case when route_cost.unit_cost is not null then route_cost.po_number else direct_cost.po_number end as po_number
+    ) verified_po
+  `;
+}
+
+// Extract the few fields we need in one pass over each compressed order. Do
+// not copy entire marketplace payloads into the report's temporary tables.
+function salesReportingOrderScope(options) {
   const from = nullableString(options.from);
   const to = nullableString(options.to);
   const channel = nullableString(options.channel);
-  const costScope = ["all", "complete", "missing"].includes(String(options.costScope || "all")) ? String(options.costScope || "all") : "all";
   const params = [];
   const where = [
     "o.reportable = true",
     "lower(coalesce(o.status, '')) not in ('deleted', 'canceled', 'cancelled', 'void', 'voided')",
-    "lower(coalesce(o.raw ->> 'financialStatus', o.raw ->> 'financial_status', 'paid')) not in ('pending', 'unpaid', 'payment_pending', 'authorization_pending', 'failed', 'voided')"
+    `lower(coalesce(details."financialStatus", details.financial_status, 'paid')) not in ('pending', 'unpaid', 'payment_pending', 'authorization_pending', 'failed', 'voided')`
   ];
   if (from) {
     params.push(from);
@@ -20681,7 +21045,14 @@ async function salesReportingSummary(options = {}) {
   const filteredOrders = `
     with filtered_orders as (
       select
-        o.*,
+        o.order_id, o.order_number, o.internal_order_number, o.marketplace_order_id,
+        o.source, o.channel_source, o.buyer, o.customer_id, o.status, o.qty,
+        coalesce(nullif(details."financialStatus", ''), nullif(details.financial_status, ''), 'Paid') as payment_status,
+        (o.shipped_at is not null or o.tracking_number is not null or
+          case when jsonb_typeof(details.shipments) = 'array' then jsonb_array_length(details.shipments) > 0 else false end) as has_shipment,
+        case when jsonb_typeof(details."fulfillmentRoutes") = 'array' then details."fulfillmentRoutes" else '[]'::jsonb end as fulfillment_routes,
+        case when jsonb_typeof(details."purchaseOrderIds") = 'array' then details."purchaseOrderIds" else '[]'::jsonb end as po_ids,
+        case when jsonb_typeof(details."purchaseOrderNumbers") = 'array' then details."purchaseOrderNumbers" else '[]'::jsonb end as po_numbers,
         coalesce(o.order_date, o.created_at) as sales_at,
         coalesce(case when lower(coalesce(o.source,o.channel_source,''))='temu' then settlement_financials.gross_sales end,
           nullif(o.paid_amount, 0), o.total, 0) as gross_sales,
@@ -20691,7 +21062,6 @@ async function salesReportingSummary(options = {}) {
           nullif(o.paid_amount, 0), o.total, 0)
           - coalesce(case when lower(coalesce(o.source,o.channel_source,''))='temu' then settlement_financials.refunds end,
             o.refund_amount, 0) as net_sales,
-        coalesce(o.product_cost, 0) as recorded_product_cost,
         coalesce(shipping_revenue.customer_shipping_paid, case
           when channel_shipping.value ~ '^-?[0-9]+(\\.[0-9]+)?$' then channel_shipping.value::numeric
           else shipping_lines.customer_shipping_collected
@@ -20708,9 +21078,14 @@ async function salesReportingSummary(options = {}) {
         shipping_adjustments.total as shipping_cost_adjustments,
         coalesce(channel_financials.actual_fee, channel_financials.estimated_fee, o.marketplace_fees, 0) as estimated_marketplace_fees
       from order_records o
+      cross join lateral jsonb_to_record(o.raw) details(
+        "financialStatus" text, financial_status text, "shippingPaid" text, "shippingCollected" text,
+        "customerShipping" text, "shippingLines" jsonb, "shippingCostAdjustments" jsonb,
+        shipments jsonb, "fulfillmentRoutes" jsonb, "purchaseOrderIds" jsonb, "purchaseOrderNumbers" jsonb
+      )
       left join order_shipping_revenue shipping_revenue on shipping_revenue.order_id = o.order_id
       left join lateral (
-        select coalesce(nullif(o.raw ->> 'shippingPaid', ''), nullif(o.raw ->> 'shippingCollected', ''), nullif(o.raw ->> 'customerShipping', ''), '') as value
+        select coalesce(nullif(details."shippingPaid", ''), nullif(details."shippingCollected", ''), nullif(details."customerShipping", ''), '') as value
       ) channel_shipping on true
       left join lateral (
         select coalesce(sum(
@@ -20719,11 +21094,11 @@ async function salesReportingSummary(options = {}) {
             else 0
           end
         ), 0) as customer_shipping_collected
-        from jsonb_array_elements(case when jsonb_typeof(o.raw -> 'shippingLines') = 'array' then o.raw -> 'shippingLines' else '[]'::jsonb end) as shipping_line(value)
+        from jsonb_array_elements(case when jsonb_typeof(details."shippingLines") = 'array' then details."shippingLines" else '[]'::jsonb end) as shipping_line(value)
       ) shipping_lines on true
       left join lateral (
         select coalesce(sum(case when adjustment.value ->> 'amount' ~ '^-?[0-9]+(\\.[0-9]+)?$' then (adjustment.value ->> 'amount')::numeric else 0 end), 0) as total
-        from jsonb_array_elements(case when jsonb_typeof(o.raw -> 'shippingCostAdjustments') = 'array' then o.raw -> 'shippingCostAdjustments' else '[]'::jsonb end) as adjustment(value)
+        from jsonb_array_elements(case when jsonb_typeof(details."shippingCostAdjustments") = 'array' then details."shippingCostAdjustments" else '[]'::jsonb end) as adjustment(value)
       ) shipping_adjustments on true
       left join lateral (
         select
@@ -20756,137 +21131,32 @@ async function salesReportingSummary(options = {}) {
       ) settlement_financials on true
       where ${where.join(" and ")}
     )`;
-  const lineSalesCte = `${filteredOrders}, line_sales as (
-    select
-      li.line_id,
-      fo.order_id,
-      fo.sales_at,
-      fo.channel_source,
-      fo.source,
-      fo.buyer,
-      fo.customer_id,
-      li.sku,
-      li.mapped_sku,
-      li.original_sku,
-      p.product_id,
-      coalesce(nullif(p.sku, ''), nullif(li.mapped_sku, ''), nullif(li.sku, ''), nullif(li.original_sku, ''), 'Unmapped') as source_sku,
-      master_product.master_id,
-      coalesce(nullif(master_product.master_sku, ''), nullif(li.raw -> 'catalogIdentityMatch' ->> 'remoteId', '')) as remote_id,
-      coalesce(nullif(member.match_basis, ''), case when p.product_id is null then 'unmapped' else 'order-sku' end) as match_basis,
-      coalesce(nullif(p.mfr_part_number, ''), nullif(p.raw ->> 'mpn', ''), nullif(p.raw ->> 'manufacturerPartNumber', '')) as mpn,
-      coalesce(nullif(p.barcode, ''), nullif(p.raw ->> 'upc', ''), nullif(p.raw ->> 'gtin', '')) as upc,
-      coalesce(nullif(p.title, ''), li.title) as title,
-      coalesce(li.qty, 0) as qty,
-      selling_unit.units_per_sale,
-      coalesce(li.price, 0) as line_price,
-      case
-        when nullif(li.cost, 0) is not null then li.cost * case
-          when lower(coalesce(li.raw ->> 'costSource', '')) = 'catalog_estimate'
-            and li.raw -> 'catalogIdentityMatch' ->> 'mode' = 'shopify-merchant-sku'
-            and coalesce(li.raw ->> 'costIncludesInventoryMultiplier', 'false') <> 'true'
-            then selling_unit.units_per_sale
-          else 1::numeric
-        end
-        when variant_cost.unit_cost is not null then variant_cost.unit_cost
-        else coalesce(p.cost, 0) * selling_unit.units_per_sale
-      end as line_cost,
-      coalesce(nullif(p.brand, ''), 'Unbranded') as brand,
-      coalesce(nullif(p.supplier, ''), 'Unassigned') as supplier
-    from filtered_orders fo
-    join order_line_items li on li.order_id = fo.order_id
-    left join lateral (
-      select candidate.product_id
-      from (
-        select raw_product.product_id, 0 as priority
-        from products raw_product
-        where raw_product.product_id = nullif(li.raw -> 'catalogIdentityMatch' ->> 'productId', '')
-        union all
-        select mapped_product.product_id, 10 as priority
-        from products mapped_product
-        where nullif(li.mapped_sku, '') is not null and lower(mapped_product.sku) = lower(li.mapped_sku)
-        union all
-        select order_product.product_id, 20 as priority
-        from products order_product
-        where nullif(li.sku, '') is not null and lower(order_product.sku) = lower(li.sku)
-        union all
-        select mapped_alias.product_id, 30 as priority
-        from product_aliases mapped_alias
-        where mapped_alias.active = true and nullif(li.mapped_sku, '') is not null
-          and lower(mapped_alias.alias_sku) = lower(li.mapped_sku)
-        union all
-        select order_alias.product_id, 40 as priority
-        from product_aliases order_alias
-        where order_alias.active = true and nullif(li.sku, '') is not null
-          and lower(order_alias.alias_sku) = lower(li.sku)
-        union all
-        select listing_product.product_id, 50 as priority
-        from (
-          select min(listing.source_product_id) as product_id
-          from catalog_listing_shadows listing
-          join catalog_channel_accounts account using(tenant_id, company_id, account_id)
-          where listing.tenant_id = 'organization-default' and listing.company_id = 'linq-usa'
-            and listing.status = 'live' and account.status = 'active'
-            and listing.merchant_sku_key = lower(coalesce(nullif(li.original_sku, ''), nullif(li.sku, '')))
-            and regexp_replace(lower(account.channel_key), '[^a-z0-9]', '', 'g') =
-              regexp_replace(lower(coalesce(nullif(fo.source, ''), nullif(fo.channel_source, ''))), '[^a-z0-9]', '', 'g')
-          having count(distinct listing.master_id) = 1
-        ) listing_product
-        where listing_product.product_id is not null
-        union all
-        select original_product.product_id, 60 as priority
-        from products original_product
-        where nullif(li.original_sku, '') is not null and lower(original_product.sku) = lower(li.original_sku)
-        union all
-        select original_alias.product_id, 70 as priority
-        from product_aliases original_alias
-        where original_alias.active = true and nullif(li.original_sku, '') is not null
-          and lower(original_alias.alias_sku) = lower(li.original_sku)
-        union all
-        select remote_member.product_id, 80 as priority
-        from (
-          select fallback_member.product_id
-          from catalog_master_products fallback_master
-          join catalog_master_members fallback_member using(tenant_id, master_id)
-          where fallback_master.tenant_id = 'organization-default' and fallback_master.status = 'active'
-            and fallback_member.membership_status = 'confirmed'
-            and lower(fallback_master.master_sku) = lower(coalesce(
-              nullif(li.raw -> 'catalogIdentityMatch' ->> 'remoteId', ''),
-              case when coalesce(nullif(li.mapped_sku, ''), nullif(li.sku, ''), nullif(li.original_sku, '')) ~* '^DP[0-9]+$'
-                then coalesce(nullif(li.mapped_sku, ''), nullif(li.sku, ''), nullif(li.original_sku, '')) end
-            ))
-          order by fallback_member.is_primary desc, fallback_member.created_at, fallback_member.product_id
-          limit 1
-        ) remote_member
-      ) candidate
-      order by candidate.priority, candidate.product_id
-      limit 1
-    ) resolved_identity on true
-    left join products p on p.product_id = resolved_identity.product_id
-    left join catalog_master_members member on member.tenant_id = 'organization-default'
-      and member.product_id = p.product_id and member.membership_status = 'confirmed'
-    left join catalog_master_products master_product on master_product.tenant_id = member.tenant_id
-      and master_product.master_id = member.master_id and master_product.status = 'active'
-    left join lateral (
-      select case
-        when coalesce(nullif(li.raw ->> 'inventoryMultiplier', ''), nullif(li.raw -> 'catalogIdentityMatch' ->> 'unitsPerSale', ''), nullif(li.raw ->> 'unitsPerPack', '')) ~ '^[1-9][0-9]*(\\.[0-9]+)?$'
-          then coalesce(nullif(li.raw ->> 'inventoryMultiplier', ''), nullif(li.raw -> 'catalogIdentityMatch' ->> 'unitsPerSale', ''), nullif(li.raw ->> 'unitsPerPack', ''))::numeric
-        else 1::numeric
-      end as units_per_sale
-    ) selling_unit on true
-    left join lateral (
-      select nullif(variant.value ->> 'unitCost', '')::numeric as unit_cost
-      from jsonb_array_elements(case when jsonb_typeof(p.raw -> 'systemVariants') = 'array' then p.raw -> 'systemVariants' else '[]'::jsonb end) as variant(value)
-      where lower(coalesce(variant.value ->> 'sku', '')) = lower(coalesce(nullif(li.mapped_sku, ''), nullif(li.sku, ''), nullif(li.original_sku, '')))
-      limit 1
-    ) variant_cost on true
-  )`;
-  const lineCte = `${filteredOrders}, order_costs as (
+  return { filteredOrders, params };
+}
+
+async function salesReportingSummary(options = {}) {
+  const pool = getPool();
+  if (!pool) return null;
+  await initRelationalSchema();
+  await catalogMasterService.init();
+  // A report expands the same filtered order set across several dimensions.
+  // Keep that work on one bounded connection so a report cannot
+  // monopolize the pool and delay sessions or operational requests.
+  const client = await pool.connect();
+  const costScope = ["all", "complete", "missing"].includes(String(options.costScope || "all")) ? String(options.costScope || "all") : "all";
+  const { filteredOrders, params } = salesReportingOrderScope(options);
+  const lineSalesCte = `with line_sales as (${salesReportingLineSalesSelect("sales_report_filtered_orders", true)})`;
+  const lineCte = `with order_costs as (
     select
       fo.order_id,
       coalesce(sum(line_sales.qty * line_sales.line_cost), 0) as estimated_product_cost,
       count(line_sales.line_id) as line_count,
-      count(line_sales.line_id) filter (where line_sales.line_cost > 0) as cost_covered_line_count
-    from filtered_orders fo
+      count(line_sales.line_id) filter (where line_sales.cost_basis in ('verified_po', 'supplier_average')) as cost_covered_line_count,
+      count(line_sales.line_id) filter (where line_sales.cost_basis = 'verified_po') as verified_product_cost_line_count,
+      count(line_sales.line_id) filter (where line_sales.cost_basis = 'supplier_average') as supplier_estimated_product_cost_line_count,
+      count(line_sales.line_id) filter (where line_sales.cost_basis = 'missing_supplier') as missing_supplier_line_count,
+      count(line_sales.line_id) filter (where line_sales.cost_basis = 'supplier_cost_unavailable') as supplier_cost_unavailable_line_count
+    from sales_report_filtered_orders fo
     left join sales_report_lines line_sales on line_sales.order_id = fo.order_id
     group by fo.order_id
   ), report_orders as (
@@ -20894,8 +21164,12 @@ async function salesReportingSummary(options = {}) {
       fo.*,
       order_costs.estimated_product_cost,
       order_costs.line_count,
-      order_costs.cost_covered_line_count
-    from filtered_orders fo
+      order_costs.cost_covered_line_count,
+      order_costs.verified_product_cost_line_count,
+      order_costs.supplier_estimated_product_cost_line_count,
+      order_costs.missing_supplier_line_count,
+      order_costs.supplier_cost_unavailable_line_count
+    from sales_report_filtered_orders fo
     join order_costs on order_costs.order_id = fo.order_id
   ), cost_scored_orders as (
     select report_orders.*,
@@ -20904,8 +21178,7 @@ async function salesReportingSummary(options = {}) {
         else false
       end as missing_product_cost,
       case
-        when (coalesce(jsonb_array_length(case when jsonb_typeof(raw -> 'shipments') = 'array' then raw -> 'shipments' else '[]'::jsonb end), 0) > 0 or shipped_at is not null or tracking_number is not null)
-          and estimated_shipping_cost <= 0 then true
+        when has_shipment and estimated_shipping_cost <= 0 then true
         else false
       end as missing_label_cost
     from report_orders
@@ -20934,7 +21207,20 @@ async function salesReportingSummary(options = {}) {
       estimated_shipping_cost,
       shipping_cost_adjustments,
       estimated_marketplace_fees,
-      coalesce(nullif(raw ->> 'financialStatus', ''), nullif(raw ->> 'financial_status', ''), 'Paid') as payment_status,
+      payment_status,
+      line_count,
+      cost_covered_line_count,
+      verified_product_cost_line_count,
+      supplier_estimated_product_cost_line_count,
+      missing_supplier_line_count,
+      supplier_cost_unavailable_line_count,
+      case
+        when line_count = 0 or missing_supplier_line_count > 0 then 'missing'
+        when supplier_cost_unavailable_line_count > 0 then 'supplier_cost_unavailable'
+        when verified_product_cost_line_count = line_count then 'verified_po'
+        when supplier_estimated_product_cost_line_count = line_count then 'supplier_average'
+        else 'mixed'
+      end as product_cost_basis,
       missing_product_cost,
       missing_label_cost,
       cost_status
@@ -20945,14 +21231,31 @@ async function salesReportingSummary(options = {}) {
     // The report only reads business tables, but PostgreSQL classifies the
     // request-local temporary materialization below as a write operation.
     await client.query("begin read write");
+    await client.query("set local jit = off");
     await client.query("set local statement_timeout = '45s'");
-    // Build the expensive order/line cost view once. The reporting cards share
-    // the same filtered population, so recomputing it for every breakdown can
+    // Materialize the filtered orders before resolving their catalog lines. The
+    // order projection includes shipment, settlement, and channel financials;
+    // rebuilding it for both the line and order scopes doubles the most
+    // expensive part of the report.
+    await client.query(`create temp table sales_report_filtered_orders on commit drop as ${filteredOrders}
+      select * from filtered_orders`, params);
+    await client.query("create unique index sales_report_filtered_orders_order_idx on sales_report_filtered_orders(order_id)");
+    await client.query("analyze sales_report_filtered_orders");
+    // A single brand lookup per spelling keeps distinct orders and sales totals intact.
+    const registry = await brandAliases.readRegistry(client);
+    await client.query("create temp table sales_report_brand_names (key text primary key, name text) on commit drop");
+    await client.query("insert into sales_report_brand_names select key, value from jsonb_each_text($1::jsonb)",
+      [JSON.stringify(Object.fromEntries(registry.names))]);
+    await client.query("analyze sales_report_brand_names");
+    // Build the catalog-aware line view once. The reporting cards share the
+    // same filtered population, so recomputing it for every breakdown can
     // exceed the web gateway timeout on a full-year report.
     await client.query(`create temp table sales_report_lines on commit drop as ${lineSalesCte}
-      select * from line_sales`, params);
+      select * from line_sales`);
+    await client.query("create index sales_report_lines_order_idx on sales_report_lines(order_id)");
     await client.query(`create temp table sales_report_scope on commit drop as ${lineCte}
-      select * from filtered_report_orders`, params);
+      select * from filtered_report_orders`);
+    await client.query("create unique index sales_report_scope_order_idx on sales_report_scope(order_id)");
     const reportQueries = [
       `select
         count(*) as order_count,
@@ -20971,15 +21274,19 @@ async function salesReportingSummary(options = {}) {
         count(*) filter (where not missing_product_cost and not missing_label_cost) as cost_covered_order_count,
         count(*) filter (where missing_product_cost or missing_label_cost) as missing_cost_order_count,
         count(*) filter (where missing_product_cost) as missing_product_cost_order_count,
-        count(*) filter (where missing_label_cost) as missing_label_cost_order_count
+        count(*) filter (where missing_label_cost) as missing_label_cost_order_count,
+        coalesce(sum(verified_product_cost_line_count), 0) as verified_product_cost_line_count,
+        coalesce(sum(supplier_estimated_product_cost_line_count), 0) as supplier_estimated_product_cost_line_count,
+        coalesce(sum(missing_supplier_line_count), 0) as missing_supplier_line_count,
+        coalesce(sum(supplier_cost_unavailable_line_count), 0) as supplier_cost_unavailable_line_count
       from sales_report_scope`,
-      `select sales_at::date as date, count(*) as order_count, coalesce(sum(gross_sales), 0) as gross_sales, coalesce(sum(refunds), 0) as refunds, coalesce(sum(net_sales), 0) as net_sales, coalesce(sum(customer_shipping_collected), 0) as customer_shipping_collected, coalesce(sum(net_sales - estimated_product_cost - estimated_shipping_cost - estimated_marketplace_fees), 0) as estimated_profit, coalesce(sum(qty), 0) as units
+      `select sales_at::date as date, count(*) as order_count, coalesce(sum(gross_sales), 0) as gross_sales, coalesce(sum(refunds), 0) as refunds, coalesce(sum(net_sales), 0) as net_sales, coalesce(sum(customer_shipping_collected), 0) as customer_shipping_collected, coalesce(sum(estimated_product_cost), 0) as product_cost, coalesce(sum(estimated_shipping_cost), 0) as shipping_cost, coalesce(sum(estimated_marketplace_fees), 0) as marketplace_fees, coalesce(sum(net_sales - estimated_product_cost - estimated_shipping_cost - estimated_marketplace_fees), 0) as estimated_profit, coalesce(sum(qty), 0) as units, coalesce(sum(verified_product_cost_line_count), 0) as verified_product_cost_line_count, coalesce(sum(supplier_estimated_product_cost_line_count), 0) as supplier_estimated_product_cost_line_count, coalesce(sum(missing_supplier_line_count), 0) as missing_supplier_line_count
       from sales_report_scope group by sales_at::date order by date`,
-      `select date_trunc('month', sales_at)::date as month, count(*) as order_count, coalesce(sum(gross_sales), 0) as gross_sales, coalesce(sum(refunds), 0) as refunds, coalesce(sum(net_sales), 0) as net_sales, coalesce(sum(customer_shipping_collected), 0) as customer_shipping_collected, coalesce(sum(net_sales - estimated_product_cost - estimated_shipping_cost - estimated_marketplace_fees), 0) as estimated_profit, coalesce(sum(qty), 0) as units
+      `select date_trunc('month', sales_at)::date as month, count(*) as order_count, coalesce(sum(gross_sales), 0) as gross_sales, coalesce(sum(refunds), 0) as refunds, coalesce(sum(net_sales), 0) as net_sales, coalesce(sum(customer_shipping_collected), 0) as customer_shipping_collected, coalesce(sum(estimated_product_cost), 0) as product_cost, coalesce(sum(estimated_shipping_cost), 0) as shipping_cost, coalesce(sum(estimated_marketplace_fees), 0) as marketplace_fees, coalesce(sum(net_sales - estimated_product_cost - estimated_shipping_cost - estimated_marketplace_fees), 0) as estimated_profit, coalesce(sum(qty), 0) as units
       from sales_report_scope group by date_trunc('month', sales_at)::date order by month`,
       `select coalesce(nullif(channel_source, ''), nullif(source, ''), 'Unclassified') as channel, count(*) as order_count, coalesce(sum(gross_sales), 0) as gross_sales, coalesce(sum(refunds), 0) as refunds, coalesce(sum(net_sales), 0) as net_sales, coalesce(sum(customer_shipping_collected), 0) as customer_shipping_collected, coalesce(sum(net_sales - estimated_product_cost - estimated_shipping_cost - estimated_marketplace_fees), 0) as estimated_profit, coalesce(sum(qty), 0) as units
       from sales_report_scope group by coalesce(nullif(channel_source, ''), nullif(source, ''), 'Unclassified') order by net_sales desc`,
-      `select line_sales.brand, count(distinct line_sales.order_id) as order_count, coalesce(sum(line_sales.qty), 0) as units, coalesce(sum(line_sales.qty * line_sales.line_price), 0) as product_sales, coalesce(sum(line_sales.qty * line_sales.line_cost), 0) as estimated_product_cost, coalesce(sum(line_sales.qty * (line_sales.line_price - line_sales.line_cost)), 0) as estimated_product_profit
+      `select line_sales.brand, count(distinct line_sales.order_id) as order_count, coalesce(sum(line_sales.qty), 0) as units, coalesce(sum(line_sales.qty * line_sales.line_price), 0) as product_sales, coalesce(sum(line_sales.qty * line_sales.line_cost), 0) as estimated_product_cost, coalesce(sum(line_sales.qty * (line_sales.line_price - line_sales.line_cost)), 0) as estimated_product_profit, count(*) filter (where line_sales.cost_basis = 'verified_po') as verified_product_cost_line_count, count(*) filter (where line_sales.cost_basis = 'supplier_average') as supplier_estimated_product_cost_line_count, count(*) filter (where line_sales.cost_basis = 'missing_supplier') as missing_supplier_line_count
       from sales_report_lines line_sales
       join sales_report_scope report_scope on report_scope.order_id = line_sales.order_id
       group by line_sales.brand order by product_sales desc limit 100`,
@@ -20989,13 +21296,18 @@ async function salesReportingSummary(options = {}) {
           max(line_sales.title) as fallback_title,
           max(line_sales.brand) as fallback_brand,
           count(distinct nullif(line_sales.source_sku, '')) as source_sku_count,
-          count(distinct nullif(line_sales.supplier, '')) filter (where line_sales.supplier <> 'Unassigned') as supplier_count,
+          greatest(count(distinct nullif(line_sales.supplier, '')) filter (where line_sales.supplier <> 'Unassigned'), max(line_sales.supplier_evidence_count)) as supplier_count,
           count(distinct line_sales.order_id) as order_count,
           coalesce(sum(line_sales.qty), 0) as selling_units,
           coalesce(sum(line_sales.qty * line_sales.units_per_sale), 0) as pieces,
           coalesce(sum(line_sales.qty * line_sales.line_price), 0) as product_sales,
           coalesce(sum(line_sales.qty * line_sales.line_cost), 0) as estimated_product_cost,
-          coalesce(sum(line_sales.qty * (line_sales.line_price - line_sales.line_cost)), 0) as estimated_product_profit
+          coalesce(sum(line_sales.qty * (line_sales.line_price - line_sales.line_cost)), 0) as estimated_product_profit,
+          avg(line_sales.average_supplier_each_cost) filter (where line_sales.average_supplier_each_cost is not null) as average_supplier_each_cost,
+          count(*) filter (where line_sales.cost_basis = 'verified_po') as verified_product_cost_line_count,
+          count(*) filter (where line_sales.cost_basis = 'supplier_average') as supplier_estimated_product_cost_line_count,
+          count(*) filter (where line_sales.cost_basis = 'missing_supplier') as missing_supplier_line_count,
+          count(*) filter (where line_sales.cost_basis = 'supplier_cost_unavailable') as supplier_cost_unavailable_line_count
         from sales_report_lines line_sales
         join sales_report_scope report_scope on report_scope.order_id = line_sales.order_id
         group by line_sales.master_id, coalesce(nullif(line_sales.remote_id, ''), nullif(line_sales.source_sku, ''), 'Unmapped')
@@ -21003,9 +21315,19 @@ async function salesReportingSummary(options = {}) {
       select grouped.remote_id,
         coalesce(primary_product.sku, case when grouped.master_id is null then grouped.remote_id end) as primary_sku,
         coalesce(nullif(primary_product.title, ''), grouped.fallback_title) as title,
-        coalesce(nullif(primary_product.brand, ''), grouped.fallback_brand) as brand,
+        coalesce((select name from sales_report_brand_names where key = lower(trim(regexp_replace(normalize(primary_product.brand, NFKC), '[[:space:]]+', ' ', 'g')))),
+          nullif(primary_product.brand, ''), grouped.fallback_brand) as brand,
         grouped.source_sku_count, grouped.supplier_count, grouped.order_count,
         grouped.selling_units, grouped.pieces, grouped.product_sales, grouped.estimated_product_cost, grouped.estimated_product_profit,
+        grouped.average_supplier_each_cost, grouped.verified_product_cost_line_count, grouped.supplier_estimated_product_cost_line_count,
+        grouped.missing_supplier_line_count, grouped.supplier_cost_unavailable_line_count,
+        case
+          when grouped.missing_supplier_line_count > 0 then 'missing'
+          when grouped.supplier_cost_unavailable_line_count > 0 then 'supplier_cost_unavailable'
+          when grouped.verified_product_cost_line_count > 0 and grouped.supplier_estimated_product_cost_line_count > 0 then 'mixed'
+          when grouped.verified_product_cost_line_count > 0 then 'verified_po'
+          else 'supplier_average'
+        end as product_cost_basis,
         coalesce(grouped.estimated_product_profit / nullif(grouped.product_sales, 0), 0) as estimated_product_margin
       from grouped
       left join lateral (
@@ -21040,6 +21362,19 @@ async function salesReportingSummary(options = {}) {
         coalesce(sum(line_sales.qty * line_sales.line_price), 0) as product_sales,
         coalesce(sum(line_sales.qty * line_sales.line_cost), 0) as estimated_product_cost,
         coalesce(sum(line_sales.qty * (line_sales.line_price - line_sales.line_cost)), 0) as estimated_product_profit,
+        avg(line_sales.average_supplier_each_cost) filter (where line_sales.average_supplier_each_cost is not null) as average_supplier_each_cost,
+        max(line_sales.supplier_evidence_count) as supplier_count,
+        count(*) filter (where line_sales.cost_basis = 'verified_po') as verified_product_cost_line_count,
+        count(*) filter (where line_sales.cost_basis = 'supplier_average') as supplier_estimated_product_cost_line_count,
+        count(*) filter (where line_sales.cost_basis = 'missing_supplier') as missing_supplier_line_count,
+        count(*) filter (where line_sales.cost_basis = 'supplier_cost_unavailable') as supplier_cost_unavailable_line_count,
+        case
+          when bool_or(line_sales.cost_basis = 'missing_supplier') then 'missing'
+          when bool_or(line_sales.cost_basis = 'supplier_cost_unavailable') then 'supplier_cost_unavailable'
+          when count(*) filter (where line_sales.cost_basis = 'verified_po') > 0 and count(*) filter (where line_sales.cost_basis = 'supplier_average') > 0 then 'mixed'
+          when count(*) filter (where line_sales.cost_basis = 'verified_po') > 0 then 'verified_po'
+          else 'supplier_average'
+        end as product_cost_basis,
         coalesce(sum(line_sales.qty * (line_sales.line_price - line_sales.line_cost)) /
           nullif(sum(line_sales.qty * line_sales.line_price), 0), 0) as estimated_product_margin
       from sales_report_lines line_sales
@@ -21084,83 +21419,54 @@ async function salesReportingOrders(options = {}) {
   const client = getPool();
   if (!client) return { rows: [], total: 0, page: 1, pageSize: 50 };
   await initRelationalSchema();
-  const from = nullableString(options.from);
-  const to = nullableString(options.to);
-  const channel = nullableString(options.channel);
+  await catalogMasterService.init();
   const costScope = ["all", "complete", "missing"].includes(String(options.costScope || "all")) ? String(options.costScope || "all") : "all";
   const page = Math.max(1, Math.min(100000, Number(options.page || 1)));
   const pageSize = Math.max(1, Math.min(100, Number(options.pageSize || 50)));
-  const params = [];
-  const where = [
-    "o.reportable = true",
-    "lower(coalesce(o.status, '')) not in ('deleted', 'canceled', 'cancelled', 'void', 'voided')",
-    "lower(coalesce(o.raw ->> 'financialStatus', o.raw ->> 'financial_status', 'paid')) not in ('pending', 'unpaid', 'payment_pending', 'authorization_pending', 'failed', 'voided')"
-  ];
-  if (from) { params.push(from); where.push(`coalesce(o.order_date, o.created_at) >= $${params.length}::date`); }
-  if (to) { params.push(to); where.push(`coalesce(o.order_date, o.created_at) < ($${params.length}::date + interval '1 day')`); }
-  if (channel && channel !== "all") { params.push(channel.toLowerCase()); where.push(`lower(coalesce(o.channel_source, o.source, '')) = $${params.length}`); }
+  const { filteredOrders, params } = salesReportingOrderScope(options);
   const scope = costScope === "complete" ? "not missing_product_cost and not missing_label_cost" : costScope === "missing" ? "missing_product_cost or missing_label_cost" : "true";
+  // Only a cost filter requires pricing the entire range before pagination.
+  const allOrders = costScope === "all";
   params.push(pageSize, (page - 1) * pageSize);
+  const pagination = `order by sales_at desc, order_number desc, order_id limit $${params.length - 1} offset $${params.length}`;
   const result = await client.query(`
-    with base_orders as (
-      select o.*, coalesce(o.order_date, o.created_at) as sales_at,
-        coalesce(nullif(o.paid_amount, 0), o.total, 0) - coalesce(o.refund_amount, 0) as net_sales,
-        case when shipment_financials.cost_count > 0 then shipment_financials.total else coalesce(o.shipping_cost, 0) end
-          + coalesce((select sum(case when adjustment.value ->> 'amount' ~ '^-?[0-9]+(\\.[0-9]+)?$' then (adjustment.value ->> 'amount')::numeric else 0 end)
-          from jsonb_array_elements(case when jsonb_typeof(o.raw -> 'shippingCostAdjustments') = 'array' then o.raw -> 'shippingCostAdjustments' else '[]'::jsonb end) adjustment(value)), 0) as effective_shipping_cost,
-        coalesce(channel_financials.actual_fee, channel_financials.estimated_fee, o.marketplace_fees, 0) as effective_marketplace_fees
-      from order_records o
-      left join lateral (
-        select
-          count(*) filter (where financial.actual_shipping_cost is not null or financial.estimated_shipping_cost is not null) as cost_count,
-          coalesce(sum(case
-            when financial.actual_shipping_cost is not null then financial.actual_shipping_cost
-            else greatest(coalesce(financial.estimated_shipping_cost, 0) - coalesce(financial.refunded_cost, 0), 0)
-          end), 0) as total
-        from order_shipment_financials financial
-        where financial.order_id = o.order_id
-          and lower(coalesce(financial.void_status, '')) not in ('void', 'voided')
-      ) shipment_financials on true
-      left join lateral (
-        select actual_fee, estimated_fee
-        from order_channel_financials financial
-        where financial.order_id = o.order_id
-          and lower(financial.channel) = lower(case lower(coalesce(o.source,''))
-            when 'shopify' then 'Shopify' when 'ebay' then 'eBay' when 'temu' then 'Temu' when 'walmart' then 'Walmart'
-            else coalesce(nullif(o.channel_source, ''), nullif(o.source, ''), 'Unclassified') end)
-        order by (financial.actual_fee is not null) desc, financial.updated_at desc
-        limit 1
-      ) channel_financials on true
-      where ${where.join(" and ")}
+    ${filteredOrders}, base_orders as materialized (
+      select *${allOrders ? ", count(*) over() as total_count" : ""} from filtered_orders ${allOrders ? pagination : ""}
+    ), line_sales as materialized (
+      ${salesReportingLineSalesSelect("base_orders")}
     ), line_costs as (
-      select bo.order_id, count(li.line_id) as line_count,
-        count(li.line_id) filter (where coalesce(nullif(li.cost, 0), variant_cost.unit_cost, p.cost, alias_product.cost, 0) > 0) as covered_line_count,
-        coalesce(sum(coalesce(li.qty, 0) * coalesce(nullif(li.cost, 0), variant_cost.unit_cost, p.cost, alias_product.cost, 0)), 0) as product_cost
+      select bo.order_id, count(line_sales.line_id) as line_count,
+        count(line_sales.line_id) filter (where line_sales.cost_basis in ('verified_po', 'supplier_average')) as covered_line_count,
+        count(line_sales.line_id) filter (where line_sales.cost_basis = 'verified_po') as verified_product_cost_line_count,
+        count(line_sales.line_id) filter (where line_sales.cost_basis = 'supplier_average') as supplier_estimated_product_cost_line_count,
+        count(line_sales.line_id) filter (where line_sales.cost_basis = 'missing_supplier') as missing_supplier_line_count,
+        count(line_sales.line_id) filter (where line_sales.cost_basis = 'supplier_cost_unavailable') as supplier_cost_unavailable_line_count,
+        coalesce(sum(line_sales.qty * line_sales.line_cost), 0) as product_cost
       from base_orders bo
-      left join order_line_items li on li.order_id = bo.order_id
-      left join products p on lower(p.sku) = lower(coalesce(nullif(li.mapped_sku, ''), li.sku))
-      left join product_aliases product_alias on product_alias.active = true
-        and lower(product_alias.alias_sku) = lower(coalesce(nullif(li.mapped_sku, ''), li.sku))
-      left join products alias_product on alias_product.product_id = product_alias.product_id
-      left join lateral (
-        select nullif(variant.value ->> 'unitCost', '')::numeric as unit_cost
-        from jsonb_array_elements(case when jsonb_typeof(coalesce(p.raw, alias_product.raw) -> 'systemVariants') = 'array' then coalesce(p.raw, alias_product.raw) -> 'systemVariants' else '[]'::jsonb end) variant(value)
-        where lower(coalesce(variant.value ->> 'sku', '')) = lower(coalesce(nullif(li.mapped_sku, ''), li.sku)) limit 1
-      ) variant_cost on true
+      left join line_sales on line_sales.order_id = bo.order_id
       group by bo.order_id
     ), scored as (
       select bo.*, lc.line_count, lc.covered_line_count, lc.product_cost as effective_product_cost,
+        lc.verified_product_cost_line_count, lc.supplier_estimated_product_cost_line_count,
+        lc.missing_supplier_line_count, lc.supplier_cost_unavailable_line_count,
+        case
+          when lc.line_count = 0 or lc.missing_supplier_line_count > 0 then 'missing'
+          when lc.supplier_cost_unavailable_line_count > 0 then 'supplier_cost_unavailable'
+          when lc.verified_product_cost_line_count = lc.line_count then 'verified_po'
+          when lc.supplier_estimated_product_cost_line_count = lc.line_count then 'supplier_average'
+          else 'mixed'
+        end as product_cost_basis,
         (lc.line_count = 0 or lc.covered_line_count < lc.line_count) as missing_product_cost,
-        ((coalesce(jsonb_array_length(case when jsonb_typeof(bo.raw -> 'shipments') = 'array' then bo.raw -> 'shipments' else '[]'::jsonb end), 0) > 0 or bo.shipped_at is not null or bo.tracking_number is not null) and bo.effective_shipping_cost <= 0) as missing_label_cost
+        (bo.has_shipment and bo.estimated_shipping_cost <= 0) as missing_label_cost
       from base_orders bo join line_costs lc on lc.order_id = bo.order_id
     ), filtered as (
       select *, case when missing_product_cost and missing_label_cost then 'missing_product_and_label_cost' when missing_product_cost then 'missing_product_cost' when missing_label_cost then 'missing_label_cost' else 'complete' end as cost_status
       from scored where ${scope}
     ), page_rows as (
-      select *, count(*) over() as total_count from filtered order by sales_at desc, order_number desc limit $${params.length - 1} offset $${params.length}
+      select *${allOrders ? "" : ", count(*) over() as total_count"} from filtered ${allOrders ? "" : pagination}
     )
-    select order_id, order_number, internal_order_number, marketplace_order_id, source, channel_source, buyer, sales_at, status, net_sales, effective_product_cost as product_cost, effective_shipping_cost as shipping_cost, effective_marketplace_fees as marketplace_fees, (net_sales - effective_product_cost - effective_shipping_cost - effective_marketplace_fees) as estimated_profit, cost_status, missing_product_cost, missing_label_cost, total_count
-    from page_rows
+    select order_id, order_number, internal_order_number, marketplace_order_id, source, channel_source, buyer, sales_at, status, net_sales, effective_product_cost as product_cost, estimated_shipping_cost as shipping_cost, estimated_marketplace_fees as marketplace_fees, (net_sales - effective_product_cost - estimated_shipping_cost - estimated_marketplace_fees) as estimated_profit, cost_status, product_cost_basis, verified_product_cost_line_count, supplier_estimated_product_cost_line_count, missing_supplier_line_count, supplier_cost_unavailable_line_count, missing_product_cost, missing_label_cost, total_count
+    from page_rows order by sales_at desc, order_number desc, order_id
   `, params);
   return {
     rows: result.rows.map((row) => ({ ...row, net_sales: Number(row.net_sales || 0), product_cost: Number(row.product_cost || 0), shipping_cost: Number(row.shipping_cost || 0), marketplace_fees: Number(row.marketplace_fees || 0), estimated_profit: Number(row.estimated_profit || 0) })),
@@ -22644,15 +22950,17 @@ async function listBrandCatalogSummary() {
   // source records into the browser made the legacy Brands page unusable at
   // DataPlus catalog scale.
   const result = await client.query(`
-    with source_catalog as (
+    with names as materialized (select key, value as master from jsonb_each_text($1::jsonb)),
+    source_catalog as (
       select
-        lower(facet_value) as brand_key,
+        coalesce(names.master, lower(facet_value)) as brand_key,
         min(display_value) as brand_name,
-        max(row_count)::int as source_product_count,
+        sum(row_count)::int as source_product_count,
         '{}'::text[] as suppliers
       from vendor_catalog_facets
+      left join names on names.key = lower(facet_value)
       where facet_type = 'brand' and coalesce(facet_value, '') <> ''
-      group by lower(facet_value)
+      group by 1
     ),
     shopify_by_sku as (
       select lower(sku) as sku_key,
@@ -22663,7 +22971,7 @@ async function listBrandCatalogSummary() {
     ),
     managed_products as (
       select
-        lower(trim(p.brand)) as brand_key,
+        coalesce(names.master, lower(trim(p.brand))) as brand_key,
         count(*)::int as product_count,
         count(*) filter (where coalesce(p.active, true))::int as active_product_count,
         count(*) filter (where coalesce(p.qty, 0) > 0)::int as managed_in_stock_count,
@@ -22672,18 +22980,20 @@ async function listBrandCatalogSummary() {
         count(*) filter (where coalesce(p.raw #>> '{ebayListing,listingId}', p.raw ->> 'ebayId', '') <> '' and coalesce(p.raw #>> '{ebayListing,liveVerifiedAt}', '') <> '' and lower(coalesce(p.raw #>> '{ebayListing,liveState}', '')) = 'live' and lower(coalesce(p.raw #>> '{ebayListing,ebayStatus}', p.raw #>> '{ebayListing,status}', '')) in ('active', 'live', 'published'))::int as ebay_listed
       from products p
       left join shopify_by_sku s on s.sku_key = lower(p.sku)
+      left join names on names.key = lower(trim(p.brand))
       where nullif(trim(coalesce(p.brand, '')), '') is not null
-      group by lower(trim(p.brand))
+      group by 1
     ),
     order_brand_rows as (
       select distinct
         o.entity_id,
-        lower(trim(p.brand)) as brand_key,
+        coalesce(names.master, lower(trim(p.brand))) as brand_key,
         o.updated_at,
         case when coalesce(o.data ->> 'total', '') ~ '^-?[0-9]+(\\.[0-9]+)?$' then (o.data ->> 'total')::numeric else 0 end as order_total
       from entity_documents o
       cross join lateral jsonb_array_elements(case when jsonb_typeof(o.data -> 'items') = 'array' then o.data -> 'items' else '[]'::jsonb end) item
       join products p on lower(p.sku) = lower(coalesce(item ->> 'sku', ''))
+      left join names on names.key = lower(trim(p.brand))
       where o.collection = 'orders'
         and lower(coalesce(o.data ->> 'status', '')) not in ('void', 'canceled', 'cancelled', 'deleted')
         and nullif(trim(coalesce(p.brand, '')), '') is not null
@@ -22713,7 +23023,7 @@ async function listBrandCatalogSummary() {
     full outer join managed_products on managed_products.brand_key = source_catalog.brand_key
     left join order_stats on order_stats.brand_key = coalesce(source_catalog.brand_key, managed_products.brand_key)
     order by "sourceProductCount" desc, "productCount" desc, "brandName"
-  `);
+  `, [JSON.stringify(Object.fromEntries((await brandAliases.readRegistry(client)).makers))]);
   return result.rows.map((row) => ({
     brandKey: String(row.brandKey || "").toLowerCase(),
     brandName: String(row.brandName || ""),
@@ -22733,7 +23043,7 @@ async function listBrandCatalogSummary() {
   }));
 }
 
-async function getBrandCatalogSummary(brand = "") {
+async function getBrandCatalogSummary(brand = "", rawNames = []) {
   const client = getPool();
   const brandName = nullableString(brand);
   if (!client || !brandName) return null;
@@ -22741,11 +23051,9 @@ async function getBrandCatalogSummary(brand = "") {
   const result = await client.query(`
     with source_catalog as (
       select
-        min(display_value) as brand_name,
-        max(row_count)::int as source_product_count
-      from vendor_catalog_facets
-      where facet_type = 'brand'
-        and lower(facet_value) = $1
+        count(*)::int as source_product_count
+      from vendor_catalog_items
+      where lower(brand) = any($2::text[])
     ),
     managed_products as (
       select
@@ -22763,11 +23071,11 @@ async function getBrandCatalogSummary(brand = "") {
         ))::int as shopify_live,
         count(*) filter (where coalesce(p.raw #>> '{ebayListing,listingId}', p.raw ->> 'ebayId', '') <> '' and coalesce(p.raw #>> '{ebayListing,liveVerifiedAt}', '') <> '' and lower(coalesce(p.raw #>> '{ebayListing,liveState}', '')) = 'live' and lower(coalesce(p.raw #>> '{ebayListing,ebayStatus}', p.raw #>> '{ebayListing,status}', '')) in ('active', 'live', 'published'))::int as ebay_listed
       from products p
-      where lower(trim(coalesce(p.brand, ''))) = $1
+      where ${rawNames.length ? "p.brand = any($3::text[])" : "lower(trim(p.brand)) = any($2::text[])"}
     )
     select
-      $1 as "brandKey",
-      coalesce(source_catalog.brand_name, initcap($1)) as "brandName",
+      lower($1::text) as "brandKey",
+      $1::text as "brandName",
       coalesce(source_catalog.source_product_count, 0)::int as "sourceProductCount",
       coalesce(managed_products.managed_in_stock_count, 0)::int as "sourceInStockCount",
       coalesce(managed_products.managed_stock_qty, 0)::bigint as "sourceStockQty",
@@ -22783,7 +23091,7 @@ async function getBrandCatalogSummary(brand = "") {
       '{}'::text[] as suppliers
     from source_catalog
     full outer join managed_products on true
-  `, [brandName.toLowerCase()]);
+  `, [brandName, (await brandAliases.readRegistry(client)).expand([brandName]), ...(rawNames.length ? [rawNames] : [])]);
   const row = result.rows[0];
   if (!row) return null;
   return {
@@ -22812,10 +23120,10 @@ async function listBrandCatalogItems({ brand = "", query = "", page = 1, limit =
   await initRelationalSchema();
   const pageNumber = Math.max(1, Number(page || 1));
   const pageSize = Math.min(100, Math.max(1, Number(limit || 25)));
-  const params = [brandName.toLowerCase()];
+  const params = [(await brandAliases.readRegistry(client)).expand([brandName])];
   // Keep this expression aligned with vendor_catalog_items_brand_source_idx.
   // `lower(coalesce(brand, ''))` forces a full catalog scan on large brands.
-  const where = ["lower(brand) = $1"];
+  const where = ["lower(brand) = any($1::text[])"];
   const search = nullableString(query);
   if (search) {
     params.push(`%${search.toLowerCase()}%`);

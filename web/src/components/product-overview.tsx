@@ -77,7 +77,8 @@ export function ProductOverview({ product, displaySku, grouped, productType, sup
         <OverviewFacts entries={[
           [grouped ? "DP Remote ID" : "SKU", displaySku],
           ["Manufacturer part number", product.mfrPartNumber], ["UPC / barcode", product.barcode],
-          ["Brand", product.brand], ["Manufacturer", product.manufacturer], ["Condition", product.condition],
+          ["Brand", product.displayBrand || product.brand], ["Manufacturer", product.manufacturer], ["Condition", product.condition],
+          ...(product.displayBrand && product.displayBrand !== product.brand ? [["Supplier brand", product.brand] as [string, string | undefined]] : []),
           ["Purchasing UOM", product.uomDisplay || product.uom],
           ["UOM source", product.purchasingUomOverride?.locked ? `Manual override by ${product.purchasingUomOverride.updatedBy || "DataPlus buyer"}` : "Supplier data"],
           ["UNSPSC", String(product.unspsc || "")],

@@ -20,6 +20,17 @@ const channelOAuthState = require("./lib/channel-oauth-state");
 const ftp = require("basic-ftp");
 const { XMLParser, XMLBuilder } = require("fast-xml-parser");
 const postgres = require("./db");
+const { brandKey, readRegistry, createBrandService } = require("./lib/catalog-brand-aliases");
+let operationalBrandService;
+function brandService() {
+  return operationalBrandService ||= createBrandService(postgres.getPool());
+}
+
+function brandFacetNames(names, registry) {
+  const values = new Set((names || []).map(name => registry.resolve(name)));
+  for (const { master } of registry.rows) values.add(master);
+  return [...values].sort((a, b) => a.localeCompare(b));
+}
 const { createCompanyStore, LEGACY_TENANT, LEGACY_COMPANY } = require("./lib/company-workspaces");
 const { createCatalogMasterService, expandChannelAccounts, CATALOG_MERCHANT_SKU_FIELDS } = require("./lib/catalog-master-products");
 const { catalogSearchSummary } = require("./lib/catalog-search-summary");
@@ -7032,6 +7043,7 @@ function authAreaForPath(pathname = "") {
 function authRequirementForRequest(req, url, parts = []) {
   const pathname = url.pathname || "";
   const method = req.method || "GET";
+  if (pathname.startsWith("/api/brands/aliases")) return { area: "brands.profiles", action: method === "GET" ? "view" : "edit" };
   if (/^\/api\/export-mappings\/(?:custom-export|[^/]+\/export)$/.test(pathname)
     && (method === "GET" || method === "POST")) return { area: "catalog.products", action: "export" };
   if (method === "POST" && /^\/api\/inventory\/[^/]+\/clone$/.test(pathname)) return { area: "catalog.products", action: "create" };
@@ -57532,7 +57544,7 @@ async function scanCatalogFacets() {
           ...sourceCatalogIndexSupplierNames()
         ].map((value) => canonicalCatalogSupplierName(value)), 50000);
         const stockStatuses = sortValues(facets.stockStatuses);
-        const brands = sortValues((facets.brands || []).map(formatBrandName));
+        const brands = brandFacetNames(sortValues((facets.brands || []).map(formatBrandName)), await readRegistry(postgres.getPool()));
         const categories = sortValues((facets.categories || []).map(formatCategoryName));
         return {
           suppliers,
@@ -62349,7 +62361,7 @@ async function handleApi(req, res) {
       );
       const includedSupplierCodes = catalogFilterValues(scopedFilters.includedSupplierCodes);
       const scopeHash = crypto.createHash("sha1").update(includedSupplierCodes.sort().join("|")).digest("hex").slice(0, 12);
-      const cacheKey = `dataplus:products:facets:v5:${scopeHash}`;
+      const cacheKey = `dataplus:products:facets:v6:${scopeHash}`;
       const cached = await redisCache.getJson(cacheKey);
       if (cached) return sendJson(res, 200, { ...cached, cached: true });
       const facets = await postgres.productFacets({ includedSupplierCodes });
@@ -62360,6 +62372,7 @@ async function handleApi(req, res) {
         const payload = {
           facets: catalogSupplierFacetLabels({
             ...facets,
+            brands: brandFacetNames(facets.brands, await readRegistry(postgres.getPool())),
             // Keep newly created supplier profiles selectable even before their
             // first product row is present in the managed catalog.
             suppliers: [...(facets.suppliers || []), ...knownSupplierNames]
@@ -62755,7 +62768,7 @@ async function handleApi(req, res) {
   if (req.method === "GET" && parts[0] === "api" && parts[1] === "inventory" && parts[2] && parts[2] !== "export.csv" && parts.length === 3) {
     const includeListingStatus = url.searchParams.get("listingStatus") === "1" && userCan(authUser, "catalog.products", "view");
     if (postgres.isPostgresEnabled()) {
-      const variant = includeListingStatus ? "v4:listing-status" : "v4";
+      const variant = includeListingStatus ? "v5:listing-status" : "v5";
       const cacheKey = `dataplus:product-detail:${variant}:${crypto.createHash("sha1").update(String(parts[2]).toLowerCase()).digest("hex")}`;
       const cached = await redisCache.getJson(cacheKey);
       if (cached) return sendJson(res, 200, { ...cached, cached: true });
@@ -62775,6 +62788,7 @@ async function handleApi(req, res) {
           item: publicInventoryItem(resolvedItem, { db: pricingDb, sourceFallbackMap, shopifyStatusMap: readShopifyStatusMapSync(), sourceEnrichmentMap: readProductSourceEnrichmentSync() }),
           ...(identities && { listingChannels: catalogSearchSummary(resolvedItem, identities.get(pgItem.id), { connections: pricingDb.connections || [] }).channels })
         };
+        payload.item.displayBrand = (await readRegistry(postgres.getPool())).resolve(payload.item.brand);
         if (!includeListingStatus || identities) await redisCache.setJson(cacheKey, payload, 120);
         return sendJson(res, 200, payload);
       }
@@ -62789,6 +62803,7 @@ async function handleApi(req, res) {
           createdSource: sourceItem.createdSource || "source catalog / data dump"
         };
         const payload = { item: publicInventoryItem(sourceOnlyItem, { shopifyStatusMap: {}, sourceEnrichmentMap: {}, systemSettings: readSystemSettingsStore(dbCache.data?.systemSettings || {}) }) };
+        payload.item.displayBrand = (await readRegistry(postgres.getPool())).resolve(payload.item.brand);
         await redisCache.setJson(cacheKey, payload, 120);
         return sendJson(res, 200, payload);
       }
@@ -63574,7 +63589,7 @@ async function handleApi(req, res) {
       if (countOnly) for (const key of ['page', 'limit', 'sort', 'sortDirection', 'fastPage', 'includeTotal']) cacheParams.delete(key);
       cacheParams.sort();
       const cacheQuery = `${cacheParams.toString()}|feedCodes:${String(filters.includedSupplierCodes || "")}|inventoryLocations:${String(filters.inventoryLocationKeys || "")}|ebayDefaults:${stableJsonKey(ebayReadinessDefaults)}`;
-      const cacheKey = `dataplus:products:v13:${crypto.createHash("sha1").update(cacheQuery).digest("hex")}`;
+      const cacheKey = `dataplus:products:v14:${crypto.createHash("sha1").update(cacheQuery).digest("hex")}`;
       const cached = await redisCache.getJson(cacheKey);
       if (cached) return sendJson(res, 200, { ...cached, cached: true }, req);
       if (countOnly) {
@@ -63629,9 +63644,11 @@ async function handleApi(req, res) {
         const systemSettings = readSystemSettingsStore(dbCache.data?.systemSettings || {});
         const searchDetails = withSearchDetails
           ? await catalogSearchSummaries(inventoryRows, { warehouses: catalogWarehouses }) : new Map();
+        const registry = await readRegistry(postgres.getPool());
         const payload = {
           inventory: inventoryRows.map((item) => ({
             ...publicInventoryListItem(item, { shopifyStatusMap, sourceEnrichmentMap, sourceFallbackMap, systemSettings }),
+            displayBrand: registry.resolve(item.brand),
             ...(searchDetails.has(item.id) ? { searchSummary: searchDetails.get(item.id), matchLabel: item.matchLabel || "" } : {}),
           })),
           inventoryLoaded: true,
@@ -70923,19 +70940,30 @@ async function handleApi(req, res) {
     const channel = String(url.searchParams.get("channel") || "").trim();
     const costScope = String(url.searchParams.get("costScope") || "all").trim();
     const reportCacheKey = `${from}|${to}|${channel.toLowerCase() || "all"}|${costScope}`;
+    const waitMode = url.searchParams.get("wait");
+    res.setHeader("Cache-Control", "private, no-store");
     const cached = salesReportResponseCache.get(reportCacheKey);
-    if (cached && cached.expiresAt > Date.now()) return sendJson(res, 200, cached.payload);
+    if (cached && cached.expiresAt > Date.now()) return sendJson(res, 200, cached.payload, req);
     let pending = salesReportInFlight.get(reportCacheKey);
+    // A follow-up may only join an existing calculation or read its result.
+    // If it failed or the service restarted, don't silently start it again.
+    if (!pending && waitMode === "continue") {
+      return sendJson(res, 503, { error: "The report stopped before results were available. Please apply the range again." });
+    }
     if (!pending) {
       pending = (async () => {
         const report = await postgres.salesReportingSummary({ from, to, channel, costScope });
-        const numberFields = new Set(["order_count", "gross_sales", "refunds", "net_sales", "customer_shipping_collected", "product_cost", "shipping_cost", "shipping_cost_adjustments", "marketplace_fees", "estimated_costs", "estimated_profit", "units", "selling_units", "pieces", "source_sku_count", "supplier_count", "refunded_order_count", "cost_covered_order_count", "missing_cost_order_count", "missing_product_cost_order_count", "missing_label_cost_order_count", "product_sales", "estimated_product_cost", "estimated_product_profit", "estimated_product_margin", "average_order_value", "period_day_count", "average_daily_orders", "average_daily_net_sales", "average_daily_units", "average_daily_profit"]);
+        const numberFields = new Set(["order_count", "gross_sales", "refunds", "net_sales", "customer_shipping_collected", "product_cost", "shipping_cost", "shipping_cost_adjustments", "marketplace_fees", "estimated_costs", "estimated_profit", "units", "selling_units", "pieces", "source_sku_count", "supplier_count", "supplier_cost_count", "supplier_evidence_count", "average_supplier_each_cost", "refunded_order_count", "cost_covered_order_count", "missing_cost_order_count", "missing_product_cost_order_count", "missing_label_cost_order_count", "verified_product_cost_line_count", "supplier_estimated_product_cost_line_count", "missing_supplier_line_count", "supplier_cost_unavailable_line_count", "product_sales", "estimated_product_cost", "estimated_product_profit", "estimated_product_margin", "average_order_value", "period_day_count", "average_daily_orders", "average_daily_net_sales", "average_daily_units", "average_daily_profit"]);
         const reportingDate = (value) => {
           if (value instanceof Date && !Number.isNaN(value.getTime())) return value.toISOString().slice(0, 10);
           const text = String(value || "").trim();
           return /^\d{4}-\d{2}-\d{2}/.test(text) ? text.slice(0, 10) : text;
         };
-        const normalizeRows = (rows = []) => rows.map((row) => Object.fromEntries(Object.entries(row || {}).map(([key, value]) => [key, numberFields.has(key) ? Number(value || 0) : (key === "date" || key === "month" ? reportingDate(value) : value)])));
+        const normalizeRows = (rows = []) => rows.map((row) => Object.fromEntries(Object.entries(row || {}).map(([key, value]) => {
+          if (key === "average_supplier_each_cost" && value == null) return [key, null];
+          if (numberFields.has(key)) return [key, Number(value || 0)];
+          return [key, key === "date" || key === "month" ? reportingDate(value) : value];
+        })));
         const summary = Object.fromEntries(Object.entries(report.summary || {}).map(([key, value]) => [key, numberFields.has(key) ? Number(value || 0) : value]));
         const daily = normalizeRows(report.daily);
         const estimatedProfit = Number(summary.estimated_profit || 0);
@@ -70971,7 +70999,21 @@ async function handleApi(req, res) {
       })().finally(() => salesReportInFlight.delete(reportCacheKey));
       salesReportInFlight.set(reportCacheKey, pending);
     }
-    return sendJson(res, 200, await pending);
+    // Opt in from React so older clients still receive the complete report.
+    // Keep each HTTP wait short even if a cold catalog takes several rounds.
+    if (waitMode === "start" || waitMode === "continue") {
+      let timer;
+      try {
+        const result = await Promise.race([
+          pending,
+          new Promise((resolve) => { timer = setTimeout(() => resolve(null), 8_000); })
+        ]);
+        return result ? sendJson(res, 200, result, req) : sendJson(res, 202, { pending: true });
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    return sendJson(res, 200, await pending, req);
   }
 
   if (req.method === "GET" && url.pathname === "/api/reports/sales/orders" && postgres.isPostgresEnabled()) {
@@ -78753,12 +78795,42 @@ async function handleApi(req, res) {
     return sendJson(res, 200, { customer, state: publicState(stateDb, { lite: true }) });
   }
 
+  if (parts[0] === "api" && parts[1] === "brands" && parts[2] === "aliases") {
+    if (!postgres.isPostgresEnabled()) return sendJson(res, 409, { error: "Brand aliases require PostgreSQL." });
+    const canEdit = userCan(authUser, "brands.profiles", "edit");
+    if (!userCan(authUser, "brands.profiles", "view") || (req.method !== "GET" && !canEdit)) {
+      return sendJson(res, 403, { error: "Brand profile permission required." });
+    }
+    await postgres.initRelationalSchema();
+    const profiles = await postgres.readStateField("brands") || [];
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      if (req.method === "GET" && parts.length === 3) {
+        const data = await brandService().list(profiles, canEdit && url.searchParams.get("refresh") === "1");
+        return sendJson(res, data.pending ? 202 : 200, { ...data, canEdit }, req);
+      }
+      if (req.method !== "POST" || parts.length !== 4) return notFound(res);
+      const result = await brandService().change(parts[3], await parseBody(req), profiles, authUser.id);
+      if (result.applied) {
+        salesReportResponseCache.clear();
+        await Promise.all(["dataplus:brand-catalog-summary:", "dataplus:products:", "dataplus:catalog:", "dataplus:product-detail:"]
+          .map(prefix => redisCache.deleteByPrefix(prefix).catch(error => console.warn("Brand cache refresh failed", error.code))));
+      }
+      return sendJson(res, 200, result);
+    } catch (error) {
+      if ([400, 403, 409, 503].includes(error.status)) return sendJson(res, error.status, { error: error.message });
+      throw error;
+    }
+  }
+
   if (req.method === "POST" && parts[0] === "api" && parts[1] === "brands" && parts.length === 2 && postgres.isPostgresEnabled()) {
     const body = await parseBody(req);
     const name = String(body.name || "").trim();
     if (body.mapPricingMode !== undefined) { try { validatePriceMode(body.mapPricingMode); } catch (error) { return sendJson(res, 400, { error: error.message }); } }
     if (!name) return sendJson(res, 400, { error: "Brand name is required." });
     const db = await readDbFast({ skipInventory: true });
+    const registry = await readRegistry(postgres.getPool());
+    if (registry.aliases.has(brandKey(name))) return sendJson(res, 409, { error: `This brand is an alias of ${registry.resolve(name)}.` });
     db.brands = db.brands || [];
     const existing = db.brands.find((brand) => brand.name.toLowerCase() === name.toLowerCase());
     if (existing) return sendJson(res, 400, { error: "Brand already exists." });
@@ -78787,19 +78859,21 @@ async function handleApi(req, res) {
   }
 
   if (req.method === "GET" && parts[0] === "api" && parts[1] === "brands" && parts[2] === "summary" && parts.length === 3 && postgres.isPostgresEnabled()) {
-    const cacheKey = "dataplus:brand-catalog-summary:v1";
+    const cacheKey = "dataplus:brand-catalog-summary:v2";
     const cached = await redisCache.getJson(cacheKey);
     if (cached) return sendJson(res, 200, { ...cached, cached: true });
     const db = await readDbFast({ skipInventory: true });
-    const savedByName = new Map((db.brands || []).map((brand) => [String(brand.name || "").trim().toLowerCase(), brand]));
+    const registry = await readRegistry(postgres.getPool());
+    const savedByName = new Map((db.brands || []).filter(brand => !registry.aliases.has(brandKey(brand.name))).map(brand => [brandKey(brand.name), brand]));
     const summaryRows = await postgres.listBrandCatalogSummary();
     const rows = summaryRows.map((summary) => ({
       ...(savedByName.get(summary.brandKey) || { id: "", name: summary.brandName, status: "active", vendorIds: [], preferredVendorId: "", virtual: true }),
       ...summary,
-      name: (savedByName.get(summary.brandKey)?.name || summary.brandName)
+      name: registry.resolve(savedByName.get(summary.brandKey)?.name || summary.brandName)
     }));
-    for (const brand of db.brands || []) {
-      const exists = rows.some((row) => String(row.brandKey || "").toLowerCase() === String(brand.name || "").trim().toLowerCase());
+    const summaryKeys = new Set(rows.map(row => row.brandKey));
+    for (const brand of savedByName.values()) {
+      const exists = summaryKeys.has(brandKey(brand.name));
       if (!exists) rows.push({ ...brand, brandKey: String(brand.name || "").trim().toLowerCase(), brandName: brand.name, sourceProductCount: 0, sourceInStockCount: 0, sourceStockQty: 0, productCount: 0, activeProductCount: 0, managedInStockCount: 0, managedStockQty: 0, shopifyLive: 0, ebayListed: 0, orderCount: 0, lastOrderAt: "", orderValue: 0, suppliers: [] });
     }
     const payload = { rows, generatedAt: new Date().toISOString() };
@@ -78814,13 +78888,19 @@ async function handleApi(req, res) {
     const limit = Math.min(100, Math.max(10, Number(url.searchParams.get("limit") || 25)));
     const query = String(url.searchParams.get("q") || "").trim();
     const db = await readDbFast({ skipInventory: true });
-    let brand = (db.brands || []).find((row) => row.id === brandId) || (db.brands || []).find((row) => String(row.name || "").toLowerCase() === brandName.toLowerCase());
-    const resolvedName = String(brand?.name || brandName || "").trim();
-    const summary = await postgres.getBrandCatalogSummary(resolvedName);
+    const registry = await readRegistry(postgres.getPool());
+    const resolvedName = registry.resolve((db.brands || []).find(row => row.id === brandId)?.name || brandName);
+    if (!resolvedName) return notFound(res);
+    let brand = (db.brands || []).find(row => brandKey(row.name) === brandKey(resolvedName));
+    if (brand) brand = { ...brand, name: registry.resolve(brand.name) };
+    const counts = await brandService().counts();
+    const keys = new Set(registry.expand([resolvedName]));
+    const variants = counts?.rows.filter(r => keys.has(brandKey(r.brand))).map(r => r.brand) || [];
+    const summary = await postgres.getBrandCatalogSummary(resolvedName, variants);
     if (!brand && !summary) return notFound(res);
     brand = brand || { id: "", name: summary.brandName, status: "active", vendorIds: [], preferredVendorId: "", virtual: true };
     const catalog = await postgres.listBrandCatalogItems({ brand: brand.name, query, page, limit });
-    const total = Number(summary?.sourceProductCount || summary?.productCount || 0);
+    const total = Number(summary?.sourceProductCount || 0);
     return sendJson(res, 200, { brand, summary: summary || {}, products: catalog.items || [], page: catalog.page, limit: catalog.limit, total });
   }
 
@@ -78829,6 +78909,14 @@ async function handleApi(req, res) {
     const db = await readDbFast({ skipInventory: true });
     const brand = (db.brands || []).find((row) => row.id === parts[2]);
     if (!brand) return notFound(res);
+    const registry = await readRegistry(postgres.getPool());
+    if (registry.aliases.has(brandKey(brand.name))) return sendJson(res, 409, { error: "Open the master brand to edit its profile." });
+    if (body.name !== undefined && brandKey(body.name) !== brandKey(brand.name)) {
+      if (!brandKey(body.name) || registry.names.has(brandKey(brand.name)) || registry.names.has(brandKey(body.name))
+        || db.brands.some(other => brandKey(other.name) === brandKey(body.name))) {
+        return sendJson(res, 409, { error: "Use Merge brands to change a master or combine existing names." });
+      }
+    }
     if (body.mapPricingMode !== undefined) {
       try { brand.mapPricingMode = validatePriceMode(body.mapPricingMode); } catch (error) { return sendJson(res, 400, { error: error.message }); }
     }
@@ -78858,6 +78946,7 @@ async function handleApi(req, res) {
     const db = await readDbFast({ skipInventory: true });
     const brand = (db.brands || []).find((row) => row.id === parts[2]);
     if (!brand) return notFound(res);
+    if ((await readRegistry(postgres.getPool())).aliases.has(brandKey(brand.name))) return sendJson(res, 409, { error: "Open the master brand to change its status." });
     const action = String(body.action || "").toLowerCase();
     const nextStatus = { enable: "active", disable: "inactive", void: "void" }[action];
     if (!nextStatus) return sendJson(res, 400, { error: "Unsupported brand action." });
@@ -81650,6 +81739,10 @@ async function handleApi(req, res) {
       filters: catalogFilterParams(url.searchParams),
       db: catalogDb
     });
+    if (postgres.isPostgresEnabled()) {
+      const registry = await readRegistry(postgres.getPool());
+      result.items = result.items.map(item => ({ ...item, displayBrand: registry.resolve(item.brand) }));
+    }
     return sendJson(res, 200, result);
   }
 

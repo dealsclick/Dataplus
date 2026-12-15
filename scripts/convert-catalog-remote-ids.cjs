@@ -22,11 +22,13 @@ async function main() {
     "archived-only": { type: "boolean" },
     "active-only": { type: "boolean" },
     "unassigned-only": { type: "boolean" },
+    "reconcile-existing": { type: "boolean" },
     sku: { type: "string", multiple: true },
   } });
   if (!postgres.isPostgresEnabled()) throw new Error("DATABASE_URL is required for the DP Remote ID conversion.");
-  if (values.apply && values.confirm !== "CONVERT-DP-REMOTE-IDS") {
-    throw new Error("Apply requires --confirm CONVERT-DP-REMOTE-IDS. Run without --apply for the read-only preview.");
+  const confirmation = values["reconcile-existing"] ? "RECONCILE-DP-REMOTE-IDS" : "CONVERT-DP-REMOTE-IDS";
+  if (values.apply && values.confirm !== confirmation) {
+    throw new Error(`Apply requires --confirm ${confirmation}. Run without --apply for the read-only preview.`);
   }
   const skus = [...new Set((values.sku || []).map(sku => sku.trim()).filter(Boolean))];
   if (values.sku && !skus.length) throw new Error("Enter a source SKU after --sku.");
@@ -40,6 +42,7 @@ async function main() {
     archivedOnly: Boolean(values["archived-only"]),
     activeOnly: Boolean(values["active-only"]),
     unassignedOnly: Boolean(values["unassigned-only"]),
+    reconcileExisting: Boolean(values["reconcile-existing"]),
     skus,
     onBatch: batch => console.log(JSON.stringify({ type: "batch", mode: values.apply ? "apply" : "preview", ...batch })),
   });
