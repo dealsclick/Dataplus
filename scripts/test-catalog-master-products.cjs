@@ -406,7 +406,7 @@ test("grouped conversion previews, resumes, and preserves supplier, order and li
   try {
     await pool.query("create table products(product_id text primary key,sku text unique,title text,supplier text,vendor_sku text,mfr_part_number text,"
       + "barcode text,uom text,uom_qty numeric,cost numeric,qty numeric,active boolean,to_be_discontinued boolean,"
-      + "raw jsonb not null default '{}',supplier_code text,updated_at timestamptz not null default now())");
+      + "raw jsonb not null default '{}',supplier_code text,brand text default 'Default',manufacturer text,updated_at timestamptz not null default now())");
     await pool.query("create table order_line_items(line_id text primary key,sku text,original_sku text,quantity integer)");
     await pool.query("insert into order_line_items values ('order-line-1','ALT-DP','LEGACY-EBAY-PACK',2)");
     await service.init();
@@ -571,8 +571,8 @@ test("grouped conversion previews, resumes, and preserves supplier, order and li
       const client = await pool.connect();
       try {
         await client.query("begin");
-        for (const [key,mpn,barcode] of rows) await client.query(
-          "insert into products(product_id,sku,mfr_part_number,barcode) values ($1,$1,$2,$3)",[key,mpn,barcode]);
+        for (const [key,mpn,barcode,brand="Default",maker=null,title=null] of rows) await client.query(
+          "insert into products(product_id,sku,mfr_part_number,barcode,brand,manufacturer,title) values ($1,$1,$2,$3,$4,$5,$6)",[key,mpn,barcode,brand,maker,title]);
         const report = await assignProductRemoteIds(client,rows.map(row=>row[0]),{datadump:true});
         await client.query("commit");
         return report;
@@ -585,7 +585,7 @@ test("grouped conversion previews, resumes, and preserves supplier, order and li
     assert.equal(await id("prefixed"),survivor);
     assert.equal(await id("fallback"),survivor);
     assert.deepEqual((await pool.query("select match_basis,evidence->>'upc' as upc from catalog_master_members where product_id='fallback'")).rows,
-      [{match_basis:"mpn-fallback",upc:""}]);
+      [{match_basis:"mpn-brand",upc:""}]);
     await feed([["first","part-A1",null],["second","PART A-1",""]]);
     assert.ok(await id("first"));
     assert.equal(await id("second"),await id("first"));
@@ -609,6 +609,38 @@ test("grouped conversion previews, resumes, and preserves supplier, order and li
     assert.deepEqual(held.review.map(row=>row.reason),["identifier-group-too-large"]);
     assert.equal(new Set(held.assignments.map(([,remoteId])=>remoteId)).size,121);
 
+    // Only a like-for-like maker field may qualify a missing-barcode SKU.
+    await feed([
+      ["brand-a","T-02331",null,"North Star","Tool Works","Same Title 10"],
+      ["brand-b","T02331",null," north   STAR ","Other maker","Different title"],
+      ["other-maker","T02331",null,"West","East","Same Title 10"],
+      ["crossed","T02331",null,"Tool Works","North Star","Same Title 10"],
+      ["blank-1","T02331",null,null,null,"Same Title 10"],
+      ["blank-2","T02331",null,"N/A","Unknown","Same Title 10"],
+      ["blank-3","T02331",null,"Unbranded","Generic","Same Title 10"],
+      ["mfr-a","MAKE-12",null,"Alpha","Mfg One","Paper"],
+      ["mfr-b","MAKE12",null,"Beta","mfg one","Towel"],
+      ["another-mpn","MAKE13",null,"Beta","mfg one","Towel"],
+    ]);
+    assert.equal(await id("brand-a"),await id("brand-b"));
+    assert.equal(await id("mfr-a"),await id("mfr-b"));
+    assert.notEqual(await id("mfr-b"),await id("another-mpn"));
+    assert.equal(new Set(await Promise.all(["brand-a","other-maker","crossed","blank-1","blank-2","blank-3"].map(id))).size,6);
+    assert.equal((await pool.query("select match_basis from catalog_master_members where product_id='mfr-b'")).rows[0].match_basis,"mpn-manufacturer");
+    await feed([["upc-one","r-45","036000291452","Brand A","M1"],["upc-two","r-45","012345678905","Brand B","M2"]]);
+    await feed([["only-one","R45",null,"Brand B","M3"]]);
+    assert.equal(await id("only-one"),await id("upc-two"));
+    const ambiguous = await feed([["cross-match","R45",null,"Brand A","M2"]]);
+    assert.equal(ambiguous.review[0].reason,"ambiguous-mpn");
+    assert.equal(new Set(await Promise.all(["upc-one","upc-two","cross-match"].map(id))).size,3);
+    const bridge = await feed([["n1","chain",null,"A","X"],["n2","chain",null,"A","Y"],["n3","chain",null,"B","Y"]]);
+    assert.equal(bridge.review[0].reason,"ambiguous-mpn");
+    assert.equal(new Set(await Promise.all(["n1","n2","n3"].map(id))).size,3);
+    await pool.query("update products set brand='Changed' where product_id='brand-b'");
+    const changedMaker = await feed([["new-brand","T02331",null,"North Star",null]]);
+    assert.equal(changedMaker.review[0].reason,"ambiguous-mpn");
+    assert.notEqual(await id("new-brand"),await id("brand-a"));
+
     // Two UPC merges in one transaction, one linked higher-number ID and
     // a deferred MPN fallback. A stale manifest cannot redirect a new ID.
     const {indexRows} = require("./plan-catalog-remote-ids.cjs");
@@ -623,7 +655,7 @@ test("grouped conversion previews, resumes, and preserves supplier, order and li
     snapshotIndex.add(["s","rb"]);
     for (const [key, part, barcode] of source) {
       await pool.query("update products set barcode=$2,mfr_part_number=$3,title='Replacement cartridge 203',supplier=product_id where product_id=$1",[key,barcode,part]);
-      snapshotIndex.add(["p",key,key,barcode,part]);
+      snapshotIndex.add(["p",key,key,barcode,part,"Default",null,key]);
       snapshotIndex.add(["g",key,originals[key],1]);
       snapshotIndex.add(["m",key,key,1,0]);
     }
@@ -644,8 +676,9 @@ test("grouped conversion previews, resumes, and preserves supplier, order and li
     const beforeListings = await snapshot("catalog_listing_shadows");
     await pool.query("update products set supplier='ra' where product_id='rb'");
     await pool.query("update products set title='Assorted drill set' where product_id='rd'");
-    const changed = await conversion.reconcileReviewed(files.upc,options);
-    assert.deepEqual(changed.held.map(g=>g.reason),["supplier-reuse","inconsistent-descriptions"]);
+    const changed = await conversion.reconcileReviewed(files.upc,{lane:"upc"});
+    assert.deepEqual(changed.held.map(g=>g.reason),["supplier-reuse"]);
+    assert.equal(changed.groups,1);
     assert.equal(await id("ra"),originals.ra);
     assert.equal(await id("rd"),originals.rd);
     await pool.query("update products set supplier=product_id,title='Replacement cartridge 203' where product_id in ('rb','rd')");
@@ -661,11 +694,9 @@ test("grouped conversion previews, resumes, and preserves supplier, order and li
     assert.equal(await id("rd"),originals.rc);
     assert.equal(await id("re"),originals.re);
     assert.equal((await conversion.reconcileReviewed(files.upc,options)).already,2);
-    assert.equal((await conversion.reconcileReviewed(files.mpn,{...options,lane:"mpn"})).held[0].reason,"unconfirmed-mpn");
-    const { descriptionProof } = require("../lib/catalog-remote-id-conversion");
-    assert.equal(descriptionProof("Replacement"), "");
-    assert.notEqual(descriptionProof("Replacement cartridge 1/2"),descriptionProof("Replacement cartridge 12"));
-    files.mpn[0].proof = descriptionProof("Replacement cartridge 203");
+    await pool.query("update products set brand='Other' where product_id='re'");
+    assert.equal((await conversion.reconcileReviewed(files.mpn,{...options,lane:"mpn"})).held.length,1);
+    await pool.query("update products set brand='Default',title='Separate wording' where product_id='re'");
     assert.equal((await conversion.reconcileReviewed(files.mpn,{...options,lane:"mpn"})).redirectedMasters,1);
     assert.equal(await id("re"),originals.rc);
     assert.equal((await service.lookup(scope,{masterSku:originals.ra})).masterSku,originals.rb);

@@ -11,7 +11,8 @@ COPY (select json_build_array('s',master_id)::text
 COPY (select json_build_array('r',product_a_id,product_b_id,status)::text
   from catalog_master_match_reviews where tenant_id='organization-default')
   TO STDOUT WITH (FORMAT csv, delimiter E'\x02',quote E'\x01');
-COPY (select json_build_array('p',product_id,sku,barcode,mfr_part_number)::text
+COPY (select json_build_array('p',product_id,sku,barcode,mfr_part_number,brand,manufacturer,
+    coalesce(nullif(trim(supplier_code),''),nullif(trim(supplier),'')))::text
   from products)
   TO STDOUT WITH (FORMAT csv, delimiter E'\x02',quote E'\x01');
 select json_build_array('phase','groups');

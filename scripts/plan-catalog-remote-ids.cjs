@@ -6,14 +6,16 @@ const { createInterface } = require("node:readline");
 const { createHash } = require("node:crypto");
 const { identifiersFor, MAX_GROUP_ROWS } = require("../lib/catalog-remote-id-conversion");
 
-function indexRows() {
+const { fallbackGroups, reviewReason } = require("../lib/catalog-remote-id-screen");
+
+function indexRows({ hold = new Set() } = {}) {
   const products = new Map(), masters = new Map(), mapped = new Set(), reviewed = new Set();
   const stats = { products: 0, activeIds: 0, memberships: 0, orphanMembers: 0, validUpc: 0,
     invalidBarcode: 0, mpnOnly: 0, noKey: 0, unassigned: 0, alreadyGrouped: 0, review: {}, ready: {} };
-  function add([kind, id, a, b, c]) {
+  function add([kind, id, a, b, c, brand, manufacturer, supplier]) {
     if (stats.finished) throw Error("Unexpected data after end of snapshot.");
     if (kind === "start") { stats.started = id; return; }
-    if (kind === "phase") return;
+    if (kind === "phase" || kind === "e") return;
     if (kind === "end") { stats.finished = id; return; }
     if (kind === "s") { mapped.add(id); return; }
     if (kind === "r") {
@@ -21,10 +23,11 @@ function indexRows() {
       return;
     }
     if (kind === "p") {
-      const { upc, mpn } = identifiersFor({barcode: b, mfr_part_number: c});
+      if (supplier === undefined) throw Error("Refresh the snapshot with brand, manufacturer and supplier data.");
+      const { upc, mpn, brand: label, manufacturer: maker } = identifiersFor({barcode: b, mfr_part_number: c, brand, manufacturer});
       stats[upc ? "validUpc" : String(b ?? "").trim() ? "invalidBarcode" : mpn ? "mpnOnly" : "noKey"]++;
       stats.products++;
-      products.set(id, { id, sku: a, upc, mpn, master: null, primary: false, flag: 0 });
+      products.set(id, { id, sku: a, upc, mpn, brand: label, manufacturer: maker, supplier, master: null, primary: false, flag: 0 });
     } else if (kind === "g") {
       stats.activeIds += b;
       masters.set(id, { dp: a, active: !!b, mapped: mapped.has(id), count: 0, primaries: 0 });
@@ -58,14 +61,14 @@ function indexRows() {
       if (!row.master) { stats.unassigned++; emit("unassigned", { productId: row.id, sku: row.sku }); }
       if (row.upc) insert(row.upc, row);
       else if (row.mpn) {
-        if (!fallback.has(row.mpn)) fallback.set(row.mpn, { missing: [], upcs: new Set(), matches: 0 });
-        fallback.get(row.mpn).missing.push(row);
+        if (!fallback.has(row.mpn)) fallback.set(row.mpn, []);
+        fallback.get(row.mpn).push(row);
       }
     }
     for (const row of products.values()) {
       if (!row.upc || !row.mpn) continue;
       const f = fallback.get(row.mpn);
-      if (f) { f.matches++; f.upcs.add(row.upc); }
+      if (f) f.push(row);
     }
     function consider(key, rows, reason = "") {
       if (rows.length < 2 && !reason) return;
@@ -80,7 +83,8 @@ function indexRows() {
         else if (ids.reduce((n, m) => n + m.count, 0) !== rows.length) reason = "incomplete-master";
         else if (linked.length > 1) reason = "multiple-mapped-masters";
       }
-      const members = rows.map(r => [r.id, r.sku, r.master?.dp || "", r.primary, r.upc, r.mpn]);
+      const members = rows.map(r => [r.id, r.sku, r.master?.dp || "", r.primary, r.upc, r.mpn, r.brand, r.manufacturer]);
+      if (!reason) reason = hold.has(key) ? "operator-review" : reviewReason({members}, new Map(rows.map(r => [r.id, r.supplier])));
       if (reason) {
         stats.review[reason] = (stats.review[reason] || 0) + 1;
         emit("review", { key, reason, members });
@@ -97,13 +101,12 @@ function indexRows() {
       emit(lane, { key, keep: winner.dp, members });
       return winner;
     }
-    for (const [mpn, {missing, upcs, matches}] of fallback) {
-      const reason = matches + missing.length > MAX_GROUP_ROWS ? "identifier-group-too-large"
-        : upcs.size > 1 ? "ambiguous-mpn" : "";
-      if (!reason && upcs.size === 1) {
-        const [upc] = upcs;
-        for (const row of missing) insert(upc, row);
-      } else consider("mpn:" + mpn, missing, reason);
+    for (const [mpn, rows] of fallback) {
+      if (rows.length < 2) continue;
+      for (const match of fallbackGroups(mpn, rows, MAX_GROUP_ROWS)) {
+        if (match.upc) for (const row of match.rows) insert(match.upc, row);
+        else consider(match.key, match.rows, match.reason);
+      }
     }
     for (const [upc, rows] of byUpc) {
       if (!Array.isArray(rows)) continue;
@@ -129,9 +132,9 @@ function indexRows() {
 }
 
 async function main() {
-  const [snapshot, directory] = process.argv.slice(2);
+  const [snapshot, directory, decisions] = process.argv.slice(2);
   if (!snapshot || !directory) throw Error("Supply the snapshot file and a new output directory.");
-  const index = indexRows();
+  const index = indexRows({ hold: new Set(decisions ? JSON.parse(fs.readFileSync(decisions, "utf8")).hold : []) });
   const input = fs.createReadStream(snapshot, { highWaterMark: 256 * 1024 });
   const stream = snapshot.endsWith(".gz") ? input.pipe(createGunzip()) : input;
   if (stream !== input) input.on("error", error => stream.destroy(error));
