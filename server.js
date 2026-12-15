@@ -70856,9 +70856,16 @@ async function handleApi(req, res) {
     const channel = String(url.searchParams.get("channel") || "").trim();
     const costScope = String(url.searchParams.get("costScope") || "all").trim();
     const reportCacheKey = `${from}|${to}|${channel.toLowerCase() || "all"}|${costScope}`;
+    const waitMode = url.searchParams.get("wait");
+    res.setHeader("Cache-Control", "private, no-store");
     const cached = salesReportResponseCache.get(reportCacheKey);
-    if (cached && cached.expiresAt > Date.now()) return sendJson(res, 200, cached.payload);
+    if (cached && cached.expiresAt > Date.now()) return sendJson(res, 200, cached.payload, req);
     let pending = salesReportInFlight.get(reportCacheKey);
+    // A follow-up may only join an existing calculation or read its result.
+    // If it failed or the service restarted, don't silently start it again.
+    if (!pending && waitMode === "continue") {
+      return sendJson(res, 503, { error: "The report stopped before results were available. Please apply the range again." });
+    }
     if (!pending) {
       pending = (async () => {
         const report = await postgres.salesReportingSummary({ from, to, channel, costScope });
@@ -70868,7 +70875,11 @@ async function handleApi(req, res) {
           const text = String(value || "").trim();
           return /^\d{4}-\d{2}-\d{2}/.test(text) ? text.slice(0, 10) : text;
         };
-        const normalizeRows = (rows = []) => rows.map((row) => Object.fromEntries(Object.entries(row || {}).map(([key, value]) => [key, numberFields.has(key) ? Number(value || 0) : (key === "date" || key === "month" ? reportingDate(value) : value)])));
+        const normalizeRows = (rows = []) => rows.map((row) => Object.fromEntries(Object.entries(row || {}).map(([key, value]) => {
+          if (key === "average_supplier_each_cost" && value == null) return [key, null];
+          if (numberFields.has(key)) return [key, Number(value || 0)];
+          return [key, key === "date" || key === "month" ? reportingDate(value) : value];
+        })));
         const summary = Object.fromEntries(Object.entries(report.summary || {}).map(([key, value]) => [key, numberFields.has(key) ? Number(value || 0) : value]));
         const daily = normalizeRows(report.daily);
         const estimatedProfit = Number(summary.estimated_profit || 0);
@@ -70904,7 +70915,21 @@ async function handleApi(req, res) {
       })().finally(() => salesReportInFlight.delete(reportCacheKey));
       salesReportInFlight.set(reportCacheKey, pending);
     }
-    return sendJson(res, 200, await pending);
+    // Opt in from React so older clients still receive the complete report.
+    // Keep each HTTP wait short even if a cold catalog takes several rounds.
+    if (waitMode === "start" || waitMode === "continue") {
+      let timer;
+      try {
+        const result = await Promise.race([
+          pending,
+          new Promise((resolve) => { timer = setTimeout(() => resolve(null), 8_000); })
+        ]);
+        return result ? sendJson(res, 200, result, req) : sendJson(res, 202, { pending: true });
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    return sendJson(res, 200, await pending, req);
   }
 
   if (req.method === "GET" && url.pathname === "/api/reports/sales/orders" && postgres.isPostgresEnabled()) {
