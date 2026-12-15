@@ -622,7 +622,7 @@ test("grouped conversion previews, resumes, and preserves supplier, order and li
     snapshotIndex.add(["start","start"]);
     snapshotIndex.add(["s","rb"]);
     for (const [key, part, barcode] of source) {
-      await pool.query("update products set barcode=$2,mfr_part_number=$3,title='Replacement cartridge 203' where product_id=$1",[key,barcode,part]);
+      await pool.query("update products set barcode=$2,mfr_part_number=$3,title='Replacement cartridge 203',supplier=product_id where product_id=$1",[key,barcode,part]);
       snapshotIndex.add(["p",key,key,barcode,part]);
       snapshotIndex.add(["g",key,originals[key],1]);
       snapshotIndex.add(["m",key,key,1,0]);
@@ -642,6 +642,13 @@ test("grouped conversion previews, resumes, and preserves supplier, order and li
     await service.saveMerchantSku(scope, {id:"rb",sku:"rb"}, "ebay-live",
       {merchantSku:"rb",status:"live",unitsPerPack:1,remoteIds:{listingId:"456789123"}}, "seed");
     const beforeListings = await snapshot("catalog_listing_shadows");
+    await pool.query("update products set supplier='ra' where product_id='rb'");
+    await pool.query("update products set title='Assorted drill set' where product_id='rd'");
+    const changed = await conversion.reconcileReviewed(files.upc,options);
+    assert.deepEqual(changed.held.map(g=>g.reason),["supplier-reuse","inconsistent-descriptions"]);
+    assert.equal(await id("ra"),originals.ra);
+    assert.equal(await id("rd"),originals.rd);
+    await pool.query("update products set supplier=product_id,title='Replacement cartridge 203' where product_id in ('rb','rd')");
     const tampered = structuredClone(files.upc);
     tampered[0].members[0][1] = "changed";
     tampered[1].members[0][5] = "changed";
