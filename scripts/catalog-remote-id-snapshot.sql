@@ -12,7 +12,7 @@ COPY (select json_build_array('r',product_a_id,product_b_id,status)::text
   from catalog_master_match_reviews where tenant_id='organization-default')
   TO STDOUT WITH (FORMAT csv, delimiter E'\x02',quote E'\x01');
 COPY (select json_build_array('p',product_id,sku,barcode,mfr_part_number,brand,manufacturer,
-    coalesce(nullif(trim(supplier_code),''),nullif(trim(supplier),'')))::text
+    coalesce(nullif(trim(supplier_code),''),nullif(trim(supplier),'')),vendor_sku,uom,uom_qty)::text
   from products)
   TO STDOUT WITH (FORMAT csv, delimiter E'\x02',quote E'\x01');
 select json_build_array('phase','groups');

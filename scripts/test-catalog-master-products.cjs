@@ -46,7 +46,7 @@ test("bulk review permits duplicate supplier records and holds conflicting model
   index.add(["start","start"]);
   for (const [i,[part,brand,mfr,supplier]] of products.entries()) {
     const id = "prod" + i;
-    index.add(["p",id,id,null,part,brand,mfr,supplier]);
+    index.add(["p",id,id,null,part,brand,mfr,supplier,"vendor-" + Math.floor(i/2),"EA",1]);
     index.add(["g",id,"DP" + (10000+i),1]);
     index.add(["m",id,id,1,i===9?2:0]);
   }
@@ -758,8 +758,8 @@ test("grouped conversion previews, resumes, and preserves supplier, order and li
     const sameSupplier = [["ge-1","GE"],["ge-2","General Electric"]];
     for (const [key,brand] of sameSupplier) {
       await feed([[key,null,null,brand]]);
-      await pool.query("update products set supplier='MAR', mfr_part_number='AL-123' where product_id=$1",[key]);
-      aliasSnapshot.add(["p",key,key,null,"AL-123",brand,null,"MAR"]);
+      await pool.query("update products set supplier='MAR',vendor_sku='AL123',mfr_part_number='AL-123',uom='EA',uom_qty=1 where product_id=$1",[key]);
+      aliasSnapshot.add(["p",key,key,null,"AL-123",brand,null,"MAR","AL123","EA",1]);
       aliasSnapshot.add(["g",key,await id(key),1]);
       aliasSnapshot.add(["m",key,key,1,0]);
     }
@@ -771,10 +771,23 @@ test("grouped conversion previews, resumes, and preserves supplier, order and li
     const staleMatch=await conversion.reconcileReviewed(aliases,aliasOptions);
     assert.equal(staleMatch.held[0].reason,"supplier-format-conflict");
     assert.notEqual(await id("ge-1"),await id("ge-2"));
-    await pool.query("update products set mfr_part_number='AL-123' where product_id='ge-2'");
+    await pool.query("update products set mfr_part_number='AL-123',vendor_sku='AL123-XL' where product_id='ge-2'");
+    assert.equal((await conversion.reconcileReviewed(aliases,aliasOptions)).held[0].reason,"supplier-sku-conflict");
+    await pool.query("update products set vendor_sku='AL123',uom_qty=12 where product_id='ge-2'");
+    assert.equal((await conversion.reconcileReviewed(aliases,aliasOptions)).held[0].reason,"supplier-unit-conflict");
+    await pool.query("update products set uom_qty=1 where product_id='ge-2'");
     assert.equal((await conversion.reconcileReviewed(aliases,aliasOptions)).redirectedMasters,1);
     assert.equal(await id("ge-1"),await id("ge-2"));
     assert.equal((await conversion.reconcileReviewed(aliases,aliasOptions)).already,1);
+    const db = await pool.connect();
+    try {
+      await db.query("begin");
+      await db.query("insert into products(product_id,sku,supplier,vendor_sku,mfr_part_number,brand) values "
+        + "('size-a','size-a','RZ','SIZE-40','B1212','Berne'),('size-b','size-b','RZ','SIZE-42','B1212','Berne')");
+      const sizes=await assignProductRemoteIds(db,["size-a","size-b"],{datadump:true});
+      assert.equal(sizes.review[0].reason,"supplier-sku-conflict");
+      assert.equal(new Set(sizes.assignments.map(([,dp])=>dp)).size,2);
+    } finally { await db.query("rollback"); db.release(); }
   } finally {
     await pool.end();
     await admin.query("drop schema " + schema + " cascade");
