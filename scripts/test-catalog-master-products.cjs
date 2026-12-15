@@ -689,6 +689,19 @@ test("grouped conversion previews, resumes, and preserves supplier, order and li
     assert.deepEqual((await pool.query("select brand,manufacturer from products where product_id='ge-short'")).rows,
       [{brand:"GE",manufacturer:"GE"}]);
 
+    const aliasService = require("../lib/catalog-brand-aliases");
+    await aliasService.ensureBrandAliases(pool);
+    const brands = aliasService.createBrandService(pool);
+    await feed([["acme-one","A-741",null,"Acme Tools"], ["acme-maker","A-742",null,null,"Acme Tools"]]);
+    const merge = { action:"merge", sources:["ACT"], master:"Acme Tools" };
+    const aliasPreview = await brands.change("preview", merge, [], "operator");
+    await brands.change("apply", aliasPreview, [], "operator");
+    await feed([["acme-two","A741",null,"ACT"], ["acme-company","A742",null,null,"ACT"], ["acme-unrelated","A741",null,"Other"]]);
+    assert.equal(await id("acme-one"), await id("acme-two"));
+    assert.equal(await id("acme-maker"), await id("acme-company"));
+    assert.notEqual(await id("acme-one"), await id("acme-unrelated"));
+    assert.equal((await pool.query("select brand from products where product_id='acme-two'")).rows[0].brand, "ACT");
+
     // Two UPC merges in one transaction, one linked higher-number ID and
     // a deferred MPN fallback. A stale manifest cannot redirect a new ID.
     const {indexRows} = require("./plan-catalog-remote-ids.cjs");

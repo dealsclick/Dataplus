@@ -5,6 +5,12 @@ begin isolation level repeatable read read only;
 set local statement_timeout='12min'; set local lock_timeout='1200ms'; set local max_parallel_workers_per_gather=0;
 set local temp_file_limit='64MB';
 select json_build_array('start',now());
+select to_regclass('catalog_brand_aliases') is not null as has_registry \gset
+\if :has_registry
+select json_build_array('registry');
+select json_build_array('alias',alias_key,master_key) from catalog_brand_aliases
+  where tenant_id='organization-default' and company_id='linq-usa';
+\endif
 COPY (select json_build_array('s',master_id)::text
   from catalog_listing_shadows where tenant_id='organization-default')
   TO STDOUT WITH (FORMAT csv, delimiter E'\x02',quote E'\x01');

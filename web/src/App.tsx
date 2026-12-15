@@ -951,6 +951,7 @@ export type CatalogItem = {
   sku?: string
   title?: string
   brand?: string
+  displayBrand?: string
   manufacturer?: string
   vendorSku?: string
   supplier?: string

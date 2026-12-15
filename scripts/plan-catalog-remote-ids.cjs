@@ -9,12 +9,15 @@ const { identifiersFor, MAX_GROUP_ROWS } = require("../lib/catalog-remote-id-con
 const { fallbackGroups, reviewReason } = require("../lib/catalog-remote-id-screen");
 
 function indexRows({ hold = new Set() } = {}) {
+  let aliases;
   const products = new Map(), masters = new Map(), mapped = new Set(), reviewed = new Set();
   const stats = { products: 0, activeIds: 0, memberships: 0, orphanMembers: 0, validUpc: 0,
     invalidBarcode: 0, mpnOnly: 0, noKey: 0, unassigned: 0, alreadyGrouped: 0, review: {}, ready: {} };
   function add([kind, id, a, b, c, brand, manufacturer, supplier, vendorSku, uom, quantity]) {
     if (stats.finished) throw Error("Unexpected data after end of snapshot.");
     if (kind === "start") { stats.started = id; return; }
+    if (kind === "registry") { aliases = new Map(); return; }
+    if (kind === "alias") { aliases.set(id, a); return; }
     if (kind === "phase" || kind === "e") return;
     if (kind === "end") { stats.finished = id; return; }
     if (kind === "s") { mapped.add(id); return; }
@@ -24,7 +27,7 @@ function indexRows({ hold = new Set() } = {}) {
     }
     if (kind === "p") {
       if (supplier === undefined) throw Error("Refresh the snapshot with brand, manufacturer and supplier data.");
-      const { upc, mpn, brand: label, manufacturer: maker } = identifiersFor({barcode: b, mfr_part_number: c, brand, manufacturer});
+      const { upc, mpn, brand: label, manufacturer: maker } = identifiersFor({barcode: b, mfr_part_number: c, brand, manufacturer}, undefined, aliases);
       stats[upc ? "validUpc" : String(b ?? "").trim() ? "invalidBarcode" : mpn ? "mpnOnly" : "noKey"]++;
       stats.products++;
       products.set(id, { id, sku: a, upc, mpn, part: c, brand: label, manufacturer: maker,

@@ -1337,7 +1337,7 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
                   </div>
                   <dl className="col-start-2 col-end-5 grid min-w-0 grid-cols-2 gap-x-3 gap-y-1 rounded-md bg-muted/35 p-2 text-xs">
                     {!summary?.remoteId && <div className="min-w-0"><dt className="text-muted-foreground">Supplier</dt><dd className="truncate font-medium">{item.supplier || item.vendor || "Unassigned"}</dd></div>}
-                    <div className="min-w-0"><dt className="text-muted-foreground">Brand</dt><dd className="truncate font-medium">{item.brand || "No brand"}</dd></div>
+                    <div className="min-w-0"><dt className="text-muted-foreground">Brand</dt><dd className="truncate font-medium">{item.displayBrand || item.brand || "No brand"}</dd></div>
                     <div className={cn("min-w-0", !summary?.remoteId && "col-span-2")}><dt className="text-muted-foreground">Category</dt><dd className="truncate font-medium">{catalogCategoryLeaf(mainCategoryPath) || "Uncategorized"}</dd></div>
                   </dl>
                   {showChannels ? <div className="col-start-2 col-end-5 flex min-w-0 flex-wrap items-center gap-2"><span className="text-xs text-muted-foreground">Channels</span>{summary ? <ProductSearchChannels product={summary} /> : <CatalogChannelMarks item={item} channels={channels} />}</div> : null}
@@ -1571,7 +1571,7 @@ function AdvancedMainCatalogPage({ channels = [] }: { totalSkuCount?: number; ch
                           </TableCell>
                         )}
                     {visible.brand && (
-                          <TableCell className="w-32 max-w-32 truncate" title={item.brand || "No brand"}>{catalogCellText(item.brand || "No brand", 20)}</TableCell>
+                          <TableCell className="w-32 max-w-32 truncate" title={item.displayBrand || item.brand || "No brand"}>{catalogCellText(item.displayBrand || item.brand || "No brand", 20)}</TableCell>
                         )}
                         {visible.category && (
                           <TableCell className="w-36 max-w-36">

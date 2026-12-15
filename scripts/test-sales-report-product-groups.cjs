@@ -169,6 +169,15 @@ test("repeated sales keep their own pack, PO and missing-price status", { skip: 
     assert.equal(rows[3].average_supplier_each_cost, null);
     assert.equal(rows[6].remote_id, "DP12345");
     assert.equal(rows[6].sku, "DP615002", "keep the original order identifier");
+    await client.query(`create temp table sales_report_brand_names (key text primary key, name text);
+      insert into sales_report_brand_names values ('ge','General Electric'),('general electric','General Electric');
+      update products set brand = case when product_id='a' then 'GE' else 'GENERAL ELECTRIC' end`);
+    const branded = vm.runInNewContext(`${db.slice(start, end)}; salesReportingLineSalesSelect("sales_report_filtered_orders", true)`);
+    const mapped = (await client.query(`select * from (${branded}) report order by line_id`)).rows;
+    assert.deepEqual(mapped.map(row => [row.line_id, row.line_cost]), rows.map(row => [row.line_id, row.line_cost]));
+    assert.equal(mapped[0].brand, "General Electric");
+    assert.equal(mapped[3].brand, "General Electric");
+    assert.equal(mapped[4].brand, "Unbranded");
   } finally {
     await client.query("rollback").catch(() => {});
     await client.end();

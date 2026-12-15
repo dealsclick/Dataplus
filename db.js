@@ -1,6 +1,7 @@
 const { SHOPIFY_ORDER_TASKS, EBAY_ORDER_TASKS, TEMU_ORDER_TASKS, TIKTOK_ORDER_TASKS, WALMART_TASKS, CRITICAL_JOB_POLICIES, HEAVY_RESOURCE_TASKS, WORKLOAD_LIMITS, validateLane, laneSql } = require('./lib/worker-lanes');
 const { shippingClassSql, shippingFunctionSql } = require("./lib/shipping-filter-sql");
 const { Pool } = require("pg");
+const brandAliases = require("./lib/catalog-brand-aliases");
 const { sourcePriceFloors } = require("./lib/product-price-floors");
 const crypto = require("crypto");
 const fs = require("fs");
@@ -545,6 +546,7 @@ async function initRelationalSchema() {
       await client.query("select pg_advisory_lock($1)", [8249317]);
       lockAcquired = true;
       if (relationalSchemaReady) return true;
+      await brandAliases.ensureBrandAliases(client);
       const migrationTable = await client.query("select to_regclass('public.schema_migrations') as table_name");
       if (migrationTable.rows[0]?.table_name) {
         const schemaVersion = await client.query(
@@ -8203,6 +8205,11 @@ function vendorCatalogWhere(options = {}) {
       }
     }
   }
+  const brandMatches = options.brandRegistry?.search(q) || [];
+  if (brandMatches.length) {
+    params.push(brandMatches);
+    where[0] = `(${where[0]} or lower(brand) = any($${params.length}::text[]))`;
+  }
   const suppliers = String(filters.suppliers || filters.supplier || "")
     .split("|")
     .map((value) => nullableString(value)?.toLowerCase())
@@ -8286,8 +8293,8 @@ function vendorCatalogWhere(options = {}) {
   }
   const brands = splitFilterValues(filters.brand).map((value) => value.toLowerCase());
   if (brands.length) {
-    params.push(brands);
-    where.push(`lower(coalesce(brand, '')) = any($${params.length})`);
+    params.push(options.brandRegistry?.expand(brands) || brands);
+    where.push(`lower(brand) = any($${params.length}::text[])`);
   }
   const manufacturers = splitFilterValues(filters.manufacturer).map((value) => value.toLowerCase());
   if (manufacturers.length) {
@@ -9256,7 +9263,8 @@ async function listVendorCatalogItems(options = {}) {
   }
   const filters = await vendorCatalogFiltersWithSupplierKeys(client, options.filters || {});
   const hasUserFilters = Object.values(filters).some((value) => nullableString(value));
-  if (exactQ && /^[a-z0-9_-]{5,}$/i.test(exactQ) && !hasUserFilters) {
+  const brandRegistry = exactQ || filters.brand ? await brandAliases.readRegistry(client) : null;
+  if (exactQ && /^[a-z0-9_-]{5,}$/i.test(exactQ) && !hasUserFilters && !brandRegistry.search(exactQ).length) {
     const result = await client.query(`
       with matches as (
         select * from vendor_catalog_items where lower(source_sku) = $1
@@ -9279,7 +9287,7 @@ async function listVendorCatalogItems(options = {}) {
     };
   }
   const textSearchReady = (await client.query("select to_regclass('vendor_catalog_items_search_trgm_idx') is not null as ready")).rows[0]?.ready;
-  const vendorCatalogQuery = vendorCatalogWhere({ ...options, filters, textSearchReady });
+  const vendorCatalogQuery = vendorCatalogWhere({ ...options, filters, textSearchReady, brandRegistry });
   const params = [...vendorCatalogQuery.params];
   let whereSql = vendorCatalogQuery.whereSql;
   if (latestCursor) {
@@ -9335,7 +9343,8 @@ async function collectVendorCatalogItems(options = {}) {
   const limit = Math.max(1, Math.min(25000, Number(options.limit || 10000)));
   const filters = await vendorCatalogFiltersWithSupplierKeys(client, options.filters || {});
   const textSearchReady = (await client.query("select to_regclass('vendor_catalog_items_search_trgm_idx') is not null as ready")).rows[0]?.ready;
-  const { params, whereSql } = vendorCatalogWhere({ ...options, filters, textSearchReady });
+  const brandRegistry = options.q || options.query || filters.brand ? await brandAliases.readRegistry(client) : null;
+  const { params, whereSql } = vendorCatalogWhere({ ...options, filters, textSearchReady, brandRegistry });
   const includeCount = options.includeCount !== false;
   const listLimit = includeCount ? limit : limit + 1;
   const listParams = [...params, listLimit];
@@ -19776,6 +19785,7 @@ async function listProducts(options = {}) {
     where.push(`products.product_id = any($${params.length}::text[])`);
   }
   const filters = options.filters || {};
+  const brandRegistry = q || filters.brand ? await brandAliases.readRegistry(client) : null;
   const shippingClasses = splitFilterValues(filters.shippingClass);
   if (shippingClasses.length) {
     params.push(shippingClasses);
@@ -19801,9 +19811,12 @@ async function listProducts(options = {}) {
     params.push([...searchMatches.keys()]);
     where.push(`products.product_id = any($${params.length}::text[])`);
   } else if (q) {
+    const matchedBrands = brandRegistry.search(q);
+    if (matchedBrands.length) params.push(matchedBrands);
     params.push(`%${escapeProductSearchTerm(q.toLowerCase())}%`);
     where.push(`(
       lower(sku) like $${params.length}
+      ${matchedBrands.length ? `or lower(brand) = any($${params.length - 1}::text[])` : ""}
       or lower(coalesce(title, '')) like $${params.length}
       or lower(coalesce(brand, '')) like $${params.length}
       or lower(coalesce(vendor_sku, '')) like $${params.length}
@@ -19884,7 +19897,7 @@ async function listProducts(options = {}) {
   }
   const brandValues = splitFilterValues(filters.brand).map((value) => value.toLowerCase());
   if (brandValues.length) {
-    params.push(brandValues);
+    params.push(brandRegistry.expand(brandValues));
     where.push(`lower(coalesce(brand, '')) = any($${params.length})`);
   }
   const manufacturerValues = splitFilterValues(filters.manufacturer).map((value) => value.toLowerCase());
@@ -20647,7 +20660,7 @@ async function inventoryReportingSummary(options = {}) {
   };
 }
 
-function salesReportingLineSalesSelect(orderSource = "sales_report_filtered_orders") {
+function salesReportingLineSalesSelect(orderSource = "sales_report_filtered_orders", resolveBrands = false) {
   // Keep PO allocations at line level, but price each distinct catalog group once.
   // A persisted catalog ID normally resolves the sale. COALESCE skips the
   // alias, listing and Remote ID lookups unless that product no longer exists.
@@ -20921,10 +20934,11 @@ function salesReportingLineSalesSelect(orderSource = "sales_report_filtered_orde
       supplier_cost.average_each_unit_cost as average_supplier_each_cost,
       verified_po.po_id as cost_purchase_order_id,
       verified_po.po_number as cost_purchase_order_number,
-      coalesce(nullif(p.brand, ''), 'Unbranded') as brand,
+      coalesce(${resolveBrands ? "bn.name," : ""} nullif(p.brand, ''), 'Unbranded') as brand,
       coalesce(nullif(p.supplier, ''), 'Unassigned') as supplier
     from sold_lines li
     left join report_products p on p.product_id = li.product_id
+    ${resolveBrands ? "left join sales_report_brand_names bn on bn.key = lower(trim(regexp_replace(normalize(p.brand, NFKC), '[[:space:]]+', ' ', 'g')))" : ""}
     left join supplier_costs supplier_cost on supplier_cost.cost_key = p.cost_key
     left join direct_costs direct_cost on direct_cost.line_id = li.line_id
     left join lateral (
@@ -21131,7 +21145,7 @@ async function salesReportingSummary(options = {}) {
   const client = await pool.connect();
   const costScope = ["all", "complete", "missing"].includes(String(options.costScope || "all")) ? String(options.costScope || "all") : "all";
   const { filteredOrders, params } = salesReportingOrderScope(options);
-  const lineSalesCte = `with line_sales as (${salesReportingLineSalesSelect()})`;
+  const lineSalesCte = `with line_sales as (${salesReportingLineSalesSelect("sales_report_filtered_orders", true)})`;
   const lineCte = `with order_costs as (
     select
       fo.order_id,
@@ -21227,6 +21241,12 @@ async function salesReportingSummary(options = {}) {
       select * from filtered_orders`, params);
     await client.query("create unique index sales_report_filtered_orders_order_idx on sales_report_filtered_orders(order_id)");
     await client.query("analyze sales_report_filtered_orders");
+    // A single brand lookup per spelling keeps distinct orders and sales totals intact.
+    const registry = await brandAliases.readRegistry(client);
+    await client.query("create temp table sales_report_brand_names (key text primary key, name text) on commit drop");
+    await client.query("insert into sales_report_brand_names select key, value from jsonb_each_text($1::jsonb)",
+      [JSON.stringify(Object.fromEntries(registry.names))]);
+    await client.query("analyze sales_report_brand_names");
     // Build the catalog-aware line view once. The reporting cards share the
     // same filtered population, so recomputing it for every breakdown can
     // exceed the web gateway timeout on a full-year report.
@@ -21295,7 +21315,8 @@ async function salesReportingSummary(options = {}) {
       select grouped.remote_id,
         coalesce(primary_product.sku, case when grouped.master_id is null then grouped.remote_id end) as primary_sku,
         coalesce(nullif(primary_product.title, ''), grouped.fallback_title) as title,
-        coalesce(nullif(primary_product.brand, ''), grouped.fallback_brand) as brand,
+        coalesce((select name from sales_report_brand_names where key = lower(trim(regexp_replace(normalize(primary_product.brand, NFKC), '[[:space:]]+', ' ', 'g')))),
+          nullif(primary_product.brand, ''), grouped.fallback_brand) as brand,
         grouped.source_sku_count, grouped.supplier_count, grouped.order_count,
         grouped.selling_units, grouped.pieces, grouped.product_sales, grouped.estimated_product_cost, grouped.estimated_product_profit,
         grouped.average_supplier_each_cost, grouped.verified_product_cost_line_count, grouped.supplier_estimated_product_cost_line_count,
@@ -22929,15 +22950,17 @@ async function listBrandCatalogSummary() {
   // source records into the browser made the legacy Brands page unusable at
   // DataPlus catalog scale.
   const result = await client.query(`
-    with source_catalog as (
+    with names as materialized (select key, value as master from jsonb_each_text($1::jsonb)),
+    source_catalog as (
       select
-        lower(facet_value) as brand_key,
+        coalesce(names.master, lower(facet_value)) as brand_key,
         min(display_value) as brand_name,
-        max(row_count)::int as source_product_count,
+        sum(row_count)::int as source_product_count,
         '{}'::text[] as suppliers
       from vendor_catalog_facets
+      left join names on names.key = lower(facet_value)
       where facet_type = 'brand' and coalesce(facet_value, '') <> ''
-      group by lower(facet_value)
+      group by 1
     ),
     shopify_by_sku as (
       select lower(sku) as sku_key,
@@ -22948,7 +22971,7 @@ async function listBrandCatalogSummary() {
     ),
     managed_products as (
       select
-        lower(trim(p.brand)) as brand_key,
+        coalesce(names.master, lower(trim(p.brand))) as brand_key,
         count(*)::int as product_count,
         count(*) filter (where coalesce(p.active, true))::int as active_product_count,
         count(*) filter (where coalesce(p.qty, 0) > 0)::int as managed_in_stock_count,
@@ -22957,18 +22980,20 @@ async function listBrandCatalogSummary() {
         count(*) filter (where coalesce(p.raw #>> '{ebayListing,listingId}', p.raw ->> 'ebayId', '') <> '' and coalesce(p.raw #>> '{ebayListing,liveVerifiedAt}', '') <> '' and lower(coalesce(p.raw #>> '{ebayListing,liveState}', '')) = 'live' and lower(coalesce(p.raw #>> '{ebayListing,ebayStatus}', p.raw #>> '{ebayListing,status}', '')) in ('active', 'live', 'published'))::int as ebay_listed
       from products p
       left join shopify_by_sku s on s.sku_key = lower(p.sku)
+      left join names on names.key = lower(trim(p.brand))
       where nullif(trim(coalesce(p.brand, '')), '') is not null
-      group by lower(trim(p.brand))
+      group by 1
     ),
     order_brand_rows as (
       select distinct
         o.entity_id,
-        lower(trim(p.brand)) as brand_key,
+        coalesce(names.master, lower(trim(p.brand))) as brand_key,
         o.updated_at,
         case when coalesce(o.data ->> 'total', '') ~ '^-?[0-9]+(\\.[0-9]+)?$' then (o.data ->> 'total')::numeric else 0 end as order_total
       from entity_documents o
       cross join lateral jsonb_array_elements(case when jsonb_typeof(o.data -> 'items') = 'array' then o.data -> 'items' else '[]'::jsonb end) item
       join products p on lower(p.sku) = lower(coalesce(item ->> 'sku', ''))
+      left join names on names.key = lower(trim(p.brand))
       where o.collection = 'orders'
         and lower(coalesce(o.data ->> 'status', '')) not in ('void', 'canceled', 'cancelled', 'deleted')
         and nullif(trim(coalesce(p.brand, '')), '') is not null
@@ -22998,7 +23023,7 @@ async function listBrandCatalogSummary() {
     full outer join managed_products on managed_products.brand_key = source_catalog.brand_key
     left join order_stats on order_stats.brand_key = coalesce(source_catalog.brand_key, managed_products.brand_key)
     order by "sourceProductCount" desc, "productCount" desc, "brandName"
-  `);
+  `, [JSON.stringify(Object.fromEntries((await brandAliases.readRegistry(client)).makers))]);
   return result.rows.map((row) => ({
     brandKey: String(row.brandKey || "").toLowerCase(),
     brandName: String(row.brandName || ""),
@@ -23018,7 +23043,7 @@ async function listBrandCatalogSummary() {
   }));
 }
 
-async function getBrandCatalogSummary(brand = "") {
+async function getBrandCatalogSummary(brand = "", rawNames = []) {
   const client = getPool();
   const brandName = nullableString(brand);
   if (!client || !brandName) return null;
@@ -23026,11 +23051,9 @@ async function getBrandCatalogSummary(brand = "") {
   const result = await client.query(`
     with source_catalog as (
       select
-        min(display_value) as brand_name,
-        max(row_count)::int as source_product_count
-      from vendor_catalog_facets
-      where facet_type = 'brand'
-        and lower(facet_value) = $1
+        count(*)::int as source_product_count
+      from vendor_catalog_items
+      where lower(brand) = any($2::text[])
     ),
     managed_products as (
       select
@@ -23048,11 +23071,11 @@ async function getBrandCatalogSummary(brand = "") {
         ))::int as shopify_live,
         count(*) filter (where coalesce(p.raw #>> '{ebayListing,listingId}', p.raw ->> 'ebayId', '') <> '' and coalesce(p.raw #>> '{ebayListing,liveVerifiedAt}', '') <> '' and lower(coalesce(p.raw #>> '{ebayListing,liveState}', '')) = 'live' and lower(coalesce(p.raw #>> '{ebayListing,ebayStatus}', p.raw #>> '{ebayListing,status}', '')) in ('active', 'live', 'published'))::int as ebay_listed
       from products p
-      where lower(trim(coalesce(p.brand, ''))) = $1
+      where ${rawNames.length ? "p.brand = any($3::text[])" : "lower(trim(p.brand)) = any($2::text[])"}
     )
     select
-      $1 as "brandKey",
-      coalesce(source_catalog.brand_name, initcap($1)) as "brandName",
+      lower($1::text) as "brandKey",
+      $1::text as "brandName",
       coalesce(source_catalog.source_product_count, 0)::int as "sourceProductCount",
       coalesce(managed_products.managed_in_stock_count, 0)::int as "sourceInStockCount",
       coalesce(managed_products.managed_stock_qty, 0)::bigint as "sourceStockQty",
@@ -23068,7 +23091,7 @@ async function getBrandCatalogSummary(brand = "") {
       '{}'::text[] as suppliers
     from source_catalog
     full outer join managed_products on true
-  `, [brandName.toLowerCase()]);
+  `, [brandName, (await brandAliases.readRegistry(client)).expand([brandName]), ...(rawNames.length ? [rawNames] : [])]);
   const row = result.rows[0];
   if (!row) return null;
   return {
@@ -23097,10 +23120,10 @@ async function listBrandCatalogItems({ brand = "", query = "", page = 1, limit =
   await initRelationalSchema();
   const pageNumber = Math.max(1, Number(page || 1));
   const pageSize = Math.min(100, Math.max(1, Number(limit || 25)));
-  const params = [brandName.toLowerCase()];
+  const params = [(await brandAliases.readRegistry(client)).expand([brandName])];
   // Keep this expression aligned with vendor_catalog_items_brand_source_idx.
   // `lower(coalesce(brand, ''))` forces a full catalog scan on large brands.
-  const where = ["lower(brand) = $1"];
+  const where = ["lower(brand) = any($1::text[])"];
   const search = nullableString(query);
   if (search) {
     params.push(`%${search.toLowerCase()}%`);
