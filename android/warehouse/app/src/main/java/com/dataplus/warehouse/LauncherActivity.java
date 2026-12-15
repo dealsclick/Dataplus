@@ -117,6 +117,7 @@ public class LauncherActivity extends Activity {
     private EditText scannerCapture;
     private String screen = "loading";
     private String dashboardMode = SCREEN_RECEIVING;
+    private String receivingPostPromptVersion = "";
     private JSONObject user;
     private JSONArray companies = new JSONArray();
     private JSONObject activeCompany;
@@ -250,7 +251,7 @@ public class LauncherActivity extends Activity {
             return;
         }
         if (SCREEN_SCANNER.equals(screen)) {
-            showDashboard(dashboardMode, false);
+            leaveReceivingScanner();
             return;
         }
         if (SCREEN_OUTBOUND_SCANNER.equals(screen)) {
@@ -308,7 +309,7 @@ public class LauncherActivity extends Activity {
             } else if (SCREEN_OUTBOUND_SCANNER.equals(screen)) {
                 showOutboundDashboard(false);
             } else {
-                showDashboard(dashboardMode, false);
+                leaveReceivingScanner();
             }
         });
         toolbar.addView(backButton, new LinearLayout.LayoutParams(Ui.dp(this, 44), Ui.dp(this, 44)));
@@ -664,6 +665,12 @@ public class LauncherActivity extends Activity {
         refreshParams.setMargins(Ui.dp(this, 8), 0, 0, 0);
         actions.addView(refresh, refreshParams);
         page.addView(actions, Ui.matchWrap());
+        if (SCREEN_RECEIVING.equals(dashboardMode)) {
+            Button queue = Ui.button(this, "Unposted receiving", false);
+            queue.setOnClickListener(view -> showUnpostedReceiving(0));
+            Ui.margin(queue, 0, 8, 0, 0);
+            page.addView(queue, Ui.matchWrap());
+        }
 
         int shown = 0;
         for (int index = 0; index < audits.length(); index++) {
@@ -1164,6 +1171,7 @@ public class LauncherActivity extends Activity {
                     return;
                 }
                 scannerWorkspaceTab = "scan";
+                receivingPostPromptVersion = "";
                 dashboardMode = isReceivingReason(currentAudit.optString("reason")) ? SCREEN_RECEIVING : SCREEN_AUDITS;
                 showScanner();
             }
@@ -1195,7 +1203,9 @@ public class LauncherActivity extends Activity {
         LinearLayout auditCard = Ui.card(this);
         LinearLayout heading = Ui.row(this);
         heading.addView(Ui.text(this, auditReference(currentAudit), 18, Ui.TEXT, true), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        heading.addView(Ui.chip(this, "In progress", Ui.SUCCESS, Ui.SUCCESS_SOFT));
+        boolean receivingReview = "pending_review".equalsIgnoreCase(currentAudit.optString("status"));
+        heading.addView(Ui.chip(this, receivingReview ? "Needs review" : "In progress",
+            receivingReview ? Ui.WARNING : Ui.SUCCESS, receivingReview ? Ui.WARNING_SOFT : Ui.SUCCESS_SOFT));
         auditCard.addView(heading);
         TextView warehouse = Ui.text(this, currentAudit.optString("warehouseName", "Warehouse"), 14, Ui.TEXT, true);
         Ui.margin(warehouse, 0, 8, 0, 3);
@@ -1204,6 +1214,12 @@ public class LauncherActivity extends Activity {
         TextView counted = Ui.text(this, auditProgressLabel(currentAudit), 13, Ui.MUTED, true);
         Ui.margin(counted, 0, 12, 0, 0);
         auditCard.addView(counted);
+        if (isReceivingReason(currentAudit.optString("reason"))) {
+            Button post = Ui.button(this, receivingReview ? "Review receipt" : "Post received stock", true);
+            post.setOnClickListener(view -> reviewReceivedStock(false));
+            Ui.margin(post, 0, 10, 0, 0);
+            auditCard.addView(post, Ui.matchWrap());
+        }
         page.addView(auditCard, Ui.matchWrap());
 
         boolean purchaseOrderReceiving = "purchase_order_receipt".equalsIgnoreCase(currentAudit.optString("reason"));
@@ -2113,6 +2129,7 @@ public class LauncherActivity extends Activity {
                 Toast.makeText(LauncherActivity.this, response.optString("message", "Scan saved."), Toast.LENGTH_SHORT).show();
                 dialog.dismiss();
                 showScanner();
+                if (response.optBoolean("receivingPostReady")) reviewReceivedStock(true);
             }
             @Override public void onError(ApiClient.ApiException error) {
                 busy = false;
@@ -2128,6 +2145,156 @@ public class LauncherActivity extends Activity {
                 cancel.setEnabled(true);
                 confirm.setEnabled(true);
                 confirm.setText(isReceivingReason(currentAudit.optString("reason")) ? "Receive quantity" : "Add count");
+            }
+        });
+    }
+
+    private String receivedStockEndpoint() {
+        return "/api/warehouse-audits/" + Uri.encode(currentAudit.optString("id")) + "/post-received-stock";
+    }
+
+    private boolean hasReceivedStock() {
+        if (currentAudit == null || !isReceivingReason(currentAudit.optString("reason"))) return false;
+        JSONArray lines = currentAudit.optJSONArray("lines");
+        for (int index = 0; lines != null && index < lines.length(); index++) {
+            JSONObject line = lines.optJSONObject(index);
+            if (line != null && line.optInt("countedQty", 0) > 0) return true;
+        }
+        JSONArray unknown = currentAudit.optJSONArray("unknownBarcodes");
+        return unknown != null && unknown.length() > 0;
+    }
+
+    private void leaveReceivingScanner() {
+        if (busy || modalOpen) return;
+        if (!hasReceivedStock()) {
+            showDashboard(dashboardMode, false);
+            return;
+        }
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("Received stock is still unposted")
+            .setMessage("Review and post this delivery now, or keep it open to resume later.")
+            .setNegativeButton("Resume later", (window, which) -> showDashboard(dashboardMode, false))
+            .setPositiveButton("Review and post", (window, which) -> scannerSubmitHandler.post(() -> reviewReceivedStock(false)))
+            .create();
+        showReceivingPostingDialog(dialog);
+    }
+
+    private void showReceivingPostingDialog(AlertDialog dialog) {
+        modalOpen = true;
+        dialog.setOnDismissListener(window -> modalOpen = false);
+        dialog.show();
+    }
+
+    private void reviewReceivedStock(boolean automatic) {
+        if (currentAudit == null || busy || modalOpen || !SCREEN_SCANNER.equals(screen)) return;
+        String endpoint = receivedStockEndpoint();
+        busy = true;
+        if (scannerStatus != null) scannerStatus.setText("Checking received stock…");
+        api.get(endpoint, new ApiClient.Callback() {
+            @Override public void onSuccess(JSONObject response) {
+                busy = false;
+                if (!SCREEN_SCANNER.equals(screen) || currentAudit == null || !endpoint.equals(receivedStockEndpoint())) return;
+                if (scannerStatus != null) scannerStatus.setText("Scanner input active · press either G47 trigger");
+                JSONObject preview = response.optJSONObject("preview");
+                if (preview == null) return;
+                String version = preview.optString("version");
+                if (automatic && (!preview.optBoolean("complete") || version.equals(receivingPostPromptVersion))) return;
+                if (!preview.optBoolean("eligible")) {
+                    AlertDialog dialog = new AlertDialog.Builder(LauncherActivity.this)
+                        .setTitle("Review receiving")
+                        .setMessage(preview.optString("message", "Review this receipt before posting."))
+                        .setNegativeButton("Close", null)
+                        .setPositiveButton("Receipt tools", (window, which) ->
+                            openWeb("/warehouse/mobile/audits/" + Uri.encode(currentAudit.optString("id"))))
+                        .create();
+                    showReceivingPostingDialog(dialog);
+                    return;
+                }
+                receivingPostPromptVersion = version;
+                int remaining = preview.optInt("remainingUnits");
+                int pieces = preview.optInt("pieces");
+                String message = pieces + (pieces == 1 ? " piece will" : " pieces will") + " become available in "
+                    + currentAudit.optString("warehouseName", "the warehouse") + ".";
+                if (remaining > 0) message += "\n\n" + remaining + " unreceived purchase "
+                    + (remaining == 1 ? "unit will" : "units will") + " stay open on the PO.";
+                boolean alreadyPosted = preview.optBoolean("alreadyPosted");
+                if (alreadyPosted) message = preview.optString("message");
+                AlertDialog dialog = new AlertDialog.Builder(LauncherActivity.this)
+                    .setTitle(automatic ? "All expected items counted" : "Post received stock")
+                    .setMessage(message)
+                    .setNegativeButton("Keep scanning", null)
+                    .setPositiveButton(alreadyPosted ? "Close audit" : "Post stock", (window, which) -> postReceivedStock(endpoint, version))
+                    .create();
+                showReceivingPostingDialog(dialog);
+            }
+            @Override public void onError(ApiClient.ApiException error) {
+                receivingPostingError(error);
+            }
+        });
+    }
+
+    private void postReceivedStock(String endpoint, String version) {
+        busy = true;
+        if (scannerStatus != null) scannerStatus.setText("Posting received stock…");
+        JSONObject input = new JSONObject();
+        try { input.put("version", version); } catch (org.json.JSONException ignored) {}
+        api.post(endpoint, input, new ApiClient.Callback() {
+            @Override public void onSuccess(JSONObject response) {
+                busy = false;
+                feedback(true);
+                JSONObject audit = response.optJSONObject("audit");
+                JSONObject disposition = audit == null ? null : audit.optJSONObject("disposition");
+                int remaining = disposition == null ? 0 : disposition.optInt("remainingQty", 0);
+                String message = remaining > 0 ? "Stock posted. " + remaining + " purchase units remain open." : "Received stock posted.";
+                Toast.makeText(LauncherActivity.this, message, Toast.LENGTH_LONG).show();
+                currentAudit = null;
+                showDashboard(SCREEN_RECEIVING, true);
+            }
+            @Override public void onError(ApiClient.ApiException error) {
+                receivingPostingError(error);
+            }
+        });
+    }
+
+    private void receivingPostingError(ApiClient.ApiException error) {
+        busy = false;
+        if (error.isUnauthorized()) {
+            showLogin();
+            return;
+        }
+        if (scannerStatus != null) scannerStatus.setText(error.getMessage());
+        Toast.makeText(this, error.getMessage(), Toast.LENGTH_LONG).show();
+    }
+
+    private void showUnpostedReceiving(int offset) {
+        api.get("/api/warehouse-audits/unposted-receiving?limit=20&offset=" + offset, new ApiClient.Callback() {
+            @Override public void onSuccess(JSONObject response) {
+                if (!SCREEN_RECEIVING.equals(screen)) return;
+                JSONArray rows = response.optJSONArray("receipts");
+                int size = rows == null ? 0 : rows.length();
+                List<JSONObject> entries = new ArrayList<>();
+                List<String> labels = new ArrayList<>();
+                for (int index = 0; index < size; index++) {
+                    JSONObject row = rows.optJSONObject(index);
+                    if (row == null) continue;
+                    entries.add(row);
+                    String po = row.optString("purchaseOrderNumber", "");
+                    labels.add(auditReference(row) + (po.isEmpty() ? "" : " · " + po)
+                        + "\n" + row.optString("warehouseName") + " · " + row.optInt("pieces") + " pieces"
+                        + (row.optBoolean("overdue") ? " · Overdue" : "")
+                        + (row.optBoolean("needsReview") ? " · Needs review" : ""));
+                }
+                AlertDialog.Builder queue = new AlertDialog.Builder(LauncherActivity.this)
+                    .setTitle("Unposted receiving (" + response.optInt("total") + ")")
+                    .setNegativeButton("Close", null);
+                if (entries.isEmpty()) queue.setMessage("All counted receipts have been posted.");
+                else queue.setItems(labels.toArray(new String[0]), (window, which) -> openAudit(entries.get(which).optString("id")));
+                if (offset + size < response.optInt("total")) queue.setPositiveButton("Next", (window, which) -> showUnpostedReceiving(offset + size));
+                if (offset > 0) queue.setNeutralButton("Previous", (window, which) -> showUnpostedReceiving(Math.max(0, offset - 20)));
+                showReceivingPostingDialog(queue.create());
+            }
+            @Override public void onError(ApiClient.ApiException error) {
+                receivingPostingError(error);
             }
         });
     }
@@ -4966,7 +5133,7 @@ public class LauncherActivity extends Activity {
         page.addView(subtitle);
 
         LinearLayout card = Ui.card(this);
-        card.addView(Ui.text(this, "DataPlus Warehouse 2.4.18", 17, Ui.TEXT, true));
+        card.addView(Ui.text(this, "DataPlus Warehouse 2.4.19", 17, Ui.TEXT, true));
         TextView device = Ui.text(this, "Optimized for G47 · Android " + Build.VERSION.RELEASE, 13, Ui.MUTED, false);
         Ui.margin(device, 0, 5, 0, 15);
         card.addView(device);

@@ -4060,6 +4060,94 @@ async function touchWarehouseAuditReceivingParticipant(auditId = "", user = "", 
   }
 }
 
+async function warehouseReceivingWriteRevision({ auditId, poId = "", keys = [] }, client = getPool(), lock = false) {
+  const suffix = lock ? " for update" : "";
+  const { rows: [audit] } = await client.query("select status, updated_at::text as revision from warehouse_audits where audit_id = $1" + suffix, [auditId]);
+  const po = poId ? (await client.query("select updated_at::text as revision from purchase_order_records where po_id = $1" + suffix, [poId])).rows[0] : null;
+  const normalized = [...new Set(keys.map((key) => String(key || "").trim().toLowerCase()).filter(Boolean))];
+  const { rows: products } = await client.query("select product_id, updated_at::text as revision from products where lower(sku) = any($1::text[]) or lower(product_id) = any($1::text[]) order by product_id" + suffix, [normalized]);
+  const { rows: stock } = await client.query("select * from inventory_levels where product_id = any($1::text[]) order by product_id, location_key" + suffix, [products.map((row) => row.product_id)]);
+  return { audit, po, products, stock };
+}
+
+async function commitVerifiedWarehouseReceiving({ audit, purchaseOrder, products, ledger, revision, keys, manualReceipt }) {
+  const pool = getPool();
+  await initRelationalSchema();
+  const client = await pool.connect();
+  try {
+    await client.query("begin");
+    const current = await warehouseReceivingWriteRevision({ auditId: audit.id, poId: purchaseOrder?.id, keys }, client, true);
+    if (current.audit?.status !== "in_progress" || JSON.stringify(current) !== JSON.stringify(revision)) {
+      throw Object.assign(new Error("The audit, PO balance, or stock changed. Review the receipt again before posting."), { statusCode: 409 });
+    }
+    const lockedProductIds = new Set(current.products.map((entry) => entry.product_id));
+    if (products.some((product) => !lockedProductIds.has(product.id))) throw Object.assign(new Error("A received SKU changed. Review the receipt again."), { statusCode: 409 });
+    await upsertProductsFromState(products, { client });
+    await upsertInventoryLevelsFromProducts(products, { client });
+    await writeStateDocuments({ inventoryLedger: ledger }, { client });
+    if (manualReceipt) {
+      await client.query("insert into state_documents (doc_key, data) values ('manualWarehouseReceipts', '[]') on conflict do nothing");
+      const { rows: [{ data }] } = await client.query("select data from state_documents where doc_key = 'manualWarehouseReceipts' for update");
+      const receipts = Array.isArray(data) ? data : [];
+      const highest = receipts.reduce((number, receipt) => Math.max(number, Number(String(receipt.receiptNumber || "").replace(/\D/g, "")) || 0), 1000);
+      manualReceipt.receiptNumber = "MRCV-" + (highest + 1);
+      audit.disposition.receiptNumber = manualReceipt.receiptNumber;
+      await writeStateDocuments({ manualWarehouseReceipts: [manualReceipt, ...receipts].slice(0, 5000) }, { client });
+    }
+    if (purchaseOrder) await savePurchaseOrder(purchaseOrder, { client });
+    await saveWarehouseAudit(audit, { client });
+    await client.query("commit");
+  } catch (error) {
+    await client.query("rollback").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+async function listUnpostedWarehouseReceiving({ limit = 50, offset = 0, reminderScope } = {}) {
+  const pool = getPool();
+  if (!pool) return { receipts: [], total: 0 };
+  await initRelationalSchema();
+  const { RECEIVING_REASONS, REMINDER_MINUTES } = require("./lib/warehouse-receiving-post");
+  const { rows } = await pool.query(`
+    with counted as (
+      select a.audit_id as "id", a.audit_number as "auditNumber", a.status,
+        a.audit_payload->>'warehouseName' as "warehouseName",
+        coalesce(nullif(a.audit_payload->>'linkedPurchaseOrderNumber',''), a.audit_payload->>'externalPurchaseOrderNumber', '') as "purchaseOrderNumber",
+        a.audit_payload->>'createdBy' as "createdBy", a.audit_payload->>'createdByUserId' as "createdByUserId",
+        coalesce(unknown.last_actor, known.last_actor) as "lastScannedBy",
+        known.pieces + unknown.pieces as pieces,
+        unknown.pieces > 0 or a.status = 'pending_review' as "needsReview",
+        greatest(known.last_count_at, case when unknown.pieces > 0 then a.updated_at end) as "lastCountAt"
+      from warehouse_audits a
+      cross join lateral (
+        select coalesce(sum((l.line_payload->>'countedQty')::numeric), 0) as pieces,
+          max(l.updated_at) as last_count_at,
+          (array_agg(l.line_payload->>'lastScannedBy' order by l.updated_at desc) filter (where nullif(l.line_payload->>'lastScannedBy','') is not null))[1] as last_actor
+        from warehouse_audit_lines l
+        where l.audit_id = a.audit_id and case when l.line_payload->>'countedQty' ~ '^[0-9]+$' then (l.line_payload->>'countedQty')::numeric > 0 else false end
+      ) known
+      cross join lateral (
+        select coalesce(sum(case when b->>'count' ~ '^[0-9]+$' then (b->>'count')::numeric else 0 end), 0) as pieces,
+          (array_agg(b->>'lastScannedBy' order by b->>'lastScannedAt' desc) filter (where nullif(b->>'lastScannedBy','') is not null))[1] as last_actor
+        from jsonb_array_elements(case when jsonb_typeof(a.audit_payload->'unknownBarcodes') = 'array' then a.audit_payload->'unknownBarcodes' else '[]'::jsonb end) as b
+      ) unknown
+      where a.status in ('in_progress', 'pending_review') and a.audit_payload->>'reason' = any($1::text[])
+    ), unposted as (
+      select counted.*, count(*) over ()::int as total, "lastCountAt" < now() - make_interval(mins => $2) as overdue
+      from counted
+      where pieces > 0
+    )
+    select u.* from unposted u
+    where not $3 or (u.overdue and not exists (
+      select 1 from system_notifications n where n.tenant_id = $4 and n.company_id = $5 and n.dedupe_key = 'receiving-unposted:' || u.id
+    ))
+    order by u."lastCountAt", u.id limit $6 offset $7
+  `, [RECEIVING_REASONS, REMINDER_MINUTES, Boolean(reminderScope), reminderScope?.tenantId || "", reminderScope?.companyId || "", limit, offset]);
+  return { receipts: rows.map(({ total, pieces, ...row }) => ({ ...row, pieces: Number(pieces) })), total: rows[0]?.total || 0 };
+}
+
 async function readWarehousePackBarcode(gtin = "") {
   const pool = getPool();
   if (!pool || !gtin) return null;
@@ -6779,7 +6867,7 @@ async function upsertUserTablePreference(userId, tableId, preferences = {}) {
   return result.rows[0]?.preferences || {};
 }
 
-async function writeStateDocuments(state = {}) {
+async function writeStateDocuments(state = {}, options = {}) {
   const pool = getPool();
   if (!pool) return false;
   await initRelationalSchema();
@@ -6820,8 +6908,8 @@ async function writeStateDocuments(state = {}) {
   }
   if (!rows.length && !entityRows.length && !entityCollections.size && !normalizedFulfillmentRows.length && !normalizedFulfillmentCollections.size && !hasWarehouseAudits && !hasIdentitySettings) return true;
   const batchSize = 250;
-  const client = await pool.connect();
-  await client.query("begin");
+  const client = options.client || await pool.connect();
+  if (!options.client) await client.query("begin");
   try {
     // These compatibility documents are large enough that a malformed or
     // unexpectedly broad recovery pass can otherwise consume all host memory.
@@ -6956,13 +7044,13 @@ async function writeStateDocuments(state = {}) {
       }
       await flushEntityRows();
     }
-    await client.query("commit");
+    if (!options.client) await client.query("commit");
     if (entityCollections.has("returns")) invalidateReturnsWorkspaceSummary();
   } catch (error) {
-    await client.query("rollback");
+    if (!options.client) await client.query("rollback");
     throw error;
   } finally {
-    client.release();
+    if (!options.client) client.release();
   }
   return true;
 }
@@ -11322,7 +11410,7 @@ async function upsertProductAliasesFromState(items = [], options = {}) {
 }
 
 async function upsertInventoryLevelsFromProducts(items = [], options = {}) {
-  const client = getPool();
+  const client = options.client || getPool();
   if (!client) return { enabled: false, levels: 0 };
   await initRelationalSchema();
   const productIds = new Set();
@@ -11337,7 +11425,7 @@ async function upsertInventoryLevelsFromProducts(items = [], options = {}) {
   const productIdList = [...productIds];
   const levels = [...levelsByKey.values()];
   const batchSize = Math.max(100, Math.min(2000, Number(options.batchSize || 1000)));
-  await client.query("begin");
+  if (!options.client) await client.query("begin");
   try {
     if (options.replace !== false && productIdList.length) {
       for (let i = 0; i < productIdList.length; i += batchSize) {
@@ -11363,9 +11451,9 @@ async function upsertInventoryLevelsFromProducts(items = [], options = {}) {
           updated_at = now()
       `, [JSON.stringify(levels.slice(i, i + batchSize))]);
     }
-    await client.query("commit");
+    if (!options.client) await client.query("commit");
   } catch (error) {
-    await client.query("rollback");
+    if (!options.client) await client.query("rollback");
     throw error;
   }
   return { enabled: true, levels: levels.length };
@@ -16579,7 +16667,7 @@ async function upsertProductsFromState(items = [], options = {}) {
     try {
       return await writeProductsFromState(items, options);
     } catch (error) {
-      if (attempt >= 3 || !["40001", "40P01", "55P03"].includes(error.code)) throw error;
+      if (options.client || attempt >= 3 || !["40001", "40P01", "55P03"].includes(error.code)) throw error;
       await new Promise(resolve => setTimeout(resolve, 100 * attempt));
     }
   }
@@ -16590,7 +16678,7 @@ async function writeProductsFromState(items, options) {
   if (!pool) return { enabled: false, products: 0, inserted: 0, vendors: 0, identifiers: 0, offers: 0 };
   await initRelationalSchema();
   await catalogMasterService.init();
-  const client = await pool.connect();
+  const client = options.client || await pool.connect();
   const productsById = new Map();
   const vendorMap = new Map();
   const identifiersByKey = new Map();
@@ -16624,7 +16712,7 @@ async function writeProductsFromState(items, options) {
   const shadowSkus = [...shadowSkusById.values()];
   const batchSize = Math.max(100, Math.min(2000, Number(options.batchSize || 1000)));
   try {
-    await client.query("begin");
+    if (!options.client) await client.query("begin");
     if (options.datadumpRemoteIds) {
       await client.query("set local lock_timeout = '2000ms'");
       await client.query("set local statement_timeout = '12000ms'");
@@ -16828,12 +16916,12 @@ async function writeProductsFromState(items, options) {
         }
       }
     }
-    await client.query("commit");
+    if (!options.client) await client.query("commit");
   } catch (error) {
-    await client.query("rollback").catch(() => {});
+    if (!options.client) await client.query("rollback").catch(() => {});
     throw error;
   } finally {
-    client.release();
+    if (!options.client) client.release();
   }
 
   return {
@@ -24450,7 +24538,7 @@ async function createSystemNotification(input = {}) {
       source, entity_type, entity_id, action_url, actor_id, actor_name, target_user_id, dedupe_key, raw
     ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb)
     on conflict (tenant_id, company_id, dedupe_key) where dedupe_key is not null and dedupe_key <> ''
-    do update set
+    ${input.once ? "do nothing" : `do update set
       severity = excluded.severity,
       category = excluded.category,
       title = excluded.title,
@@ -24464,6 +24552,7 @@ async function createSystemNotification(input = {}) {
       target_user_id = excluded.target_user_id,
       raw = system_notifications.raw || excluded.raw,
       updated_at = now()
+    `}
     returning *
   `, [
     notificationId, tenantId, companyId, severity, String(input.category || "system").slice(0, 100),
@@ -24473,7 +24562,7 @@ async function createSystemNotification(input = {}) {
     input.targetUserId ? String(input.targetUserId).slice(0, 240) : null,
     input.dedupeKey ? String(input.dedupeKey).slice(0, 500) : null, JSON.stringify(input.raw || {})
   ]);
-  return systemNotificationFromRow(result.rows[0]);
+  return result.rows[0] ? systemNotificationFromRow(result.rows[0]) : null;
 }
 
 async function listSystemNotifications(options = {}) {
@@ -24991,6 +25080,9 @@ module.exports = {
   mutateLiveSessionsAtomically,
   saveWarehouseAuditMetadata,
   touchWarehouseAuditReceivingParticipant,
+  warehouseReceivingWriteRevision,
+  commitVerifiedWarehouseReceiving,
+  listUnpostedWarehouseReceiving,
   readWarehousePackBarcode,
   applyWarehouseAuditScan,
   recordWarehouseAuditUnknownScan,

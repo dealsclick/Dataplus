@@ -561,6 +561,79 @@ type ReceivingPurchaseOrder = {
   activeReceivingAudit?: { auditId?: string; auditNumber?: string; startedAt?: string; startedBy?: string; activeReceivers?: Array<{ user?: string; lastActiveAt?: string }> } | null
 }
 
+type UnpostedReceivingRow = {
+  id: string
+  auditNumber: string
+  warehouseName: string
+  purchaseOrderNumber?: string
+  createdBy?: string
+  lastScannedBy?: string
+  lastCountAt: string
+  pieces: number
+  overdue: boolean
+  needsReview: boolean
+}
+
+function UnpostedReceivingQueue({ mobile = false }: { mobile?: boolean }) {
+  const pageSize = 12
+  const [page, setPage] = useState(0)
+  const [refresh, setRefresh] = useState(0)
+  const [queue, setQueue] = useState<{ receipts: UnpostedReceivingRow[], total: number, reminderMinutes: number }>()
+  const [error, setError] = useState("")
+
+  useEffect(() => {
+    let active = true
+    const controller = new AbortController()
+    setError("")
+    const load = () => api<{ receipts: UnpostedReceivingRow[], total: number, reminderMinutes: number }>("/api/warehouse-audits/unposted-receiving?limit=" + pageSize + "&offset=" + (page * pageSize), { signal: controller.signal })
+      .then((result) => {
+        if (!active) return
+        setError("")
+        if (page > 0 && result.receipts.length === 0) setPage(page - 1)
+        else setQueue(result)
+      })
+      .catch((cause: Error) => { if (active) setError(cause.message || "Unable to load unposted receiving.") })
+    void load()
+    const interval = window.setInterval(() => { if (!document.hidden) void load() }, 60_000)
+    return () => { active = false; controller.abort(); window.clearInterval(interval) }
+  }, [page, refresh])
+
+  return <Card className="min-w-0">
+    <CardHeader className="gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <CardTitle className="flex items-center gap-2">Unposted receiving {queue ? <Badge variant="secondary">{numberLabel(queue.total)}</Badge> : null}</CardTitle>
+        <Button size="sm" variant="outline" onClick={() => setRefresh((value) => value + 1)}><RefreshCw className="size-4" /> Refresh</Button>
+      </div>
+      <CardDescription>Shift leads can open counted receipts and review stock awaiting posting. Idle receipts become overdue after {queue?.reminderMinutes ?? 30} minutes.</CardDescription>
+    </CardHeader>
+    <CardContent className="grid gap-2">
+      {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
+      {!queue && !error ? <p role="status" className="text-sm text-muted-foreground">Loading receipts…</p> : null}
+      {queue?.receipts.length === 0 && !error ? <p className="text-sm text-muted-foreground">All counted receipts have been posted.</p> : null}
+      {queue?.receipts.map((row) => <a
+        key={row.id}
+        href={warehouseAuditUrl(row.auditNumber, row.id, mobile)}
+        className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-md border px-3 py-2 text-sm hover:bg-muted/60"
+      >
+        <span className="min-w-0">
+          <span className="block break-words font-medium">{canonicalWarehouseAuditReference(row.auditNumber, row.id)} {row.purchaseOrderNumber ? "· " + row.purchaseOrderNumber : ""}</span>
+          <span className="block break-words text-xs text-muted-foreground">{[row.warehouseName, row.lastScannedBy || row.createdBy, dateLabel(row.lastCountAt)].filter(Boolean).join(" · ")}</span>
+        </span>
+        <span className="flex flex-wrap items-center gap-2">
+          <span>{numberLabel(row.pieces)} pieces</span>
+          {row.needsReview ? <Badge variant="warning">Needs review</Badge> : null}
+          {row.overdue ? <Badge variant="warning">Overdue</Badge> : null}
+          <ArrowRight aria-hidden="true" className="size-4 text-muted-foreground" />
+        </span>
+      </a>)}
+      {queue && (page > 0 || queue.total > pageSize) ? <div className="flex items-center justify-end gap-2 pt-1">
+        <Button variant="outline" size="sm" disabled={page === 0} onClick={() => setPage((value) => value - 1)}>Previous</Button>
+        <Button variant="outline" size="sm" disabled={(page + 1) * pageSize >= queue.total} onClick={() => setPage((value) => value + 1)}>Next</Button>
+      </div> : null}
+    </CardContent>
+  </Card>
+}
+
 function InboundReceivingLauncher({ mobile = false, operatorName = "Warehouse" }: { mobile?: boolean; operatorName?: string } = {}) {
   const [open, setOpen] = useState(false)
   const [warehouses, setWarehouses] = useState<Array<{ id?: string; name?: string }>>([])
@@ -740,7 +813,7 @@ function WarehouseWorkspace({ warehouses = [], canShareAuditExports = false }: {
     setTab(next)
     window.history.replaceState({}, "", next === "outbound" ? "/warehouse/outbound" : next === "audits" ? "/warehouse/audits" : next === "bins" ? "/warehouse/bins" : next === "receiving" ? "/warehouse/receiving" : "/warehouse/warehouses")
   }
-  return <div className="grid min-w-0 gap-5"><PageHeader eyebrow="Warehouse operations" title="Warehouse" description="See every location, receive inventory, verify outbound packages, manage counts, and keep an auditable record of physical-stock changes." action={canShareAuditExports && tab === "outbound" ? <AuditRangeExportDialog /> : undefined} /><Tabs className="min-w-0" value={tab} onValueChange={selectTab}><div className="overflow-x-auto rounded-md border bg-card p-1"><TabsList className="h-auto min-w-max justify-start bg-transparent p-0"><TabsTrigger value="warehouses">Warehouses</TabsTrigger><TabsTrigger value="receiving">Receiving</TabsTrigger><TabsTrigger value="outbound">Outbound</TabsTrigger><TabsTrigger value="audits">Warehouse audits</TabsTrigger><TabsTrigger value="bins">Bins</TabsTrigger></TabsList></div><TabsContent value="warehouses" className="mt-4 min-w-0"><WarehouseRegister /></TabsContent><TabsContent value="receiving" className="mt-4 grid min-w-0 gap-4"><div><h2 className="text-lg font-semibold">Inbound receiving</h2><p className="text-sm text-muted-foreground">Use this workspace only for a DataPlus purchase order or a transfer between physical warehouses.</p></div><InboundReceivingLauncher /><ReceivingScopeGuide /></TabsContent><TabsContent value="outbound" className="mt-4 min-w-0"><OutboundAuditWorkspace warehouses={warehouses} /></TabsContent><TabsContent value="audits" className="mt-4 grid min-w-0 gap-4"><WarehouseAuditHistory /><WarehouseAuditPanel createOnly /></TabsContent><TabsContent value="bins" className="mt-4 min-w-0"><WarehouseBinManager /></TabsContent></Tabs></div>
+  return <div className="grid min-w-0 gap-5"><PageHeader eyebrow="Warehouse operations" title="Warehouse" description="See every location, receive inventory, verify outbound packages, manage counts, and keep an auditable record of physical-stock changes." action={canShareAuditExports && tab === "outbound" ? <AuditRangeExportDialog /> : undefined} /><Tabs className="min-w-0" value={tab} onValueChange={selectTab}><div className="overflow-x-auto rounded-md border bg-card p-1"><TabsList className="h-auto min-w-max justify-start bg-transparent p-0"><TabsTrigger value="warehouses">Warehouses</TabsTrigger><TabsTrigger value="receiving">Receiving</TabsTrigger><TabsTrigger value="outbound">Outbound</TabsTrigger><TabsTrigger value="audits">Warehouse audits</TabsTrigger><TabsTrigger value="bins">Bins</TabsTrigger></TabsList></div><TabsContent value="warehouses" className="mt-4 min-w-0"><WarehouseRegister /></TabsContent><TabsContent value="receiving" className="mt-4 grid min-w-0 gap-4"><div><h2 className="text-lg font-semibold">Inbound receiving</h2><p className="text-sm text-muted-foreground">Use this workspace only for a DataPlus purchase order or a transfer between physical warehouses.</p></div><InboundReceivingLauncher /><UnpostedReceivingQueue /><ReceivingScopeGuide /></TabsContent><TabsContent value="outbound" className="mt-4 min-w-0"><OutboundAuditWorkspace warehouses={warehouses} /></TabsContent><TabsContent value="audits" className="mt-4 grid min-w-0 gap-4"><WarehouseAuditHistory /><WarehouseAuditPanel createOnly /></TabsContent><TabsContent value="bins" className="mt-4 min-w-0"><WarehouseBinManager /></TabsContent></Tabs></div>
 }
 
 function WarehouseAuditDetailPage() {
@@ -4442,7 +4515,7 @@ function WarehouseMobileRoute({ canPurchase, canReturn, fulfillment, inventory, 
     inventory={inventory}
     account={account}
     brand={brand}
-    receiving={canReceive ? <InboundReceivingLauncher mobile operatorName={operatorName} /> : <p>Receiving access is required.</p>}
+    receiving={canReceive ? <div className="grid min-w-0 gap-3"><InboundReceivingLauncher mobile operatorName={operatorName} />{canAudit ? <UnpostedReceivingQueue mobile /> : null}</div> : <p>Receiving access is required.</p>}
     manual={canReceive ? <ManualReceivingPanel mobile /> : <p>Receiving access is required.</p>}
     outbound={<OutboundAuditWorkspace warehouses={warehouses} />}
     bins={canManageBins ? <WarehouseBinManager mobile /> : <p>Bin access is required.</p>}

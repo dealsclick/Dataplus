@@ -61028,6 +61028,84 @@ async function davidPageContextSnapshot(context = {}, settings = {}) {
   return pathname ? { page: pathname } : {};
 }
 
+const { RECEIVING_REASONS, REMINDER_MINUTES, warehouseReceivingPlan } = require("./lib/warehouse-receiving-post");
+
+function markLinkedWarehouseReceiptComplete(audit, linkedPo, linkedReceipt, body) {
+  const now = new Date().toISOString();
+  audit.status = "completed";
+  audit.completedAt = now;
+  audit.approvedAt = now;
+  audit.approvedBy = String(body.user || "Warehouse").trim() || "Warehouse";
+  audit.appliedLines = (audit.lines || []).filter((line) => Number(line.countedQty || 0) > 0).length;
+  const linkedAllocation = linkedReceipt.allocation && typeof linkedReceipt.allocation === "object" ? linkedReceipt.allocation : null;
+  const allocatedQty = Number(linkedAllocation?.allocatedQty || 0);
+  const linkedBackorder = linkedReceipt.backorder && typeof linkedReceipt.backorder === "object" ? linkedReceipt.backorder : null;
+  const backorderedQty = Math.max(0, Number(linkedBackorder?.totalUnits || 0));
+  const remainingQty = (linkedPo.items || []).reduce((sum, line) => sum + purchaseOrderOpenQuantity(line), 0);
+  const partialReceipt = remainingQty > 0 && !["closed", "received"].includes(String(linkedPo.status || "").toLowerCase());
+  audit.disposition = {
+    type: linkedAllocation ? "fulfill_orders" : "purchase_order_receipt",
+    label: linkedAllocation ? "Received against DataPlus PO and checked open orders" : "Received against DataPlus PO",
+    ...purchaseOrderPurposeForRecord(linkedPo),
+    purchaseOrderId: linkedPo.id,
+    purchaseOrderNumber: linkedPo.poNumber,
+    receiptId: linkedReceipt.id,
+    receiptNumber: linkedReceipt.receiptNumber,
+    partialReceipt,
+    remainingQty,
+    backorderedQty,
+    backorderLines: Array.isArray(linkedBackorder?.lines) ? linkedBackorder.lines : [],
+    allocatedQty,
+    blockedQty: 0,
+    poAdjustmentQty: Number(linkedAllocation?.poAdjustmentQty || 0),
+    routedOrders: Array.isArray(linkedAllocation?.orders) ? linkedAllocation.orders : [],
+    note: String(body.dispositionNote || linkedReceipt.note || "").trim(),
+    appliedAt: now,
+    appliedBy: audit.approvedBy
+  };
+  audit.lifecycleEvents = [...(Array.isArray(audit.lifecycleEvents) ? audit.lifecycleEvents : []), { type: "purchase_order_receipt_posted", at: now, user: audit.approvedBy, purchaseOrderId: linkedPo.id, purchaseOrderNumber: linkedPo.poNumber, receiptId: linkedReceipt.id, receiptNumber: linkedReceipt.receiptNumber, partialReceipt, remainingQty, backorderedQty }].slice(-100);
+  audit.updatedAt = now;
+  return { partialReceipt, remainingQty, backorderedQty, linkedAllocation, allocatedQty };
+}
+
+async function verifiedWarehouseReceivingContext(auditId, authUser) {
+  const current = await postgres.readWarehouseAudit(auditId);
+  if (!current) return null;
+  if (!RECEIVING_REASONS.includes(current.reason)) throw Object.assign(new Error("This action is only available on receiving audits."), { statusCode: 400 });
+  const poId = current.reason === "purchase_order_receipt" ? current.linkedPurchaseOrderId : "";
+  if (poId && !userCan(authUser, "purchasing.receiving", "receive")) {
+    throw Object.assign(new Error("You do not have permission to post purchase-order receipts."), { statusCode: 403 });
+  }
+  if (current.status === "completed") return { audit: current, plan: { eligible: false, message: "Received stock was already posted." } };
+  const keys = current.lines.flatMap((line) => [line.sku, line.productId]).filter(Boolean);
+  const revision = await postgres.warehouseReceivingWriteRevision({ auditId: current.id, poId, keys });
+  const [audit, po] = await Promise.all([
+    postgres.readWarehouseAudit(current.id),
+    poId ? postgres.readPurchaseOrderByKey(poId) : Promise.resolve(null)
+  ]);
+  if (!audit || current.linkedPurchaseOrderId !== audit.linkedPurchaseOrderId) {
+    throw Object.assign(new Error("The linked receipt changed. Open it again to review the latest counts."), { statusCode: 409 });
+  }
+  const existingReceipt = po?.receipts?.find((receipt) => String(receipt.sourceAuditId || "") === audit.id);
+  if (existingReceipt) {
+    return { audit, po, existingReceipt, plan: {
+      ...warehouseReceivingPlan(audit, []), eligible: true, complete: false, alreadyPosted: true,
+      version: existingReceipt.id, message: "Stock was already posted to the PO. Close this receiving audit."
+    } };
+  }
+  const expectedByIndex = new Map((audit.purchaseOrderExpectedLines || []).map((line) => [line.lineIndex, line]));
+  const expected = (po?.items || []).map((line, index) => ({
+    ...line, lineIndex: index, id: line.id || expectedByIndex.get(index)?.id,
+    inventoryMultiplier: line.inventoryQuantityMode === "pieces" ? 1 : expectedByIndex.get(index)?.inventoryMultiplier || 1,
+    expectedQty: purchaseOrderOpenQuantity(line)
+  }));
+  const plan = warehouseReceivingPlan(audit, expected);
+  if (poId && (!po || ["received", "closed", "canceled", "rejected", "superseded", "deleted"].includes(String(po.status).toLowerCase()))) {
+    return { audit, po, plan: { ...plan, eligible: false, complete: false, message: "The linked purchase order is no longer open for receiving." } };
+  }
+  return { audit, po, keys, revision, plan };
+}
+
 async function handleApi(req, res) {
   const url = new URL(req.url, `http://${req.headers.host}`);
   const parts = url.pathname.split("/").filter(Boolean);
@@ -68089,6 +68167,14 @@ async function handleApi(req, res) {
     return res.end(content);
   }
 
+  if (req.method === "GET" && url.pathname === "/api/warehouse-audits/unposted-receiving" && postgres.isPostgresEnabled()) {
+    if (!userCan(authUser, "warehouse.audits", "view")) return sendJson(res, 403, { error: "You do not have permission to view receiving audits." });
+    const limit = Math.min(100, Math.max(1, Number.parseInt(url.searchParams.get("limit"), 10) || 30));
+    const offset = Math.max(0, Number.parseInt(url.searchParams.get("offset"), 10) || 0);
+    const queue = await postgres.listUnpostedWarehouseReceiving({ limit, offset });
+    return sendJson(res, 200, { ...queue, reminderMinutes: REMINDER_MINUTES });
+  }
+
   if (req.method === "GET" && parts[0] === "api" && parts[1] === "warehouse-audits" && (!parts[2] || !parts[3]) && postgres.isPostgresEnabled()) {
     const requestedAuditId = parts[2] ? decodeURIComponent(parts[2]) : "";
     if (!requestedAuditId && url.searchParams.get("summary") === "1") {
@@ -68548,7 +68634,7 @@ async function handleApi(req, res) {
     if (purchaseOrderReceipt && !purchaseOrderExpectedLines.length) return sendJson(res, 409, { error: `PO ${linkedPurchaseOrder.poNumber || linkedPurchaseOrder.id} has no open quantities to receive.` });
     if (purchaseOrderRecount && !purchaseOrderExpectedLines.length) return sendJson(res, 409, { error: `PO ${linkedPurchaseOrder.poNumber || linkedPurchaseOrder.id} has no received catalog lines to recount.` });
     const now = new Date().toISOString();
-    const audit = { id: crypto.randomUUID(), auditNumber: `AUDIT-${highest + 1}`, status: "in_progress", reason, reasonLabel: reasonOptions[reason], inventoryPurpose, inventoryPurposeLabel: INVENTORY_PURPOSE_LABELS[inventoryPurpose], liveChannel, liveChannelLabel: LIVE_INVENTORY_CHANNEL_LABELS[liveChannel] || "", supplierId, supplierName, externalPurchaseOrderNumber, linkedPurchaseOrderId: String(linkedPurchaseOrder?.id || ""), linkedPurchaseOrderNumber: String(linkedPurchaseOrder?.poNumber || ""), purchaseOrderLinkedAt: linkedPurchaseOrder ? now : "", purchaseOrderExpectedLines, receivingDocuments: [], packingSlipReview: null, warehouseId: String(warehouse?.id || body.warehouseId || ""), warehouseName: String(warehouse?.name || body.warehouseName || "Warehouse"), lines: [], unknownBarcodes: [], receivingParticipants: receivingReason ? [{ user: receivingActor, firstActiveAt: now, lastActiveAt: now, scannedUnits: 0 }] : [], createdAt: now, createdBy: receivingActor, reviewer: String(body.reviewer || "").trim() };
+    const audit = { id: crypto.randomUUID(), auditNumber: `AUDIT-${highest + 1}`, status: "in_progress", reason, reasonLabel: reasonOptions[reason], inventoryPurpose, inventoryPurposeLabel: INVENTORY_PURPOSE_LABELS[inventoryPurpose], liveChannel, liveChannelLabel: LIVE_INVENTORY_CHANNEL_LABELS[liveChannel] || "", supplierId, supplierName, externalPurchaseOrderNumber, linkedPurchaseOrderId: String(linkedPurchaseOrder?.id || ""), linkedPurchaseOrderNumber: String(linkedPurchaseOrder?.poNumber || ""), purchaseOrderLinkedAt: linkedPurchaseOrder ? now : "", purchaseOrderExpectedLines, receivingDocuments: [], packingSlipReview: null, warehouseId: String(warehouse?.id || body.warehouseId || ""), warehouseName: String(warehouse?.name || body.warehouseName || "Warehouse"), lines: [], unknownBarcodes: [], receivingParticipants: receivingReason ? [{ user: receivingActor, firstActiveAt: now, lastActiveAt: now, scannedUnits: 0 }] : [], createdAt: now, createdBy: receivingActor, createdByUserId: String(authUser?.id || ""), reviewer: String(body.reviewer || "").trim() };
     audits.unshift(audit);
     await postgres.saveWarehouseAudit(audit);
     if (purchaseOrderReceipt) await syncPurchaseOrderReceivingProgress(audit);
@@ -69182,6 +69268,7 @@ async function handleApi(req, res) {
       const auditWithRecentPurchaseOrders = await withRecentOpenPurchaseOrderMatches(savedAudit);
       return sendJson(res, 200, {
         audit: auditWithRecentPurchaseOrders,
+        receivingPostReady: savedAudit.reason === "purchase_order_receipt" && warehouseReceivingPlan(savedAudit, savedAudit.purchaseOrderExpectedLines).complete,
         product: { ...product, uom: scannedUomInfo.code, uomName: scannedUomInfo.name, uomQty: scannedUomInfo.qty, casePack: scannedUomInfo.qty, uomDisplay: scannedUomInfo.display },
         matched: true,
         message: `${product.sku} counted: ${quantity}.`
@@ -69898,65 +69985,53 @@ async function handleApi(req, res) {
     return sendJson(res, 200, { preview });
   }
 
-  if (req.method === "POST" && parts[0] === "api" && parts[1] === "warehouse-audits" && parts[2] && parts[3] === "complete" && postgres.isPostgresEnabled()) {
+
+  if (req.method === "GET" && parts[1] === "warehouse-audits" && parts[2] && parts[3] === "post-received-stock" && postgres.isPostgresEnabled()) {
+    if (!userCan(authUser, "warehouse.audits", "audit")) return sendJson(res, 403, { error: "You do not have permission to post receiving audits." });
+    const context = await verifiedWarehouseReceivingContext(parts[2], authUser);
+    return context ? sendJson(res, 200, { preview: context.plan }) : notFound(res);
+  }
+
+  if (req.method === "POST" && parts[1] === "warehouse-audits" && parts[2] && ["complete", "post-received-stock"].includes(parts[3]) && postgres.isPostgresEnabled()) {
     const body = await parseBody(req);
-    const audits = await postgres.readStateField("warehouseAudits").catch(() => []) || [];
-    const audit = audits.find((row) => String(row.id) === String(parts[2]));
+    return withOutboundLiveItemLock("receiving-audit:" + parts[2], () => completeWarehouseAudit(body, parts[2], parts[3] === "post-received-stock"));
+  }
+
+  async function completeWarehouseAudit(input, auditId, postReceivedStock) {
+    const verified = postReceivedStock ? await verifiedWarehouseReceivingContext(auditId, authUser) : null;
+    const audits = postReceivedStock ? [] : await postgres.readStateField("warehouseAudits").catch(() => []) || [];
+    const audit = postReceivedStock ? verified?.audit : audits.find((row) => String(row.id) === String(auditId));
+    const body = postReceivedStock ? { user: warehouseReceivingActor({}, authUser), dispositionType: "stock_here" } : input;
     if (!audit) return notFound(res);
     const auditStatus = String(audit.status || "").toLowerCase();
     if (auditStatus === "completed") {
       return sendJson(res, 200, { audit, duplicate: true, message: `${audit.auditNumber || "This warehouse audit"} was already completed.` });
     }
+    if (verified && (!verified.plan.eligible || input.version !== verified.plan.version)) {
+      return sendJson(res, 409, { error: verified.plan.message || "The receipt changed. Review the current counts before posting.", preview: verified.plan });
+    }
     if (!["in_progress", "pending_review"].includes(auditStatus)) return sendJson(res, 400, { error: "This audit no longer has inventory awaiting an action." });
     const receivingAudit = ["receiving_inventory", "external_po_receipt", "purchase_order_receipt"].includes(String(audit.reason || ""));
     const hasPackingSlip = (audit.receivingDocuments || []).some((document) => String(document.documentType || "") === "packing_slip");
     if (receivingAudit) audit.packingSlipMissingAtCompletion = !hasPackingSlip;
+    if (verified?.po && !verified.existingReceipt) {
+      const receiptInput = { ...body, sourceAuditId: audit.id, warehouseId: audit.warehouseId, items: verified.plan.items };
+      return withOutboundLiveItemLock("receiving-po:" + verified.po.id,
+        () => receiveWarehousePurchaseOrder(verified.po.id, receiptInput, verified));
+    }
     if (String(audit.reason || "") === "purchase_order_receipt" && audit.linkedPurchaseOrderId) {
       const linkedPo = await postgres.readPurchaseOrderByKey(audit.linkedPurchaseOrderId);
       if (!linkedPo) return sendJson(res, 404, { error: "The linked purchase order no longer exists." });
       const linkedReceipt = (linkedPo.receipts || []).find((receipt) => String(receipt.sourceAuditId || "") === String(audit.id || ""));
       if (!linkedReceipt) return sendJson(res, 409, { error: "Post the linked purchase-order receipt before completing this inbound audit." });
-      const now = new Date().toISOString();
-      audit.status = "completed";
-      audit.completedAt = now;
-      audit.approvedAt = now;
-      audit.approvedBy = String(body.user || "Warehouse").trim() || "Warehouse";
-      audit.appliedLines = (audit.lines || []).filter((line) => Number(line.countedQty || 0) > 0).length;
-      const linkedAllocation = linkedReceipt.allocation && typeof linkedReceipt.allocation === "object" ? linkedReceipt.allocation : null;
-      const allocatedQty = Number(linkedAllocation?.allocatedQty || 0);
-      const linkedBackorder = linkedReceipt.backorder && typeof linkedReceipt.backorder === "object" ? linkedReceipt.backorder : null;
-      const backorderedQty = Math.max(0, Number(linkedBackorder?.totalUnits || 0));
-      const remainingQty = (linkedPo.items || []).reduce((sum, line) => sum + purchaseOrderOpenQuantity(line), 0);
-      const partialReceipt = remainingQty > 0 && !["closed", "received"].includes(String(linkedPo.status || "").toLowerCase());
-      audit.disposition = {
-        type: linkedAllocation ? "fulfill_orders" : "purchase_order_receipt",
-        label: linkedAllocation ? "Received against DataPlus PO and checked open orders" : "Received against DataPlus PO",
-        ...purchaseOrderPurposeForRecord(linkedPo),
-        purchaseOrderId: linkedPo.id,
-        purchaseOrderNumber: linkedPo.poNumber,
-        receiptId: linkedReceipt.id,
-        receiptNumber: linkedReceipt.receiptNumber,
-        partialReceipt,
-        remainingQty,
-        backorderedQty,
-        backorderLines: Array.isArray(linkedBackorder?.lines) ? linkedBackorder.lines : [],
-        allocatedQty,
-        blockedQty: 0,
-        poAdjustmentQty: Number(linkedAllocation?.poAdjustmentQty || 0),
-        routedOrders: Array.isArray(linkedAllocation?.orders) ? linkedAllocation.orders : [],
-        note: String(body.dispositionNote || linkedReceipt.note || "").trim(),
-        appliedAt: now,
-        appliedBy: audit.approvedBy
-      };
-      audit.lifecycleEvents = [...(Array.isArray(audit.lifecycleEvents) ? audit.lifecycleEvents : []), { type: "purchase_order_receipt_posted", at: now, user: audit.approvedBy, purchaseOrderId: linkedPo.id, purchaseOrderNumber: linkedPo.poNumber, receiptId: linkedReceipt.id, receiptNumber: linkedReceipt.receiptNumber, partialReceipt, remainingQty, backorderedQty }].slice(-100);
-      audit.updatedAt = now;
+      const { partialReceipt, remainingQty, backorderedQty, linkedAllocation, allocatedQty } = markLinkedWarehouseReceiptComplete(audit, linkedPo, linkedReceipt, body);
       await postgres.saveWarehouseAudit(audit);
       await syncPurchaseOrderReceivingProgress(audit, { clear: true });
       const auditReference = shortWarehouseAuditReference(audit.auditNumber, audit.id || "Receiving audit");
       return sendJson(res, 200, { audit, purchaseOrder: linkedPo, receipt: linkedReceipt, message: `${auditReference} posted to ${linkedPo.poNumber}.${partialReceipt ? ` ${remainingQty} unreceived unit${remainingQty === 1 ? " remains" : "s remain"} open for a future receiving audit.` : ""}${backorderedQty > 0 ? ` ${backorderedQty} unit${backorderedQty === 1 ? " is" : "s are"} marked as supplier backordered.` : ""}${linkedAllocation ? allocatedQty > 0 ? ` ${allocatedQty} received unit${allocatedQty === 1 ? " was" : "s were"} allocated to ${Number(linkedAllocation.orderCount || 0)} open order${Number(linkedAllocation.orderCount || 0) === 1 ? "" : "s"}.` : " No eligible open order demand remained." : ""}` });
     }
     const db = await readDbFast({ skipInventory: true });
-    db.inventoryLedger = await postgres.readStateField("inventoryLedger").catch(() => []) || [];
+    db.inventoryLedger = verified ? [] : await postgres.readStateField("inventoryLedger").catch(() => []) || [];
     const auditWarehouse = (db.warehouses || []).find((row) => String(row.id || "") === String(audit.warehouseId || "") || String(row.name || "").toLowerCase() === String(audit.warehouseName || "").toLowerCase()) || null;
     if (!auditWarehouse || !isPhysicalWarehouse(auditWarehouse)) return sendJson(res, 400, { error: "This audit no longer has a valid physical warehouse." });
     if (String(audit.reason || "") === "po_recount" && audit.linkedPurchaseOrderId) {
@@ -70105,7 +70180,7 @@ async function handleApi(req, res) {
     if (receivingAudit && !["fulfill_orders", "stock_here"].includes(dispositionType)) return sendJson(res, 400, { error: "Inbound receipts can be stocked here or used for open orders after receipt." });
     if (String(audit.reason || "") === "ebay_one_time_listing" && dispositionType !== "stock_here") return sendJson(res, 400, { error: "One-time marketplace inventory must remain stocked in its audited warehouse." });
     if (String(audit.reason || "") === "live_selling_inventory" && dispositionType !== "stock_here") return sendJson(res, 400, { error: "Live-selling inventory must remain stocked in its audited warehouse." });
-    if (receivingAudit) {
+    if (receivingAudit && !verified) {
       const receivingAuditWithPurchaseOrders = await withRecentOpenPurchaseOrderMatches(audit);
       audit.lines = receivingAuditWithPurchaseOrders.lines;
       audit.recentOpenPurchaseOrderWindowDays = receivingAuditWithPurchaseOrders.recentOpenPurchaseOrderWindowDays;
@@ -70113,7 +70188,7 @@ async function handleApi(req, res) {
       audit.recentOpenPurchaseOrders = receivingAuditWithPurchaseOrders.recentOpenPurchaseOrders;
       audit.recentOpenPurchaseOrdersCheckedAt = receivingAuditWithPurchaseOrders.recentOpenPurchaseOrdersCheckedAt;
     }
-    const actionPreview = await buildWarehouseAuditActionPreview(audit);
+    const actionPreview = verified ? { orderIds: [], affectedOrderCount: 0, totalUsableQty: 0 } : await buildWarehouseAuditActionPreview(audit);
     if (dispositionType === "return_to_supplier" && actionPreview.totalUsableQty > 0 && body.returnDespiteDemand !== true) {
       return sendJson(res, 409, { error: `${actionPreview.totalUsableQty} counted unit${actionPreview.totalUsableQty === 1 ? "" : "s"} can serve ${actionPreview.affectedOrderCount} open order${actionPreview.affectedOrderCount === 1 ? "" : "s"}. Review that demand and confirm the supplier return before continuing.`, preview: actionPreview });
     }
@@ -70156,8 +70231,9 @@ async function handleApi(req, res) {
     const productByAuditLineKey = new Map();
     const dispositionLines = [];
     for (const line of audit.lines || []) {
-      if (String(line.reviewStatus || "").toLowerCase() === "excluded") continue;
+      if (String(line.reviewStatus || "").toLowerCase() === "excluded" || (verified && !Number(line.countedQty))) continue;
       const loadedProduct = await postgres.readProductByKey(line.productId || line.sku);
+      if (verified && !loadedProduct) return sendJson(res, 409, { error: "A counted item needs a catalog match before posting." });
       if (!loadedProduct) continue;
       const canonicalProductKey = String(loadedProduct.id || loadedProduct.sku || line.productId || line.sku || "").trim().toLowerCase();
       const product = productsByCanonicalKey.get(canonicalProductKey) || loadedProduct;
@@ -70237,7 +70313,7 @@ async function handleApi(req, res) {
       marketplaceShadowSummary = await ensureWarehouseLiveChannelShadows(audit, auditWarehouse, products);
       audit.marketplaceShadowSummary = marketplaceShadowSummary;
     }
-    if (products.length) { await postgres.upsertProductsFromState(products); await postgres.upsertInventoryLevelsFromProducts(products); }
+    if (!verified && products.length) { await postgres.upsertProductsFromState(products); await postgres.upsertInventoryLevelsFromProducts(products); }
     const routedOrders = [];
     if (dispositionType === "fulfill_orders" && actionPreview.orderIds.length) {
       const [purchaseRequirements, purchaseOrders] = await Promise.all([
@@ -70387,7 +70463,7 @@ async function handleApi(req, res) {
     let inboundReceipt = null;
     let manualWarehouseReceipts = null;
     if (receivingAudit) {
-      manualWarehouseReceipts = await postgres.readStateField("manualWarehouseReceipts").catch(() => []) || [];
+      manualWarehouseReceipts = verified ? [] : await postgres.readStateField("manualWarehouseReceipts").catch(() => []) || [];
       const highestReceipt = Math.max(1000, ...manualWarehouseReceipts.map((receipt) => Number(String(receipt.receiptNumber || "").replace(/\D/g, "")) || 0));
       inboundReceipt = {
         id: crypto.randomUUID(),
@@ -70420,7 +70496,11 @@ async function handleApi(req, res) {
     const allocatedQty = routedOrders.reduce((sum, row) => sum + Number(row.allocatedQty || 0), 0);
     const blockedQty = routedOrders.reduce((sum, row) => sum + Number(row.blockedQty || 0), 0);
     audit.disposition = { type: receivingAudit ? "inbound_receipt" : dispositionType, label: receivingAudit ? `Inbound receipt from ${shortWarehouseAuditReference(audit.auditNumber, audit.id || "audit")}` : dispositionType === "fulfill_orders" ? "Allocated to open orders" : dispositionType === "transfer" ? "Transferred" : dispositionType === "return_to_supplier" ? "Return to suppliers" : "Stocked here", inventoryPurpose: normalizeInventoryPurpose(audit.inventoryPurpose, "stock"), inventoryPurposeLabel: INVENTORY_PURPOSE_LABELS[normalizeInventoryPurpose(audit.inventoryPurpose, "stock")], liveChannel: normalizeLiveInventoryChannel(audit.liveChannel), liveChannelLabel: LIVE_INVENTORY_CHANNEL_LABELS[normalizeLiveInventoryChannel(audit.liveChannel)] || "", receiptId: inboundReceipt?.id || "", receiptNumber: inboundReceipt?.receiptNumber || "", destinationWarehouseId: destinationWarehouse?.id || "", destinationWarehouseName: destinationWarehouse?.name || "", supplierReturns: createdSupplierReturns.map((row) => ({ id: row.id, returnNumber: row.returnNumber, supplierId: row.supplierId, supplierName: row.supplierName, totalUnits: row.totalUnits })), routedOrders, allocatedQty, blockedQty, compatibleDemand: { orderCount: actionPreview.affectedOrderCount, usableQty: actionPreview.totalUsableQty }, marketplaceShadows: marketplaceShadowSummary?.shadows || [], packingSlipAttached: hasPackingSlip, note: String(body.dispositionNote || "").trim(), appliedAt: audit.completedAt, appliedBy: audit.approvedBy };
-    await postgres.writeStateDocuments({ warehouseAudits: audits.slice(0, 500), inventoryLedger: db.inventoryLedger || [], ...(manualWarehouseReceipts ? { manualWarehouseReceipts: manualWarehouseReceipts.slice(0, 5000) } : {}) });
+    if (verified) {
+      await postgres.commitVerifiedWarehouseReceiving({ audit, products, ledger: db.inventoryLedger, revision: verified.revision, keys: verified.keys, manualReceipt: inboundReceipt });
+    } else {
+      await postgres.writeStateDocuments({ warehouseAudits: audits.slice(0, 500), inventoryLedger: db.inventoryLedger || [], ...(manualWarehouseReceipts ? { manualWarehouseReceipts: manualWarehouseReceipts.slice(0, 5000) } : {}) });
+    }
     const outcome = dispositionType === "fulfill_orders" ? `stocked in ${auditWarehouse.name}; ${allocatedQty} unit${allocatedQty === 1 ? " was" : "s were"} allocated to open orders${blockedQty ? ` and ${blockedQty} remained tied to submitted supplier POs` : ""}` : dispositionType === "transfer" ? `transferred to ${destinationWarehouse.name}` : dispositionType === "return_to_supplier" ? `placed on hold in ${createdSupplierReturns.length} supplier return draft${createdSupplierReturns.length === 1 ? "" : "s"}` : `stocked in ${auditWarehouse.name}`;
     const auditReference = shortWarehouseAuditReference(audit.auditNumber, audit.id || "Warehouse audit");
     return sendJson(res, 200, { audit, receipt: inboundReceipt, supplierReturn: createdSupplierReturns[0] || null, supplierReturns: createdSupplierReturns, routedOrders, actionPreview, message: receivingAudit ? `${auditReference} completed. ${dispositionLines.reduce((sum, line) => sum + Number(line.quantity || 0), 0)} unit${dispositionLines.reduce((sum, line) => sum + Number(line.quantity || 0), 0) === 1 ? "" : "s"} added to ${auditWarehouse.name}.` : `${auditReference} completed. ${products.length} catalog counts were ${outcome}.` });
@@ -75981,8 +76061,14 @@ async function handleApi(req, res) {
 
   if (req.method === "POST" && parts[0] === "api" && parts[1] === "purchase-orders" && parts[2] && parts[3] === "receive" && postgres.isPostgresEnabled()) {
     const body = await parseBody(req);
-    const receivingUser = warehouseReceivingActor(body, authUser);
     const po = await postgres.readPurchaseOrderByKey(parts[2]);
+    if (!po) return notFound(res);
+    return withOutboundLiveItemLock("receiving-po:" + po.id, () => receiveWarehousePurchaseOrder(po.id, body));
+  }
+
+  async function receiveWarehousePurchaseOrder(poId, body, verified = null) {
+    const receivingUser = warehouseReceivingActor(body, authUser);
+    const po = verified?.po || await postgres.readPurchaseOrderByKey(poId);
     if (!po) return notFound(res);
     const sourceAuditId = String(body.sourceAuditId || "").trim();
     const existingAuditReceipt = sourceAuditId
@@ -75997,7 +76083,7 @@ async function handleApi(req, res) {
       const sourceAuditReference = shortWarehouseAuditReference(existingAuditReceipt.sourceAuditNumber, sourceAuditId || "This receiving audit");
       return sendJson(res, 200, { purchaseOrder: po, receipt: existingAuditReceipt, duplicate: true, message: `${sourceAuditReference} was already posted to ${po.poNumber || "this purchase order"}.` });
     }
-    const sourceAudit = sourceAuditId ? await postgres.readWarehouseAudit(sourceAuditId) : null;
+    const sourceAudit = verified?.audit || (sourceAuditId ? await postgres.readWarehouseAudit(sourceAuditId) : null);
     if (sourceAuditId && !sourceAudit) return sendJson(res, 404, { error: "The linked inbound receiving audit no longer exists." });
     if (sourceAudit && String(sourceAudit.linkedPurchaseOrderId || "") !== String(po.id || "")) return sendJson(res, 409, { error: "This inbound receiving audit is linked to a different purchase order." });
     if (String(po.fulfillmentMode || "").toLowerCase() === "dropship_per_order" || po.directToCustomer === true) {
@@ -76007,11 +76093,12 @@ async function handleApi(req, res) {
       return sendJson(res, 409, { error: `PO ${po.poNumber || po.id} cannot receive inventory from status ${String(po.status || "unknown").replace(/_/g, " ")}.` });
     }
     const db = await readDbFast({ skipInventory: true });
+    if (verified) db.inventoryLedger = [];
     const poPurpose = purchaseOrderPurposeForRecord(po);
     const workflowSettings = await readOrderWorkflowSettings();
     const vendor = findVendorById(db, po.vendorId) || findVendorByName(db, po.supplier);
     const receivedLines = Array.isArray(body.items) ? body.items : [];
-    const catalogResolutions = await resolvePurchaseOrderReceiptCatalogLines(po, sourceAudit, receivedLines, receivingUser);
+    const catalogResolutions = verified ? [] : await resolvePurchaseOrderReceiptCatalogLines(po, sourceAudit, receivedLines, receivingUser);
     for (const input of receivedLines.filter((line) => line.substitution === true)) {
       const sourceLine = (sourceAudit?.lines || []).find((line) => String(line.id || line.productId || line.sku || "") === String(input.sourceAuditLineId || ""));
       const assignedId = String(sourceLine?.receivingPurchaseOrderLineId || "");
@@ -76111,10 +76198,14 @@ async function handleApi(req, res) {
       const substitution = line.substitution === true;
       const sku = String(substitution ? line.sku : poLine?.sku || line.sku || "").trim();
       const unresolved = !extraItem && (!sku || poLine?.resolutionStatus === "unresolved");
-      const product = unresolved ? null : await postgres.readProductByKey(sku);
+      const countedProduct = verified ? touchedProducts.find((entry) => String(entry.sku || "").toLowerCase() === sku.toLowerCase()) : null;
+      const product = unresolved ? null : countedProduct || await postgres.readProductByKey(sku);
       const inventoryMultiplier = product && !extraItem && (substitution || poLine?.inventoryQuantityMode !== "pieces")
         ? purchaseReceiptInventoryMultiplier(product) : 1;
       const inventoryQtyReceived = qtyReceived * inventoryMultiplier;
+      if (verified && (!product || inventoryQtyReceived !== line.inventoryQtyReceived)) {
+        return sendJson(res, 409, { error: "A counted SKU or purchase unit changed. Review the receipt again." });
+      }
       const varianceStatus = extraItem ? "extra_item" : substitution ? "supplier_substitution" : String(line.varianceStatus || "none").toLowerCase();
       const varianceNote = extraItem
         ? String(line.varianceNote || `Not ordered on ${po.poNumber || "the selected PO"}.`).trim()
@@ -76285,7 +76376,7 @@ async function handleApi(req, res) {
         reason: `${note || `Received on ${po.poNumber}`}${extraItem ? ` / extra item not ordered on this PO${expectedPurchaseOrders.length ? `; expected on ${expectedPurchaseOrders.map((entry) => entry.purchaseOrderNumber).join(", ")}` : ""}` : ""}${substitution ? ` / ${sku} substituted for ordered SKU ${orderedSku}` : ""}${inventoryMultiplier > 1 ? ` / ${qtyReceived} purchase unit${qtyReceived === 1 ? "" : "s"} = ${inventoryQtyReceived} pieces` : ""}${varianceStatus !== "none" ? ` / variance: ${varianceStatus}${varianceNote ? ` (${varianceNote})` : ""}` : ""}${locationBin ? ` / bin: ${locationBin}` : ""}`,
         user: receivingUser
       });
-      touchedProducts.push(product);
+      if (!countedProduct) touchedProducts.push(product);
       totalReceived += qtyReceived;
       if (extraItem) extraItemUnits += qtyReceived;
       else orderedReceivedUnits += qtyReceived;
@@ -76465,63 +76556,75 @@ async function handleApi(req, res) {
       }
       reroutedOrders.push(linkedOrder);
     }
+    if (verified) {
+      markLinkedWarehouseReceiptComplete(sourceAudit, po, receipt, body);
+      await postgres.commitVerifiedWarehouseReceiving({ audit: sourceAudit, purchaseOrder: po, products: touchedProducts, ledger: db.inventoryLedger, revision: verified.revision, keys: verified.keys });
+      db.inventoryLedger = [];
+    }
     if (touchedProducts.length) {
       const touchedById = new Map(touchedProducts.map((product) => [String(product.id || product.sku), product]));
       db.products = (db.products || []).map((product) => touchedById.get(String(product.id || product.sku)) || product);
-      await postgres.upsertProductsFromState(touchedProducts);
-      await postgres.upsertInventoryLevelsFromProducts(touchedProducts);
-      await postgres.writeStateDocuments({ inventoryLedger: db.inventoryLedger || [] });
+      if (!verified) {
+        await postgres.upsertProductsFromState(touchedProducts);
+        await postgres.upsertInventoryLevelsFromProducts(touchedProducts);
+        await postgres.writeStateDocuments({ inventoryLedger: db.inventoryLedger || [] });
+      }
     }
-    const releasedProducts = [];
-    const shouldRerouteAfterReceiving = workflowSettings.automation?.rerouteAfterReceiving !== false;
-    for (const linkedOrder of reroutedOrders) {
-      if (isTerminalCustomerDemand(linkedOrder)) {
+    let allocationResult = null;
+    try {
+      const releasedProducts = [];
+      const shouldRerouteAfterReceiving = workflowSettings.automation?.rerouteAfterReceiving !== false;
+      for (const linkedOrder of reroutedOrders) {
+        if (isTerminalCustomerDemand(linkedOrder)) {
+          recalculateOrderOperationalStatus(linkedOrder);
+          linkedOrder.updatedAt = new Date().toISOString();
+          await postgres.saveOrder(linkedOrder);
+          clearOrderApiCache(linkedOrder.id);
+          continue;
+        }
+        if (shouldRerouteAfterReceiving) {
+          const reroute = await routeOrderForFulfillment(db, linkedOrder, { user: receivingUser, workflowSettings, sourceReceiptId: receipt.id, sourceReceiptNumber: receipt.receiptNumber, sourceReceiptItems: receipt.items });
+          releasedProducts.push(...(reroute.touchedProducts || []));
+        }
         recalculateOrderOperationalStatus(linkedOrder);
         linkedOrder.updatedAt = new Date().toISOString();
         await postgres.saveOrder(linkedOrder);
         clearOrderApiCache(linkedOrder.id);
-        continue;
       }
-      if (shouldRerouteAfterReceiving) {
-        const reroute = await routeOrderForFulfillment(db, linkedOrder, { user: receivingUser, workflowSettings, sourceReceiptId: receipt.id, sourceReceiptNumber: receipt.receiptNumber, sourceReceiptItems: receipt.items });
-        releasedProducts.push(...(reroute.touchedProducts || []));
+      if (releasedProducts.length) { const unique = [...new Map(releasedProducts.map((product) => [product.id, product])).values()]; await postgres.upsertProductsFromState(unique); await postgres.upsertInventoryLevelsFromProducts(unique); }
+      if (body.allocateOpenOrders === true && warehouse) {
+        const [purchaseRequirements, purchaseOrders, inventoryLedger] = await Promise.all([
+          postgres.readStateField("purchaseRequirements").catch(() => []),
+          postgres.listPurchaseOrders({ limit: 5000 }),
+          postgres.readStateField("inventoryLedger").catch(() => [])
+        ]);
+        db.purchaseRequirements = purchaseRequirements || [];
+        db.purchaseOrders = purchaseOrders || [];
+        db.inventoryLedger = inventoryLedger || [];
+        const allocationProducts = [...new Map(touchedProducts.map((product) => [String(product.sku || product.id), product])).values()];
+        allocationResult = await allocatePurchaseOrderReceiptInventory(db, receipt, warehouse, allocationProducts, { user: body.user || "Warehouse" });
+        const allocationTouchedProducts = allocationResult.touchedProducts || allocationProducts;
+        if (allocationTouchedProducts.length) {
+          await postgres.upsertProductsFromState(allocationTouchedProducts);
+          await postgres.upsertInventoryLevelsFromProducts(allocationTouchedProducts);
+        }
+        addPoTimeline(po, {
+          type: "receipt_allocation",
+          title: Number(allocationResult.allocatedQty || 0) > 0 ? "Received stock allocated" : "Open-order allocation checked",
+          message: Number(allocationResult.allocatedQty || 0) > 0
+            ? `${allocationResult.allocatedQty} received unit${Number(allocationResult.allocatedQty) === 1 ? " was" : "s were"} allocated to ${allocationResult.orderCount} eligible open order${Number(allocationResult.orderCount) === 1 ? "" : "s"}.${Number(allocationResult.poAdjustmentQty || 0) > 0 ? ` ${allocationResult.poAdjustmentQty} unit${Number(allocationResult.poAdjustmentQty) === 1 ? " requires" : "s require"} purchasing review.` : ""}`
+            : "No eligible open order demand remained after the receipt was posted. The stock remains available in the receiving warehouse.",
+          user: body.user || "Warehouse"
+        });
       }
-      recalculateOrderOperationalStatus(linkedOrder);
-      linkedOrder.updatedAt = new Date().toISOString();
-      await postgres.saveOrder(linkedOrder);
-      clearOrderApiCache(linkedOrder.id);
+      await postgres.writeStateDocuments({ inventoryLedger: db.inventoryLedger || [], purchaseRequirements: db.purchaseRequirements || [] });
+      if (!verified) await postgres.savePurchaseOrder(po);
+      await redisCache.deleteByPrefix("dataplus:purchasing:");
+    } catch (error) {
+      if (!verified) throw error;
+      console.error("Received stock was posted but post-receipt processing failed", po.id, receipt.id, error);
     }
-    if (releasedProducts.length) { const unique = [...new Map(releasedProducts.map((product) => [product.id, product])).values()]; await postgres.upsertProductsFromState(unique); await postgres.upsertInventoryLevelsFromProducts(unique); }
-    let allocationResult = null;
-    if (body.allocateOpenOrders === true && warehouse) {
-      const [purchaseRequirements, purchaseOrders, inventoryLedger] = await Promise.all([
-        postgres.readStateField("purchaseRequirements").catch(() => []),
-        postgres.listPurchaseOrders({ limit: 5000 }),
-        postgres.readStateField("inventoryLedger").catch(() => [])
-      ]);
-      db.purchaseRequirements = purchaseRequirements || [];
-      db.purchaseOrders = purchaseOrders || [];
-      db.inventoryLedger = inventoryLedger || [];
-      const allocationProducts = [...new Map(touchedProducts.map((product) => [String(product.sku || product.id), product])).values()];
-      allocationResult = await allocatePurchaseOrderReceiptInventory(db, receipt, warehouse, allocationProducts, { user: body.user || "Warehouse" });
-      const allocationTouchedProducts = allocationResult.touchedProducts || allocationProducts;
-      if (allocationTouchedProducts.length) {
-        await postgres.upsertProductsFromState(allocationTouchedProducts);
-        await postgres.upsertInventoryLevelsFromProducts(allocationTouchedProducts);
-      }
-      addPoTimeline(po, {
-        type: "receipt_allocation",
-        title: Number(allocationResult.allocatedQty || 0) > 0 ? "Received stock allocated" : "Open-order allocation checked",
-        message: Number(allocationResult.allocatedQty || 0) > 0
-          ? `${allocationResult.allocatedQty} received unit${Number(allocationResult.allocatedQty) === 1 ? " was" : "s were"} allocated to ${allocationResult.orderCount} eligible open order${Number(allocationResult.orderCount) === 1 ? "" : "s"}.${Number(allocationResult.poAdjustmentQty || 0) > 0 ? ` ${allocationResult.poAdjustmentQty} unit${Number(allocationResult.poAdjustmentQty) === 1 ? " requires" : "s require"} purchasing review.` : ""}`
-          : "No eligible open order demand remained after the receipt was posted. The stock remains available in the receiving warehouse.",
-        user: body.user || "Warehouse"
-      });
-    }
-    await postgres.writeStateDocuments({ inventoryLedger: db.inventoryLedger || [], purchaseRequirements: db.purchaseRequirements || [] });
-    await postgres.savePurchaseOrder(po);
-    await redisCache.deleteByPrefix("dataplus:purchasing:");
-    return sendJson(res, 200, { purchaseOrder: po, receipt, unresolvedHeldUnits, extraItemUnits, backorder: receipt.backorder || null, shortShipment: receipt.shortShipment || null, allocation: allocationResult ? receipt.allocation : null });
+    return sendJson(res, 200, { purchaseOrder: po, receipt, ...(verified ? { audit: sourceAudit } : {}), unresolvedHeldUnits, extraItemUnits, backorder: receipt.backorder || null, shortShipment: receipt.shortShipment || null, allocation: allocationResult ? receipt.allocation : null });
   }
 
   if (req.method === "POST" && parts[0] === "api" && parts[1] === "purchase-orders" && parts[2] && parts[3] === "returns" && postgres.isPostgresEnabled()) {
@@ -91129,6 +91232,29 @@ async function readFulfillmentRoutingHealth() {
   };
 }
 
+async function remindUnpostedWarehouseReceiving() {
+  if (!postgres.isPostgresEnabled()) return;
+  const scope = { tenantId: LEGACY_TENANT, companyId: LEGACY_COMPANY };
+  const { receipts } = await postgres.listUnpostedWarehouseReceiving({ limit: 100, reminderScope: scope });
+  if (!receipts.length) return;
+  const settings = await readRuntimeSystemSettings();
+  const operators = (settings.systemUsers || []).filter((user) => user.status === "active" && userCan(user, "warehouse.audits", "audit"));
+  for (const receipt of receipts) {
+    const lastScanner = String(receipt.lastScannedBy || receipt.createdBy || "").trim().toLowerCase();
+    const matches = operators.filter((user) => [user.name, user.username].some((name) => name && name.trim().toLowerCase() === lastScanner));
+    const creator = operators.find((user) => user.id === receipt.createdByUserId);
+    const operator = matches.length === 1 ? matches[0] : creator;
+    if (!operator) continue;
+    await postgres.createSystemNotification({
+      ...scope, severity: "warning", category: "warehouse", title: "Received stock still needs posting",
+      message: receipt.auditNumber + " has " + receipt.pieces + " counted pieces awaiting posting.",
+      source: "warehouse-receiving", entityType: "warehouse_audit", entityId: receipt.id,
+      actionUrl: "/warehouse/audits/" + encodeURIComponent(receipt.id), targetUserId: operator.id,
+      dedupeKey: "receiving-unposted:" + receipt.id, once: true
+    });
+  }
+}
+
 async function auditCriticalOperationQueues() {
   if (!postgres.isPostgresEnabled() || criticalQueueWatchdogProcessing) {
     const queues = await postgres.readCriticalOperationQueueHealth().catch(() => []);
@@ -91824,6 +91950,10 @@ function startServer() {
   routingWatchdogStart.unref?.();
   const routingWatchdogInterval = setInterval(() => void refreshFulfillmentRoutingHealth(), FULFILLMENT_ROUTING_WATCHDOG_INTERVAL_MS);
   routingWatchdogInterval.unref?.();
+  const receivingReminderTimer = setInterval(() => {
+    void remindUnpostedWarehouseReceiving().catch((error) => console.warn("Unable to send unposted receiving reminders", error.message));
+  }, 5 * 60_000);
+  receivingReminderTimer.unref();
   const criticalQueueWatchdogStart = setTimeout(() => void auditCriticalOperationQueues(), 15_000);
   criticalQueueWatchdogStart.unref?.();
   const criticalQueueWatchdogInterval = setInterval(() => void auditCriticalOperationQueues(), 60_000);
