@@ -14712,7 +14712,10 @@ async function reconcileImportedEbayLiveOrdersAtomically(incomingOrders = []) {
 function liveSessionRequestQuantities(body = {}) {
   const values = new Map();
   for (const item of Array.isArray(body.items) ? body.items : []) {
-    const keys = [item.sourceLineId, item.id, item.productId, item.sku].map((value) => String(value || "").trim().toLowerCase()).filter(Boolean);
+    const exactKeys = [item.sourceLineId, item.id].map((value) => String(value || "").trim().toLowerCase()).filter(Boolean);
+    const keys = exactKeys.length
+      ? exactKeys
+      : [item.productId, item.sku].map((value) => String(value || "").trim().toLowerCase()).filter(Boolean);
     for (const key of keys) values.set(key, Math.max(0, Number(item.requestedQty ?? item.quantity ?? item.qty ?? item.reservedQty ?? 0)));
   }
   return values;
@@ -14722,10 +14725,25 @@ function liveSessionRequestSalePrices(body = {}) {
   const values = new Map();
   for (const item of Array.isArray(body.items) ? body.items : []) {
     const salePrice = Math.max(0.01, Number(item.salePrice ?? item.price ?? 1) || 1);
-    const keys = [item.sourceLineId, item.id, item.productId, item.sku].map((value) => String(value || "").trim().toLowerCase()).filter(Boolean);
+    const exactKeys = [item.sourceLineId, item.id].map((value) => String(value || "").trim().toLowerCase()).filter(Boolean);
+    const keys = exactKeys.length
+      ? exactKeys
+      : [item.productId, item.sku].map((value) => String(value || "").trim().toLowerCase()).filter(Boolean);
     for (const key of keys) values.set(key, salePrice);
   }
   return values;
+}
+
+function liveSessionRequestedSourceIds(values = []) {
+  const entries = Array.isArray(values) ? values.flat(Infinity) : [values];
+  const seen = new Set();
+  return entries.flatMap((value) => String(value || "").split(",")).flatMap((value) => {
+    const id = String(value || "").trim();
+    const key = id.toLowerCase();
+    if (!id || seen.has(key)) return [];
+    seen.add(key);
+    return [id];
+  });
 }
 
 function requestedLiveSessionSalePrice(prices = new Map(), values = [], fallback = 1) {
@@ -65702,7 +65720,11 @@ async function handleApi(req, res) {
 
   if (req.method === "GET" && url.pathname === "/api/live-sessions/source-preview" && postgres.isPostgresEnabled()) {
     const sourceType = String(url.searchParams.get("sourceType") || "").trim().toLowerCase();
-    const sourceId = String(url.searchParams.get("sourceId") || "").trim();
+    const requestedSourceIds = liveSessionRequestedSourceIds([
+      url.searchParams.getAll("sourceId"),
+      url.searchParams.getAll("sourceIds")
+    ]);
+    const sourceId = requestedSourceIds[0] || "";
     const allocationMode = String(url.searchParams.get("allocationMode") || "").trim().toLowerCase();
     const eventAccountId = String(url.searchParams.get("accountId") || "").trim();
     const eventLiveId = String(url.searchParams.get("liveId") || "").trim();
@@ -65720,7 +65742,7 @@ async function handleApi(req, res) {
     const scope = liveSessionScope(req);
     if (!scope.legacy) return sendJson(res, 409, { error: "Live inventory operations remain available only for LINQ while company isolation is completed." });
     const sourceRecordPromise = sourceType === "purchase_order"
-      ? postgres.readPurchaseOrderByKey(sourceId)
+      ? Promise.all(requestedSourceIds.map((id) => postgres.readPurchaseOrderByKey(id)))
       : sourceType === "warehouse_audit"
         ? postgres.readWarehouseAudit(sourceId)
         : Promise.resolve(null);
@@ -65735,21 +65757,39 @@ async function handleApi(req, res) {
     let smartAllocation = null;
 
     if (sourceType === "purchase_order") {
-      const po = prefetchedSourceRecord;
-      if (!po) return sendJson(res, 404, { error: "Purchase order not found." });
-      if (String(po.fulfillmentMode || "").toLowerCase() === "dropship_per_order" || po.directToCustomer === true) {
-        return sendJson(res, 409, { error: "A direct-to-customer PO cannot supply a warehouse live session." });
+      const purchaseOrders = Array.isArray(prefetchedSourceRecord) ? prefetchedSourceRecord : [];
+      const missingSourceIndex = purchaseOrders.findIndex((po) => !po);
+      if (missingSourceIndex >= 0) return sendJson(res, 404, { error: `Purchase order ${requestedSourceIds[missingSourceIndex]} was not found.` });
+      const directToCustomerPo = purchaseOrders.find((po) => String(po.fulfillmentMode || "").toLowerCase() === "dropship_per_order" || po.directToCustomer === true);
+      if (directToCustomerPo) {
+        return sendJson(res, 409, { error: `${directToCustomerPo.poNumber || directToCustomerPo.id} is direct-to-customer and cannot supply a warehouse live session.` });
       }
-      const purpose = purchaseOrderPurposeForRecord(po);
-      sourceItems = (po.items || []).map((line, index) => liveSessionItemFromPurchaseOrderLine(po, line, index, new Map()));
+      const warehouseKeys = new Set(purchaseOrders.map((po) => String(po.warehouseId || po.warehouseName || "").trim().toLowerCase()).filter(Boolean));
+      if (warehouseKeys.size > 1) return sendJson(res, 409, { error: "Strict PO sourcing requires every selected purchase order to use the same receiving warehouse." });
+      const primaryPo = purchaseOrders[0];
+      const purposes = purchaseOrders.map((po) => purchaseOrderPurposeForRecord(po));
+      sourceItems = purchaseOrders.flatMap((po, sourcePriority) => (po.items || []).map((line, index) => ({
+        ...liveSessionItemFromPurchaseOrderLine(po, line, index, new Map()),
+        sourcePriority
+      })));
       source = {
-        id: po.id,
-        number: po.poNumber || po.id,
-        label: `Purchase order ${po.poNumber || po.id}`,
-        href: `/purchase-orders/${encodeURIComponent(String(po.id || sourceId))}`,
-        warehouseId: po.warehouseId || "",
-        warehouseName: po.warehouseName || "",
-        channel: purpose.liveChannel || ""
+        id: primaryPo.id,
+        number: primaryPo.poNumber || primaryPo.id,
+        label: purchaseOrders.length === 1 ? `Purchase order ${primaryPo.poNumber || primaryPo.id}` : `${purchaseOrders.length} selected purchase orders`,
+        href: `/purchase-orders/${encodeURIComponent(String(primaryPo.id || sourceId))}`,
+        warehouseId: primaryPo.warehouseId || "",
+        warehouseName: primaryPo.warehouseName || "",
+        channel: purposes.find((purpose) => purpose.liveChannel)?.liveChannel || "",
+        purchaseOrders: purchaseOrders.map((po, priority) => ({
+          id: String(po.id || ""),
+          number: String(po.poNumber || po.id || ""),
+          label: `Purchase order ${po.poNumber || po.id}`,
+          href: `/purchase-orders/${encodeURIComponent(String(po.id || ""))}`,
+          supplier: String(po.supplier || ""),
+          warehouseId: String(po.warehouseId || ""),
+          warehouseName: String(po.warehouseName || ""),
+          priority
+        }))
       };
       if (postEventAllocation) {
         const event = await getTikTokMarketplace().liveEvent(eventAccountId, eventLiveId);
@@ -66920,27 +66960,51 @@ async function handleApi(req, res) {
     const requestedQuantities = liveSessionRequestQuantities(body);
     const requestedSalePrices = liveSessionRequestSalePrices(body);
     const explicitSelection = Array.isArray(body.items) && body.items.length > 0;
-    const sourceId = String(body.sourceId || body.purchaseOrderId || body.auditId || body.previousSessionId || "").trim();
+    const requestedSourceIds = liveSessionRequestedSourceIds([
+      Array.isArray(body.sourceIds) ? body.sourceIds : [],
+      body.sourceId || body.purchaseOrderId || body.auditId || body.previousSessionId || ""
+    ]);
+    const sourceId = requestedSourceIds[0] || "";
+    if (["purchase_order", "warehouse_audit", "previous_session"].includes(sourceType) && !sourceId) {
+      return sendJson(res, 400, { error: "Choose an inventory source." });
+    }
     let sourceLabel = liveSessionLedger.sourceLabel(sourceType);
     let sourceNumber = sourceId;
     let sourceItems = [];
     let sourcePurchaseOrderId = "";
     let sourcePurchaseOrderNumber = "";
+    let sourcePurchaseOrders = [];
+    let selectedPurchaseOrders = [];
     let linkedSourceAudit = null;
     let postEvent = null;
     let postEventOrders = [];
     let activeSourceEvent = null;
 
     if (sourceType === "purchase_order") {
-      const po = await postgres.readPurchaseOrderByKey(sourceId);
-      if (!po) return sendJson(res, 404, { error: "Purchase order not found." });
-      if (String(po.fulfillmentMode || "").toLowerCase() === "dropship_per_order" || po.directToCustomer === true) return sendJson(res, 409, { error: "A direct-to-customer PO cannot supply a warehouse live session." });
-      warehouse = (db.warehouses || []).find((row) => String(row.id || "") === String(po.warehouseId || "")) || warehouse;
-      sourceItems = (po.items || []).map((line, index) => liveSessionItemFromPurchaseOrderLine(po, line, index, requestedQuantities));
-      sourcePurchaseOrderId = String(po.id || "");
-      sourcePurchaseOrderNumber = String(po.poNumber || po.id || "");
+      selectedPurchaseOrders = await Promise.all(requestedSourceIds.map((id) => postgres.readPurchaseOrderByKey(id)));
+      const missingSourceIndex = selectedPurchaseOrders.findIndex((po) => !po);
+      if (missingSourceIndex >= 0) return sendJson(res, 404, { error: `Purchase order ${requestedSourceIds[missingSourceIndex]} was not found.` });
+      const directToCustomerPo = selectedPurchaseOrders.find((po) => String(po.fulfillmentMode || "").toLowerCase() === "dropship_per_order" || po.directToCustomer === true);
+      if (directToCustomerPo) return sendJson(res, 409, { error: `${directToCustomerPo.poNumber || directToCustomerPo.id} is direct-to-customer and cannot supply a warehouse live session.` });
+      const warehouseKeys = new Set(selectedPurchaseOrders.map((po) => String(po.warehouseId || po.warehouseName || "").trim().toLowerCase()).filter(Boolean));
+      if (warehouseKeys.size > 1) return sendJson(res, 409, { error: "Strict PO sourcing requires every selected purchase order to use the same receiving warehouse." });
+      const primaryPo = selectedPurchaseOrders[0];
+      warehouse = (db.warehouses || []).find((row) => String(row.id || "") === String(primaryPo.warehouseId || "")) || warehouse;
+      sourceItems = selectedPurchaseOrders.flatMap((po, sourcePriority) => (po.items || []).map((line, index) => ({
+        ...liveSessionItemFromPurchaseOrderLine(po, line, index, requestedQuantities),
+        sourcePriority
+      })));
+      sourcePurchaseOrders = selectedPurchaseOrders.map((po, priority) => ({
+        id: String(po.id || ""),
+        number: String(po.poNumber || po.id || ""),
+        label: `Purchase order ${po.poNumber || po.id}`,
+        href: `/purchase-orders/${encodeURIComponent(String(po.id || ""))}`,
+        priority
+      }));
+      sourcePurchaseOrderId = String(primaryPo.id || "");
+      sourcePurchaseOrderNumber = String(primaryPo.poNumber || primaryPo.id || "");
       sourceNumber = sourcePurchaseOrderNumber;
-      sourceLabel = `Purchase order ${sourcePurchaseOrderNumber}`;
+      sourceLabel = selectedPurchaseOrders.length === 1 ? `Purchase order ${sourcePurchaseOrderNumber}` : `${selectedPurchaseOrders.length} selected purchase orders`;
       if (postEventAllocation) {
         if (channel !== "tiktok_live" || !schedule.channelEventId || !requestedAccountId) {
           return sendJson(res, 400, { error: "Choose the TikTok shop and ended LIVE event before running automatic PO allocation." });
@@ -67069,11 +67133,22 @@ async function handleApi(req, res) {
       if (!liveEventSource && !allocatedItems.some((item) => Number(item.reservedQty || 0) > 0) && !allocatedItems.some((item) => Number(item.shortageQty || 0) > 0)) {
         throw Object.assign(new Error("No source inventory is available for this session."), { statusCode: 409 });
       }
-      const liveSourceAvailability = liveEventSource
+      const liveSourceAvailability = sourceType === "purchase_order"
         ? liveSessionLedger.sourceAvailabilityItems(sourceItems, allocationRows)
         : [];
       const liveSourceAvailableUnits = liveSourceAvailability.reduce((sum, item) => sum + Math.max(0, Number(item.allocatableQty || 0)), 0);
       const liveSourceCost = liveSessionLedger.inventoryCostSummary(liveSourceAvailability, "allocatableQty");
+      const measuredPurchaseOrderLinks = sourcePurchaseOrders.map((link) => {
+        const linkItems = liveSourceAvailability.filter((item) => String(item.sourcePurchaseOrderId || item.sourceId || "") === String(link.id || ""));
+        const linkCost = liveSessionLedger.inventoryCostSummary(linkItems, "allocatableQty");
+        return {
+          ...link,
+          availableUnits: linkItems.reduce((sum, item) => sum + Math.max(0, Number(item.allocatableQty || 0)), 0),
+          availableCost: linkCost.cost,
+          costedUnits: linkCost.costedUnits,
+          missingCostUnits: linkCost.missingCostUnits
+        };
+      });
       const highestSession = Math.max(100, ...allSessions.map((session) => Number(String(session.sessionNumber || "").replace(/\D/g, "")) || 0));
       const sessionNumber = `LS-${highestSession + 1}`;
       let session = liveSessionLedger.sessionTotals({
@@ -67081,17 +67156,8 @@ async function handleApi(req, res) {
         title: String(body.title || "").trim().slice(0, 160) || `${sessionNumber} ${sourceLabel}`,
         status: postEventAllocation ? "completed" : liveEventSource ? "live" : "draft", sourceType, sourceId: sourceType === "previous_session" ? String(parentSession?.id || "") : sourceId,
         sourceNumber, sourceLabel, sourcePurchaseOrderId, sourcePurchaseOrderNumber,
-        sourcePurchaseOrders: liveEventSource && sourcePurchaseOrderId ? [{
-          id: sourcePurchaseOrderId,
-          number: sourcePurchaseOrderNumber,
-          label: `Purchase order ${sourcePurchaseOrderNumber || sourcePurchaseOrderId}`,
-          href: `/purchase-orders/${encodeURIComponent(sourcePurchaseOrderId)}`,
-          priority: 0,
-          availableUnits: liveSourceAvailableUnits,
-          availableCost: liveSourceCost.cost,
-          costedUnits: liveSourceCost.costedUnits,
-          missingCostUnits: liveSourceCost.missingCostUnits
-        }] : undefined,
+        sourcePurchaseOrders: sourceType === "purchase_order" ? measuredPurchaseOrderLinks : undefined,
+        inventoryUseType: sourceType === "purchase_order" ? "strict_purchase_orders" : "",
         linkedAuditId: sourceType === "warehouse_audit" ? String(linkedSourceAudit?.id || "") : "",
         linkedAuditNumber: sourceType === "warehouse_audit" ? String(linkedSourceAudit?.auditNumber || linkedSourceAudit?.id || "") : "",
         parentSessionId: sourceType === "previous_session" ? String(parentSession?.id || "") : "",
@@ -67121,6 +67187,7 @@ async function handleApi(req, res) {
           mode: "post_event_orders",
           purchaseOrderId: sourcePurchaseOrderId,
           purchaseOrderNumber: sourcePurchaseOrderNumber,
+          linkedPurchaseOrders: measuredPurchaseOrderLinks.map((link) => ({ id: link.id, number: link.number, priority: link.priority })),
           liveId: schedule.channelEventId,
           matchedAt: now,
           matchedBy: actor,
@@ -67138,7 +67205,7 @@ async function handleApi(req, res) {
           sourceAvailableCost: liveSourceCost.cost,
           sourceCostedUnits: liveSourceCost.costedUnits,
           sourceMissingCostUnits: liveSourceCost.missingCostUnits,
-          linkedPurchaseOrders: [{ id: sourcePurchaseOrderId, number: sourcePurchaseOrderNumber, priority: 0 }],
+          linkedPurchaseOrders: measuredPurchaseOrderLinks.map((link) => ({ id: link.id, number: link.number, priority: link.priority })),
           status: "reconciliation_queued",
           reconciliationQueuedAt: now
         } : null,
