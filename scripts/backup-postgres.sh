@@ -33,12 +33,27 @@ available_kib() {
   df -Pk -- "$BACKUP_DIR" | awk 'END {print $4}'
 }
 
+# Only this metadata directory is mounted read-only by the web service. Keep
+# log text, paths, checksums and archive contents out of the event stream.
+record_run() {
+  if ! (mkdir -p -- "$BACKUP_DIR/history" &&
+    printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$(date -u +%FT%TZ)" "${4:-0}" >> "$BACKUP_DIR/history/runs.tsv"); then
+    alert "Could not record DataPlus backup history for $1."
+  fi
+}
+
 # Only private files made by mktemp below. The lock excludes both a live
 # dump and its validation pass, including when the host was just restarted.
 clean_abandoned_partials() {
   find "$BACKUP_DIR" -regextype posix-extended -maxdepth 1 -type f -links 1 \
     -regex '.*/\.dataplus-postgres-[0-9]{8}-[0-9]{6}\.partial\.[a-zA-Z0-9]{6}(\.sha256)?' \
-    -delete -printf 'Removed abandoned backup fragment %f (%s bytes)\n'
+    -delete -printf '%f %s\n' |
+    while read -r name bytes; do
+      printf 'Removed abandoned backup fragment %s (%s bytes)\n' "$name" "$bytes"
+      if [[ "$name" =~ ^\.dataplus-postgres-([0-9]{8}-[0-9]{6})\.partial\.[a-zA-Z0-9]{6}$ ]]; then
+        record_run "${BASH_REMATCH[1]}" interrupted cleanup
+      fi
+    done
 }
 
 exec 9>>"$MAINTENANCE_LOCK_FILE"
@@ -64,6 +79,7 @@ if [[ "${1:-}" == --check ]]; then
 fi
 
 if ! flock -w "$MAINTENANCE_LOCK_TIMEOUT_SECONDS" 9; then
+  record_run "$(date -u +%Y%m%d-%H%M%S)" skipped lock
   echo "A DataPlus deployment or another database backup still owns $MAINTENANCE_LOCK_FILE." >&2
   exit 1
 fi
@@ -76,12 +92,13 @@ clean_abandoned_partials
 
 free_kib="$(available_kib)"
 reserve_kib=$((RESERVE_MIB * 1024))
+STAMP="$(date -u +%Y%m%d-%H%M%S)"
 if (( free_kib < 2 * reserve_kib )); then
+  record_run "$STAMP" skipped disk
   alert "DataPlus PostgreSQL backup skipped. Free $((free_kib / 1024)) MiB, required $((2 * RESERVE_MIB)) MiB."
   exit 1
 fi
 
-STAMP="$(date -u +%Y%m%d-%H%M%S)"
 OUT="$BACKUP_DIR/dataplus-postgres-$STAMP.dump"
 if [[ -e "$OUT" || -e "$OUT.sha256" ]]; then
   alert "A DataPlus backup already exists for $STAMP."
@@ -97,6 +114,7 @@ cleanup() {
     rm -f -- "$OUT.sha256"
   fi
   if (( status != 0 )); then
+    record_run "$STAMP" failed "$phase"
     alert "DataPlus PostgreSQL backup failed for $STAMP during $phase (exit $status). See the backup log."
   fi
 }
@@ -107,6 +125,7 @@ trap 'exit 143' TERM
 
 # Bash's file size limit caps a runaway dump without touching existing backups.
 echo "Starting DataPlus PostgreSQL backup $STAMP."
+record_run "$STAMP" running dump
 (
   ulimit -f "$((free_kib - reserve_kib))"
   exec nice -n 10 docker exec "$CONTAINER" nice -n 10 pg_dump \
@@ -117,8 +136,10 @@ test -s "$PARTIAL"
 # --list alone succeeds for an archive whose table data was cut short.
 # Decode every block without connecting to or changing a database.
 echo "$(date -u +%FT%TZ) Checking all archive data for $STAMP."
+record_run "$STAMP" running validation
 nice -n 10 docker exec -i "$CONTAINER" nice -n 10 pg_restore --exit-on-error --file=/dev/null < "$PARTIAL"
 phase=checksum
+record_run "$STAMP" running checksum
 checksum="$(nice -n 10 sha256sum -- "$PARTIAL")"
 printf '%s  %s\n' "${checksum%% *}" "$OUT" > "$PARTIAL.sha256"
 phase=publishing
@@ -135,8 +156,12 @@ completed_dumps -printf '%T@ %p\n' \
       kept=$((kept + 1))
       if (( kept > RETENTION_COUNT )); then
         rm -f -- "$old_dump.sha256" "$old_dump"
+        old_stamp="${old_dump##*/dataplus-postgres-}"
+        record_run "${old_stamp%.dump}" removed retention
       fi
     done
   }
 
-echo "$(date -u +%FT%TZ) Completed DataPlus PostgreSQL backup $STAMP ($(stat -c %s "$OUT") bytes)."
+bytes="$(stat -c %s "$OUT")"
+record_run "$STAMP" completed verified "$bytes"
+echo "$(date -u +%FT%TZ) Completed DataPlus PostgreSQL backup $STAMP ($bytes bytes)."

@@ -15,6 +15,7 @@ const zlib = require("zlib");
 const nodemailer = require("nodemailer");
 const { PDFParse } = require("pdf-parse");
 const { groupReleases, loadReleaseHistory, readDeploymentStatus } = require("./lib/release-history");
+const { readBackupHistory } = require("./lib/backup-history");
 const ebayOAuthState = require("./lib/ebay-oauth-state");
 const channelOAuthState = require("./lib/channel-oauth-state");
 const ftp = require("basic-ftp");
@@ -7052,6 +7053,7 @@ function authRequirementForRequest(req, url, parts = []) {
   if (pathname === "/api/fulfillment/diagnostics/client") return { area: "fulfillment", action: "view" };
   if (pathname === "/api/performance/client") return { area: "overview", action: "view" };
   if (pathname === "/api/performance/diagnostics") return { area: "settings.operations", action: "view" };
+  if (method === "GET" && pathname === "/api/system/backup-history") return { area: "settings.backups", action: "view" };
   if (pathname.startsWith("/api/reports/sales/shipping")) return { area: "orders.accounting", action: /(?:\.csv$|\/exports$)/.test(pathname) ? "export" : "view" };
   if (pathname.startsWith("/api/accounting/")) return { area: "orders.accounting", action: accountingPermission(method, pathname) };
   const area = authAreaForPath(pathname);
@@ -81772,6 +81774,12 @@ async function handleApi(req, res) {
         apiLogRetentionDays: CHANNEL_API_LOG_RETENTION_DAYS
       }
     });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/system/backup-history") {
+    res.setHeader("Cache-Control", "private, no-store");
+    const history = await readBackupHistory({ readJobs: postgres.readBackupJobs });
+    return sendJson(res, 200, history, req);
   }
 
   if (req.method === "POST" && url.pathname === "/api/system/backup" && postgres.isPostgresEnabled()) {

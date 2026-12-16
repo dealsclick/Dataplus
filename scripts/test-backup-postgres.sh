@@ -67,15 +67,26 @@ if bash "$backup" --check; then exit 1; fi
 touch "$partial"
 if BACKUP_TEST_FAIL=1 bash "$backup"; then exit 1; fi
 if BACKUP_TEST_FAIL=truncated bash "$backup"; then exit 1; fi
+history="$DATAPLUS_BACKUP_DIR/history/runs.tsv"
+grep -q $'\tinterrupted\tcleanup\t' "$history"
+grep -q $'\tfailed\tdump\t' "$history"
+grep -q $'\tfailed\tvalidation\t' "$history"
 [[ -s "$older" && -s "$older.sha256" ]]
 test "$(find "$DATAPLUS_BACKUP_DIR" -maxdepth 1 -type f | wc -l)" -eq 2
 
 if DATAPLUS_BACKUP_RESERVE_MIB=9999999 bash "$backup"; then exit 1; fi
+grep -q $'\tskipped\tdisk\t' "$history"
 [[ -s "$older" && -s "$older.sha256" ]]
 test "$(find "$DATAPLUS_BACKUP_DIR" -maxdepth 1 -type f | wc -l)" -eq 2
 
 bash "$backup"
 bash "$backup" --check
+grep -q $'\trunning\tvalidation\t' "$history"
+grep -q $'\trunning\tchecksum\t' "$history"
+grep -q $'^20200101-000000\tremoved\tretention\t' "$history"
+grep -q $'\tcompleted\tverified\t' "$history"
+test "$(tail -1 "$history" | cut -f5)" = "$(stat -c %s "$DATAPLUS_BACKUP_DIR"/*.dump)"
+if grep -q '/' "$history"; then exit 1; fi
 [[ ! -e "$older" && ! -e "$older.sha256" ]]
 test "$(find "$DATAPLUS_BACKUP_DIR" -maxdepth 1 -type f | wc -l)" -eq 2
 sha256sum --check "$DATAPLUS_BACKUP_DIR"/*.sha256

@@ -18107,6 +18107,21 @@ async function readOperationJob(jobId = "") {
   return job;
 }
 
+async function readBackupJobs() {
+  const client = getPool();
+  if (!client) return [];
+  // Match the partial worker-task index. Avoid scanning the entire Jobs log
+  // or loading its raw payloads, artifacts and server paths.
+  const result = await client.query(`
+    select job_id, job_number, status, created_at, started_at, ended_at, processed_rows,
+           raw->'workerPayload'->>'includeSourceCatalog' as include_source_catalog
+    from operations_jobs
+    where nullif(raw->>'workerTask', '') is not null and raw->>'workerTask' = 'postgres-backup'
+    order by updated_at desc limit 50
+  `);
+  return result.rows;
+}
+
 async function readLatestOperationJobByWorkerTask(workerTask = "") {
   const client = getPool();
   const task = String(workerTask || "").trim();
@@ -24898,6 +24913,7 @@ module.exports = {
   readOperationJobsPage,
   readOperationJob,
   readLatestOperationJobByWorkerTask,
+  readBackupJobs,
   readActiveOperationJobByWorkerTask,
   pruneRedundantNoopOperationJobs,
   readExpiredOperationJobArtifactBatch,

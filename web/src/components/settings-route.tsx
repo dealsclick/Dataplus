@@ -33,6 +33,7 @@ import {
 } from "../App"
 import { VendorFeedScheduleManager } from "./product-workspaces"
 import { ReleaseHistorySettings } from "./settings-workspaces"
+import { BackupHistory } from "./backup-history"
 import type { SupplierIndexStatus } from "./settings-workspaces"
 import type {
   AuthPermission, AuthPermissionArea, AuthPermissionAuditEvent, AuthPermissionMatrix,
@@ -120,6 +121,20 @@ function SettingsPage({
   const [ownPasswordDraft, setOwnPasswordDraft] = useState({ currentPassword: "", password: "", confirm: "" })
   const [ownPasswordSaving, setOwnPasswordSaving] = useState(false)
   const [settingsSearch, setSettingsSearch] = useState("")
+  const [backupRevision, setBackupRevision] = useState(0)
+  const [queuingBackup, setQueuingBackup] = useState(false)
+  async function queueAppBackup() {
+    setQueuingBackup(true)
+    try {
+      const { job } = await api<{ job: ImportJob }>("/api/system/backup", { method: "POST", body: "{}" })
+      toast.success(job.jobNumber ? `App backup queued as job #${job.jobNumber}.` : "App backup queued.")
+      setBackupRevision(value => value + 1)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not queue backup.")
+    } finally {
+      setQueuingBackup(false)
+    }
+  }
   const requestedTab = new URLSearchParams(window.location.search).get("tab")
 
   const hasActivityAccess = authUser.isSuperuser === true || (authUser.featureAccess || []).includes("user_activity_audit")
@@ -155,6 +170,7 @@ function SettingsPage({
     { tab: "templates", label: "Document templates", description: "Operational email and document templates", keywords: "templates documents quote email" },
     { tab: "users", label: "Users and permissions", description: "Accounts, roles, and access", keywords: "users permissions roles access" },
     { tab: "releases", label: "Deployment history", description: "Production status, releases, and changes", keywords: "release deployment history production revision" },
+    { tab: "backups", label: "Backup history", description: "Nightly database backups and app backup jobs", keywords: "backup history database archive restore checksum retention" },
   ]
   const normalizedSettingsSearch = settingsSearch.trim().toLowerCase()
   const settingsSearchResults = normalizedSettingsSearch
@@ -1730,11 +1746,13 @@ function SettingsPage({
             </CardContent>
           </Card>
         </TabsContent>
-        <TabsContent value="backups">
+        <TabsContent value="backups" className="grid min-w-0 gap-4">
+          {activeTab === "backups" && userCan(authUser, "settings.backups", "view") &&
+            <BackupHistory revision={backupRevision} canViewJobs={userCan(authUser, "jobs.queue", "view")} />}
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">Backups and retention</CardTitle>
-              <CardDescription>Define how system backups are created, checked, stored, and retained. Manual runs remain available regardless of the schedule.</CardDescription>
+              <CardTitle className="text-base">App backups and retention</CardTitle>
+              <CardDescription>App backups export selected tables through Jobs. The server manages the nightly full database backup separately.</CardDescription>
             </CardHeader>
             <CardContent className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
               <ToggleField label="Enable scheduled backups" checked={boolValue("backupScheduleEnabled")} disabled={!editing} onCheckedChange={(next) => update("backupScheduleEnabled", next)} />
@@ -1744,8 +1762,9 @@ function SettingsPage({
               <ToggleField label="Include source catalog" checked={boolValue("backupIncludeSourceCatalog")} disabled={!editing} onCheckedChange={(next) => update("backupIncludeSourceCatalog", next)} />
               <ToggleField label="Encrypt backup files" checked={boolValue("backupEncryptionEnabled")} disabled={!editing} onCheckedChange={(next) => update("backupEncryptionEnabled", next)} />
               <ToggleField label="Verify after creation" checked={boolValue("backupVerifyAfterCreate")} disabled={!editing} onCheckedChange={(next) => update("backupVerifyAfterCreate", next)} />
-              <div className="flex items-end"><Button className="w-full" variant="outline" onClick={() => api("/api/system/backup", { method: "POST", body: JSON.stringify({}) }).then((result) => toast.success(`Backup queued${result && typeof result === "object" && "jobNumber" in result ? ` as Job ${String((result as Record<string, unknown>).jobNumber)}` : ""}.`)).catch((error) => toast.error(error.message))}><Database className="size-4" /> Run backup now</Button></div>
-              <Alert className="md:col-span-2 xl:col-span-4"><ShieldCheck className="size-4" /><AlertTitle>Backups run as jobs</AlertTitle><AlertDescription>Each run is visible in Jobs with progress, verification status, and its downloadable artifact while the file is retained.</AlertDescription></Alert>
+              <div className="flex items-end"><Button className="w-full" variant="outline" disabled={queuingBackup || !userCan(authUser, "settings.backups", "backup")} onClick={queueAppBackup}>
+                {queuingBackup ? <Loader2 className="size-4 animate-spin" /> : <Database className="size-4" />} Run app backup now
+              </Button></div>
             </CardContent>
           </Card>
         </TabsContent>

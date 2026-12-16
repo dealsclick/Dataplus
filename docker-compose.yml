@@ -79,6 +79,8 @@ services:
     volumes:
       - ./data:/app/data
       - ./generated:/app/generated
+      # Only the host's run metadata is visible to the web process.
+      - ./backups/history:/app/backups/history:ro
       - ./logos:/app/logos
       - ./logs:/app/logs
       - ./outputs:/app/outputs

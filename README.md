@@ -254,6 +254,10 @@ The full nightly backup runs on the production host at 07:15 UTC. Install `scrip
 
 The job shares the deployment lock, reserves 20 GiB and streams directly to a private partial file on the backup disk. It decodes the entire archive with `pg_restore` to a null output and computes a SHA-256 checksum before publishing. Retention keeps three completed pairs by default. Failed runs remove their own fragments. After a hard interruption, the next check or backup reclaims abandoned fragments only while it holds the lock. Supplier recovery is restricted to a tagged session holding the rebuild advisory lock. The separate Jobs backup cleans up its own new export directory on failure.
 
+System Settings > Backups (`/settings?tab=backups`) shows the latest 50 full database runs and app backup jobs in Eastern time. The host script appends UTC run events to `backups/history/runs.tsv`. Only that metadata directory is mounted read-only by the web service. Keep the cron script in sync with `scripts/backup-postgres.sh` when upgrading. The nightly schedule and archive rotation are independent of app export settings. A full archive check means the file was decoded and SHA-256 was generated, with no database restore.
+
+`GET /api/system/backup-history` requires `settings.backups` view access and the operational company. It reads a bounded event tail and an indexed projection of backup jobs. If one source is unavailable the other stays visible. Test with `node --test scripts/test-backup-history.cjs`.
+
 Use `scripts/test-backup-postgres.sh` inside a disposable PostgreSQL 18 instance for failure, interruption, disk reserve, retention and restore tests. Run `node scripts/test-backup-recovery.cjs` with `DATAPLUS_TEST_DATABASE_URL` pointing to an isolated local database ending in `_backup_guard_test` to test session protection and Jobs backup cleanup.
 
 For long-running production work, switch Jobs > Job runner to `External worker`, then run:
