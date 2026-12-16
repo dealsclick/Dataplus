@@ -3162,15 +3162,20 @@ function warehouseAuditLineWithMedia(row = {}) {
   return payload;
 }
 
+const warehouseAuditLocationJoin = `left join entity_documents w on w.collection = 'warehouses'
+  and w.entity_id = coalesce(nullif(a.warehouse_id, ''), a.audit_payload->>'warehouseId')`;
+const warehouseAuditLocationName = `coalesce(nullif(w.data->>'name', ''), a.audit_payload->>'warehouseName', '')`;
+
 async function readWarehouseAudits() {
   const client = getPool();
   if (!client) return [];
   await initRelationalSchema();
   const [audits, lines] = await Promise.all([
     client.query(`
-      select audit_id, audit_payload, created_at, updated_at
-      from warehouse_audits
-      order by position, audit_id
+      select a.audit_id, a.audit_payload, ${warehouseAuditLocationName} as warehouse_name
+      from warehouse_audits a
+      ${warehouseAuditLocationJoin}
+      order by a.position, a.audit_id
     `),
     client.query(`
       select l.audit_id, l.line_id, l.line_payload,
@@ -3193,6 +3198,7 @@ async function readWarehouseAudits() {
   return audits.rows.map((row) => ({
     ...(row.audit_payload && typeof row.audit_payload === "object" ? row.audit_payload : {}),
     id: row.audit_payload?.id || row.audit_id,
+    warehouseName: row.warehouse_name,
     lines: linesByAudit.get(row.audit_id) || []
   }));
 }
@@ -3556,6 +3562,10 @@ async function listWarehouseAuditsPage(options = {}) {
   const reason = nullableString(options.reason)?.toLowerCase() || "";
   const warehouse = nullableString(options.warehouse)?.toLowerCase() || "";
   const search = nullableString(options.search)?.toLowerCase() || "";
+  const purchaseOrderNumber = `coalesce(nullif(po.po_number, ''), a.audit_payload->>'linkedPurchaseOrderNumber', '')`;
+  const auditFrom = `from warehouse_audits a
+    ${warehouseAuditLocationJoin}
+    left join purchase_order_records po on po.po_id = a.audit_payload->>'linkedPurchaseOrderId'`;
   const values = [];
   const conditions = [];
   if (status) {
@@ -3574,7 +3584,8 @@ async function listWarehouseAuditsPage(options = {}) {
   if (warehouse) {
     values.push(warehouse);
     conditions.push(`(
-      lower(coalesce(a.warehouse_id, a.audit_payload->>'warehouseId', '')) = $${values.length}
+      lower(coalesce(nullif(a.warehouse_id, ''), a.audit_payload->>'warehouseId', '')) = $${values.length}
+      or lower(${warehouseAuditLocationName}) = $${values.length}
       or lower(coalesce(a.audit_payload->>'warehouseName', '')) = $${values.length}
     )`);
   }
@@ -3586,10 +3597,10 @@ async function listWarehouseAuditsPage(options = {}) {
     conditions.push(`(
       lower(coalesce(a.audit_number, a.audit_payload->>'auditNumber', a.audit_id, '')) like $${searchPatternIndex}
       or lower(coalesce(a.audit_number, a.audit_payload->>'auditNumber', '')) = any($${auditReferenceIndex}::text[])
-      or lower(coalesce(a.audit_payload->>'linkedPurchaseOrderNumber', '')) like $${searchPatternIndex}
+      or lower(${purchaseOrderNumber}) like $${searchPatternIndex}
       or lower(coalesce(a.audit_payload->>'externalPurchaseOrderNumber', '')) like $${searchPatternIndex}
       or lower(coalesce(a.audit_payload->>'supplierName', '')) like $${searchPatternIndex}
-      or lower(coalesce(a.audit_payload->>'warehouseName', '')) like $${searchPatternIndex}
+      or lower(${warehouseAuditLocationName}) like $${searchPatternIndex}
       or lower(coalesce(a.audit_payload->>'createdBy', '')) like $${searchPatternIndex}
       or lower(coalesce(a.audit_payload->>'reviewer', '')) like $${searchPatternIndex}
     )`);
@@ -3602,15 +3613,14 @@ async function listWarehouseAuditsPage(options = {}) {
       ? "lower(coalesce(a.audit_number, a.audit_payload->>'auditNumber', a.audit_id)), a.audit_id"
       : "a.created_at desc, a.audit_id desc";
   const [countResult, rows] = await Promise.all([
-    client.query(`select count(*)::int as total from warehouse_audits a ${where}`, values),
+    client.query(`select count(*)::int as total ${auditFrom} ${where}`, values),
     client.query(`
       select a.audit_id, a.audit_number, a.warehouse_id, a.supplier_id, a.status,
         a.audit_payload, a.created_at, a.updated_at,
-        count(l.line_id)::int as line_count
-      from warehouse_audits a
-      left join warehouse_audit_lines l on l.audit_id = a.audit_id
+        ${warehouseAuditLocationName} as warehouse_name, ${purchaseOrderNumber} as po_number,
+        (select count(*)::int from warehouse_audit_lines l where l.audit_id = a.audit_id) as line_count
+      ${auditFrom}
       ${where}
-      group by a.audit_id
       order by ${orderBy}
       limit $${values.length + 1} offset $${values.length + 2}
     `, [...values, pageSize, offset])
@@ -3621,15 +3631,15 @@ async function listWarehouseAuditsPage(options = {}) {
     return {
       id: payload.id || row.audit_id,
       auditNumber: payload.auditNumber || row.audit_number || row.audit_id,
-      warehouseId: payload.warehouseId || row.warehouse_id || "",
-      warehouseName: payload.warehouseName || "",
+      warehouseId: row.warehouse_id || payload.warehouseId || "",
+      warehouseName: row.warehouse_name,
       supplierId: payload.supplierId || row.supplier_id || "",
       supplierName: payload.supplierName || "",
       status: payload.status || row.status || "",
       reason: payload.reason || "",
       reasonLabel: payload.reasonLabel || "",
       linkedPurchaseOrderId: payload.linkedPurchaseOrderId || "",
-      linkedPurchaseOrderNumber: payload.linkedPurchaseOrderNumber || "",
+      linkedPurchaseOrderNumber: row.po_number,
       externalPurchaseOrderNumber: payload.externalPurchaseOrderNumber || "",
       createdBy: payload.createdBy || "",
       reviewer: payload.reviewer || "",
@@ -3650,12 +3660,13 @@ async function readWarehouseAudit(auditId = "") {
   await initRelationalSchema();
   const normalizedAuditNumbers = normalizedWarehouseAuditLookupNumbers(normalizedAuditId);
   const auditResult = await client.query(`
-    select audit_id, audit_payload, created_at, updated_at
-    from warehouse_audits
-    where audit_id = $1
-      or lower(coalesce(audit_number, audit_payload->>'auditNumber', '')) = lower($1)
-      or lower(coalesce(audit_number, audit_payload->>'auditNumber', '')) = any($2::text[])
-    order by (audit_id = $1) desc, (lower(coalesce(audit_number, audit_payload->>'auditNumber', '')) = lower($1)) desc
+    select a.audit_id, a.audit_payload, ${warehouseAuditLocationName} as warehouse_name
+    from warehouse_audits a
+    ${warehouseAuditLocationJoin}
+    where a.audit_id = $1
+      or lower(coalesce(a.audit_number, a.audit_payload->>'auditNumber', '')) = lower($1)
+      or lower(coalesce(a.audit_number, a.audit_payload->>'auditNumber', '')) = any($2::text[])
+    order by (a.audit_id = $1) desc, (lower(coalesce(a.audit_number, a.audit_payload->>'auditNumber', '')) = lower($1)) desc
     limit 1
   `, [normalizedAuditId, normalizedAuditNumbers]);
   const row = auditResult.rows[0];
@@ -3754,6 +3765,7 @@ async function readWarehouseAudit(auditId = "") {
   return reconcileWarehouseAuditPurchaseOrderCatalog({
     ...auditPayload,
     id: auditPayload.id || row.audit_id,
+    warehouseName: row.warehouse_name,
     lines: enrichedAuditLines
   }, enrichedPurchaseOrderLines);
 }
@@ -11242,13 +11254,17 @@ function offerRecordFromState(item = {}) {
   };
 }
 
+function inventoryStockLocationKey(row) {
+  return nullableString(row.warehouseId || row.locationKey || row.warehouseName || row.name);
+}
+
 function inventoryLevelRecordsFromState(item = {}) {
   const productId = nullableString(item.id) || nullableString(item.sku);
   if (!productId) return [];
   const rows = Array.isArray(item.warehouseStock) ? item.warehouseStock : [];
   return rows
     .map((row) => {
-      const locationKey = nullableString(row.warehouseId || row.locationKey || row.warehouseName || row.name);
+      const locationKey = inventoryStockLocationKey(row);
       if (!locationKey) return null;
       const onHand = nullableNumber(row.qty ?? row.onHand ?? row.available);
       const reserved = nullableNumber(row.reserved);
@@ -20044,6 +20060,18 @@ async function listProducts(options = {}) {
     params.push(stockStatusValues);
     where.push(`coalesce(raw ->> 'stockStatus', '') = any($${params.length})`);
   }
+  const inventoryBins = Array.isArray(filters.inventoryBins) ? filters.inventoryBins : null;
+  if (inventoryBins) params.push(JSON.stringify(inventoryBins));
+  const inventoryBinParam = inventoryBins ? params.length : 0;
+  // Bin assignments live in the stock snapshot; balances are per warehouse.
+  const levelBinCondition = (raw) => inventoryBinParam ? `and exists (
+    select 1 from jsonb_array_elements(case when jsonb_typeof(${raw}->'warehouseStock') = 'array'
+      then ${raw}->'warehouseStock' else '[]'::jsonb end) as stock(value)
+    join jsonb_to_recordset($${inventoryBinParam}::jsonb) as requested(location_key text, bin text)
+      on requested.location_key = lower(il.location_key) and requested.bin = lower(btrim(stock.value->>'locationBin'))
+    where requested.location_key = lower(btrim(coalesce(nullif(stock.value->>'warehouseId', ''),
+      nullif(stock.value->>'locationKey', ''), nullif(stock.value->>'warehouseName', ''), stock.value->>'name')))
+  )` : "";
   const inventoryLocationValues = splitFilterValues(filters.inventoryLocationKeys).map((value) => value.toLowerCase());
   let inventoryLocationParam = 0;
   if (inventoryLocationValues.length) {
@@ -20055,6 +20083,7 @@ async function listProducts(options = {}) {
     from inventory_levels il
     where il.product_id = products.product_id
       and lower(il.location_key) = any($${inventoryLocationParam}::text[])
+      ${levelBinCondition("products.raw")}
   ), 0)`;
   const stockQtyExpression = inventoryLocationParam
     ? scopedInventorySum("on_hand")
@@ -20179,6 +20208,7 @@ async function listProducts(options = {}) {
       select 1 from inventory_levels il
       where il.product_id = products.product_id
         and lower(il.location_key) = any($${warehouseParam}::text[])
+        ${levelBinCondition("products.raw")}
     )`);
   }
   const requestedHazardousValues = splitFilterValues(filters.hazardous);
@@ -20568,7 +20598,7 @@ async function listProducts(options = {}) {
     const supplierLocationParam = summaryParams.length;
     const summaryResult = await client.query(`
       with filtered_products as materialized (
-        select product_id, cost
+        select product_id, cost${inventoryBins ? ", raw" : ""}
         from products
         ${whereSql}
       ), stock as (
@@ -20583,6 +20613,7 @@ async function listProducts(options = {}) {
           coalesce(sum(il.available) filter (where lower(il.location_key) = any($${supplierLocationParam}::text[])), 0) as supplier_available
         from filtered_products fp
         left join inventory_levels il on il.product_id = fp.product_id
+          ${inventoryBins ? `and lower(il.location_key) = any($${physicalLocationParam}::text[]) ${levelBinCondition("fp.raw")}` : ""}
         group by fp.product_id, fp.cost
       )
       select
@@ -20685,7 +20716,8 @@ async function listProducts(options = {}) {
   let inventory = result.rows.slice(0, limit).map(productRowToState);
   if (options.includeInventoryLevels) inventory = await hydrateProductsWithInventoryLevels(
     inventory,
-    options.includeInventoryBreakdown ? [] : inventoryLocationValues
+    options.includeInventoryBreakdown && !inventoryBins ? [] : inventoryLocationValues,
+    inventoryBins
   );
   inventory = await hydrateProductsWithShopifyStatuses(inventory);
   if (options.includeVendorOffers) inventory = await hydrateProductsWithVendorOffers(inventory);
@@ -22863,7 +22895,7 @@ async function findBarcodeMatches(values = [], { exactOnly = false } = {}) {
   return { products: [], sourceItems: sourceRows.rows.map(vendorCatalogRowToState) };
 }
 
-async function hydrateProductsWithInventoryLevels(items = [], locationKeys = []) {
+async function hydrateProductsWithInventoryLevels(items = [], locationKeys = [], bins = null) {
   const client = getPool();
   const ids = [...new Set((Array.isArray(items) ? items : []).map((item) => nullableString(item.id)).filter(Boolean))];
   if (!client || !ids.length) return items;
@@ -22878,13 +22910,19 @@ async function hydrateProductsWithInventoryLevels(items = [], locationKeys = [])
     order by location_key
   `, scopedLocationKeys.length ? [ids, scopedLocationKeys] : [ids]);
   const byProductId = new Map();
+  const requestedBins = bins && new Set(bins.map(({ location_key, bin }) => JSON.stringify([location_key, bin])));
   for (const row of result.rows) {
     const rows = byProductId.get(row.product_id) || [];
     rows.push(inventoryLevelRowToState(row));
     byProductId.set(row.product_id, rows);
   }
   return items.map((item) => {
-    const warehouseStock = byProductId.get(item.id) || [];
+    const recordedBins = new Map((Array.isArray(item.warehouseStock) ? item.warehouseStock : []).filter(Boolean)
+      .map((row) => [inventoryStockLocationKey(row)?.toLowerCase(), String(row.locationBin || "").trim()]));
+    const warehouseStock = (byProductId.get(item.id) || []).map((row) => ({
+      ...row,
+      locationBin: recordedBins.get(row.warehouseId.toLowerCase()) || ""
+    })).filter((row) => !requestedBins || requestedBins.has(JSON.stringify([row.warehouseId.toLowerCase(), row.locationBin.toLowerCase()])));
     if (!warehouseStock.length) return scopedLocationKeys.length
       ? { ...item, warehouseStock: [], qty: 0, reserved: 0, available: 0 }
       : item;

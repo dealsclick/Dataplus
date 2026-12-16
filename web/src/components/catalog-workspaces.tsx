@@ -4,6 +4,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card,CardContent,CardDescription,CardFooter,CardHeader,CardTitle } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
+import { Command,CommandGroup,CommandInput,CommandItem,CommandList } from "@/components/ui/command"
 import { Dialog,DialogContent,DialogDescription,DialogFooter,DialogHeader,DialogTitle } from "@/components/ui/dialog"
 import {
   DropdownMenu,
@@ -15,6 +16,7 @@ import {
 import { Empty,EmptyDescription,EmptyHeader,EmptyMedia,EmptyTitle } from "@/components/ui/empty"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { Popover,PopoverContent,PopoverTrigger } from "@/components/ui/popover"
 import {
   Select,
   SelectContent,
@@ -41,13 +43,16 @@ import {
   AlertCircle,
   AlertTriangle,
   Boxes,
+  Check,
   CheckCircle2,
+  ChevronDown,
   Clock3,
   Database,
   FileDown,
   History,
   Loader2,
   LockKeyhole,
+  MapPin,
   MoreHorizontal,
   Pencil,
   RefreshCw,
@@ -55,7 +60,8 @@ import {
   Search,
   ShieldCheck,
   Trash2,
-  UnlockKeyhole
+  UnlockKeyhole,
+  X
 } from "lucide-react"
 import { Suspense,lazy,useEffect,useMemo,useRef,useState,type MouseEvent as ReactMouseEvent } from "react"
 import { toast } from "sonner"
@@ -1915,22 +1921,72 @@ type InventoryWorkspaceLocation = {
   id?: string
   name?: string
   code?: string
-  bins?: unknown[]
+  bins?: Array<{ code?: string; name?: string; nickname?: string; active?: boolean }>
   warehouseType?: string
   inventorySourceType?: string
   isPhysical?: boolean
+}
+
+const inventoryFilterKeys = ["inventoryScope", "warehouse", "inventoryAvailability", "lowStock", "replenishable"];
+const defaultInventoryFilters = { inventoryScope: "physical" };
+
+function inventoryWorkspaceParams(query: string, filters: Record<string, string>, bins: string[]) {
+  const params = new URLSearchParams({ q: query, ...filters });
+  bins.forEach((bin) => params.append("bin", bin));
+  return params;
+}
+
+function InventoryLocationPicker({ locations, warehouseId, bins, onWarehouse, onBin }: {
+  locations: InventoryWorkspaceLocation[]; warehouseId: string; bins: string[];
+  onWarehouse: (id: string) => void; onBin: (key: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const needle = search.trim().toLowerCase();
+  const matches = (values: Array<string | undefined>) => values.some((value) => value?.toLowerCase().includes(needle));
+  const warehouseOptions = locations.filter((location) => location.id && matches([location.name, location.code]));
+  const binOptions = locations.flatMap((location) => location.id && location.isPhysical !== false && location.inventorySourceType !== "supplier_feed"
+    ? (location.bins || []).flatMap((bin) => bin.code && matches([bin.code, bin.name, bin.nickname, location.name, location.code])
+      ? [{ ...bin, code: bin.code, location, key: `${location.id}:${bin.code}` }] : []) : []);
+  const selectWarehouse = (id: string) => { onWarehouse(id); setOpen(false); setSearch(""); };
+  const selectedWarehouse = locations.find((location) => location.id === warehouseId);
+  const typedBin = `:${search.trim()}`;
+  return <Popover open={open} onOpenChange={(next) => { setOpen(next); if (!next) setSearch(""); }}>
+    <PopoverTrigger asChild><Button type="button" variant="outline" aria-expanded={open} aria-label="Find location" className="max-w-full justify-between font-normal">
+      <MapPin className="size-4 shrink-0" /><span className="max-w-44 truncate">{bins.length ? `${bins.length} bin${bins.length === 1 ? "" : "s"} selected` : selectedWarehouse?.name || "Find location"}</span><ChevronDown className="size-4 shrink-0 text-muted-foreground" />
+    </Button></PopoverTrigger>
+    <PopoverContent align="start" className="w-[min(24rem,calc(100vw-2rem))] p-0">
+      <Command shouldFilter={false}>
+        <CommandInput aria-label="Search warehouses and bins" placeholder="Search warehouse, bin code, or bin name" value={search} onValueChange={setSearch} />
+        <CommandList className="max-h-[min(55dvh,22rem)]">
+          {(!needle || warehouseOptions.length > 0) && <CommandGroup heading="Warehouses">
+            {!needle && <CommandItem value="all-warehouses" onSelect={() => selectWarehouse("")}>All warehouses</CommandItem>}
+            {warehouseOptions.map((location) => <CommandItem key={location.id} value={`warehouse-${location.id}`} onSelect={() => selectWarehouse(location.id || "")} className="min-h-10"><span className="min-w-0 flex-1 break-words">{location.name || location.id}</span>{location.id === warehouseId && <Check aria-label="Selected" />}</CommandItem>)}
+          </CommandGroup>}
+          {binOptions.length > 0 && <CommandGroup heading="Bins (select multiple)">
+            {binOptions.slice(0, 100).map((bin) => <CommandItem key={bin.key} value={`bin-${bin.key}`} disabled={bins.length >= 50 && !bins.includes(bin.key)} onSelect={() => onBin(bin.key)} className="min-h-10 items-start">
+              <div className="min-w-0 flex-1 break-words"><p>{bin.code}{bin.name && bin.name !== bin.code ? ` - ${bin.name}` : ""}</p><p className="text-xs text-muted-foreground">{bin.location.name}{bin.active === false ? " / Inactive" : ""}</p></div>{bins.includes(bin.key) && <Check aria-label="Selected" />}
+            </CommandItem>)}
+          </CommandGroup>}
+          {needle && needle.length <= 160 && !binOptions.some((bin) => bin.code.toLowerCase() === needle) && <CommandGroup heading="Exact bin code"><CommandItem value="typed-bin" disabled={bins.length >= 50 && !bins.includes(typedBin)} onSelect={() => onBin(typedBin)} className="min-h-10"><span className="min-w-0 flex-1 break-words">Use bin code: {search.trim()}</span>{bins.includes(typedBin) && <Check aria-label="Selected" />}</CommandItem></CommandGroup>}
+          {!warehouseOptions.length && !binOptions.length && !needle && <p className="p-3 text-sm text-muted-foreground">No locations configured.</p>}
+        </CommandList>
+      </Command>
+    </PopoverContent>
+  </Popover>;
 }
 
 function inventoryOwnership(item: ProductItem, selectedLocation?: InventoryWorkspaceLocation) {
   const physicalRows = (item.warehouseStock || []).filter((row) => row.isPhysical !== false && row.inventorySourceType !== "supplier_feed")
   const supplierRows = (item.warehouseStock || []).filter((row) => row.isPhysical === false || row.inventorySourceType === "supplier_feed")
   const selectedIsSupplier = selectedLocation && (selectedLocation.isPhysical === false || selectedLocation.inventorySourceType === "supplier_feed")
-  const selectedId = String(selectedLocation?.id || "").toLowerCase()
+  const selectedKeys = [selectedLocation?.id, selectedLocation?.name, selectedLocation?.code].filter(Boolean).map((value) => value?.toLowerCase())
+  const matchesLocation = (row: NonNullable<ProductItem["warehouseStock"]>[number]) => [row.warehouseId, row.warehouseName].some((value) => value && selectedKeys.includes(value.toLowerCase()))
   const ownedRows = selectedLocation && !selectedIsSupplier
-    ? physicalRows.filter((row) => String(row.warehouseId || "").toLowerCase() === selectedId)
+    ? physicalRows.filter(matchesLocation)
     : physicalRows
   const outsideRows = selectedLocation && selectedIsSupplier
-    ? supplierRows.filter((row) => String(row.warehouseId || "").toLowerCase() === selectedId)
+    ? supplierRows.filter(matchesLocation)
     : supplierRows
   const physicalOnHand = ownedRows.reduce((sum, row) => sum + Number(row.qty || 0), 0)
   const physicalReserved = ownedRows.reduce((sum, row) => sum + Number(row.reserved || 0), 0)
@@ -2544,71 +2600,110 @@ export function InventoryReportsPage() {
 }
 
 export function InventoryWorkspace() {
+  const [initial] = useState(() => new URLSearchParams(window.location.search))
   const [tab, setTab] = useState("inventory")
-  const [query, setQuery] = useState("")
-  const [filters, setFilters] = useState<Record<string, string>>({})
+  const [query, setQuery] = useState(initial.get("inventoryQuery") || "")
+  const [appliedQuery, setAppliedQuery] = useState(query)
+  const [filters, setFilters] = useState<Record<string, string>>(() => ({
+    ...defaultInventoryFilters,
+    ...Object.fromEntries(inventoryFilterKeys.flatMap((key) => initial.has(key) ? [[key, initial.get(key) || ""]] : []))
+  }))
+  const [bins, setBins] = useState(() => initial.getAll("bin").slice(0, 50))
   const [rows, setRows] = useState<ProductItem[]>([])
   const [hasMore, setHasMore] = useState(false)
-  const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(25)
+  const [page, setPage] = useState(Math.max(1, Number.parseInt(initial.get("inventoryPage") || "1", 10) || 1))
+  const [pageSize, setPageSize] = useState([25, 50, 100].includes(Number(initial.get("inventoryPageSize"))) ? Number(initial.get("inventoryPageSize")) : 25)
   const [loading, setLoading] = useState(false)
   const [summary, setSummary] = useState<InventoryWorkspaceSummary | null>(null)
   const [summaryLoading, setSummaryLoading] = useState(false)
-  const summaryRequestRef = useRef(0)
+  const rowsRequestRef = useRef<AbortController | null>(null)
+  const summaryRequestRef = useRef<AbortController | null>(null)
   const [warehouses, setWarehouses] = useState<InventoryWorkspaceLocation[]>([])
   const [transferItem, setTransferItem] = useState<ProductItem | null>(null)
   const [fromWarehouseId, setFromWarehouseId] = useState("")
   const [toWarehouseId, setToWarehouseId] = useState("")
   const [transferQty, setTransferQty] = useState("1")
   const [transferBusy, setTransferBusy] = useState(false)
-  async function loadSummary(nextFilters = filters, nextQuery = query) {
-    const requestId = summaryRequestRef.current + 1
-    summaryRequestRef.current = requestId
+  async function loadSummary() {
+    summaryRequestRef.current?.abort()
+    const request = new AbortController()
+    summaryRequestRef.current = request
     setSummaryLoading(true)
+    setSummary(null)
     try {
-      const params = new URLSearchParams({ q: nextQuery })
-      Object.entries(nextFilters).forEach(([key, value]) => { if (value) params.set(key, value) })
-      const result = await api<InventoryWorkspaceSummary>(`/api/inventory/summary?${params}`)
-      if (summaryRequestRef.current === requestId) setSummary(result)
+      const params = inventoryWorkspaceParams(appliedQuery, filters, bins)
+      const result = await api<InventoryWorkspaceSummary>(`/api/inventory/summary?${params}`, { signal: request.signal })
+      if (!request.signal.aborted) setSummary(result)
     } catch {
-      if (summaryRequestRef.current === requestId) setSummary(null)
+      if (!request.signal.aborted) setSummary(null)
     } finally {
-      if (summaryRequestRef.current === requestId) setSummaryLoading(false)
+      if (!request.signal.aborted) setSummaryLoading(false)
     }
   }
-  async function load(nextPage = page, nextFilters = filters, nextQuery = query) {
+  async function load() {
+    rowsRequestRef.current?.abort()
+    const request = new AbortController()
+    rowsRequestRef.current = request
     setLoading(true)
-    void loadSummary(nextFilters, nextQuery)
     try {
-      const params = new URLSearchParams({ q: nextQuery, page: String(nextPage), limit: String(pageSize), fastPage: "true", inventoryWorkspace: "true" })
-      Object.entries(nextFilters).forEach(([key, value]) => { if (value) params.set(key, value) })
-      const result = await api<{ inventory?: ProductItem[]; total?: number; page?: number; hasMore?: boolean }>(`/api/inventory?${params}`)
+      const params = inventoryWorkspaceParams(appliedQuery, filters, bins)
+      params.set("page", String(page))
+      params.set("limit", String(pageSize))
+      params.set("fastPage", "true")
+      params.set("inventoryWorkspace", "true")
+      const result = await api<{ inventory?: ProductItem[]; hasMore?: boolean }>(`/api/inventory?${params}`, { signal: request.signal })
+      if (request.signal.aborted) return
       setRows(result.inventory || [])
       setHasMore(Boolean(result.hasMore))
-      setPage(Number(result.page || nextPage))
-    } catch (error) { toast.error(error instanceof Error ? error.message : "Unable to load inventory.") } finally { setLoading(false) }
+    } catch (error) {
+      if (request.signal.aborted) return
+      setRows([])
+      setHasMore(false)
+      toast.error(error instanceof Error ? error.message : "Unable to load inventory.")
+    } finally { if (!request.signal.aborted) setLoading(false) }
   }
 
   useEffect(() => {
-    void load(1, {})
     loadAppReferences(["warehouses"])
       .then((result) => setWarehouses((result.warehouses || []) as typeof warehouses))
       .catch(() => {})
+    return () => { rowsRequestRef.current?.abort(); summaryRequestRef.current?.abort() }
   }, [])
+  useEffect(() => { void load() }, [page, pageSize, filters, appliedQuery, bins])
+  useEffect(() => { void loadSummary() }, [filters, appliedQuery, bins])
+  useEffect(() => {
+    const url = new URL(window.location.href)
+    const fields = { ...filters, inventoryQuery: appliedQuery, inventoryPage: page > 1 ? String(page) : "", inventoryPageSize: pageSize !== 25 ? String(pageSize) : "" }
+    for (const key of [...inventoryFilterKeys, "inventoryQuery", "inventoryPage", "inventoryPageSize", "bin"]) url.searchParams.delete(key)
+    Object.entries(fields).forEach(([key, value]) => { if (value && !(key === "inventoryScope" && value === "physical")) url.searchParams.set(key, value) })
+    bins.forEach((bin) => url.searchParams.append("bin", bin))
+    window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`)
+  }, [page, pageSize, filters, appliedQuery, bins])
 
+  const refresh = () => { void load(); void loadSummary() }
   const setFilter = (key: string, value: string) => {
     const next = { ...filters, [key]: value }
     if (!value) delete next[key]
-    if (key === "warehouse" && value) {
-      const warehouse = warehouses.find((row) => row.id === value)
-      if (warehouse) next.inventoryScope = warehouse.isPhysical !== false && warehouse.inventorySourceType !== "supplier_feed" ? "physical" : "supplier_feed"
-    }
     setFilters(next)
-    void load(1, next)
+    setPage(1)
   }
-  const filterBadge = (key: string, label: string) => filters[key] ? <Badge key={key} variant="outline" className="gap-1">{label}: {filters[key]}<button onClick={() => setFilter(key, "")} aria-label={`Remove ${label} filter`}>x</button></Badge> : null
+  const filterBadge = (key: string, label: string, value = filters[key]) => filters[key] ? <Badge key={key} variant="outline" className="gap-1">{label}: {value}<button onClick={() => setFilter(key, "")} aria-label={`Remove ${label} filter`}><X className="size-3" /></button></Badge> : null
   const physicalWarehouses = warehouses.filter((row) => row.isPhysical !== false && row.inventorySourceType !== "supplier_feed")
   const selectedWarehouse = warehouses.find((row) => row.id === filters.warehouse)
+  const openLocationStock = (warehouseId = "") => {
+    const inventoryScope = warehouseId && !physicalWarehouses.some((row) => row.id === warehouseId) ? "supplier_feed" : "physical"
+    setTab("inventory"); setQuery(""); setAppliedQuery(""); setBins([]); setPage(1)
+    setFilters(warehouseId ? { inventoryScope, warehouse: warehouseId } : defaultInventoryFilters)
+  }
+  const toggleBin = (bin: string) => {
+    if (bins.includes(bin)) { setBins(bins.filter((value) => value !== bin)); setPage(1); return }
+    if (bins.length >= 50) return
+    if (!bins.length) { setQuery(""); setAppliedQuery("") }
+    const warehouseId = bin.slice(0, bin.indexOf(":"))
+    const warehouse = filters.warehouse && (!warehouseId || warehouseId === filters.warehouse) && physicalWarehouses.some((row) => row.id === filters.warehouse) ? filters.warehouse : ""
+    setFilters({ ...(bins.length ? filters : {}), inventoryScope: "physical", warehouse })
+    setBins([...bins, bin]); setPage(1)
+  }
   const openTransfer = (item: ProductItem) => { const currentPhysical = item.warehouseStock?.find((row) => row.isPhysical !== false && row.inventorySourceType !== "supplier_feed")?.warehouseId || ""; setTransferItem(item); setFromWarehouseId(currentPhysical); setToWarehouseId(physicalWarehouses.find((row) => row.id !== currentPhysical)?.id || ""); setTransferQty("1") }
   async function transfer() {
     if (!transferItem) return
@@ -2617,26 +2712,27 @@ export function InventoryWorkspace() {
       await api(`/api/inventory/${encodeURIComponent(transferItem.id || transferItem.sku || "")}/transfers`, { method: "POST", body: JSON.stringify({ fromWarehouseId, toWarehouseId, qty: Number(transferQty) }) })
       toast.success("Inventory transferred.")
       setTransferItem(null)
-      void load(page)
+      refresh()
     } catch (error) { toast.error(error instanceof Error ? error.message : "Unable to transfer inventory.") } finally { setTransferBusy(false) }
   }
   const lowRows = rows.filter((item) => Number(item.reorderPoint || 0) > 0 && Number(item.available ?? Number(item.qty || 0) - Number(item.reserved || 0)) <= Number(item.reorderPoint || 0))
-  const inventoryScope = filters.inventoryScope || "all"
+  const inventoryScope = bins.length ? "physical" : filters.inventoryScope || "physical"
+  const showSupplierStock = inventoryScope !== "physical"
   const setInventoryScope = (value: string) => {
-    const next = { ...filters }
-    if (value === "all") delete next.inventoryScope
-    else next.inventoryScope = value
+    const next: Record<string, string> = { ...filters, inventoryScope: value }
     const selectedWarehouse = warehouses.find((warehouse) => warehouse.id === next.warehouse)
     if (selectedWarehouse) {
       const physical = selectedWarehouse.isPhysical !== false && selectedWarehouse.inventorySourceType !== "supplier_feed"
       if ((value === "physical" && !physical) || (value === "supplier_feed" && physical)) delete next.warehouse
     }
-    setFilters(next)
-    void load(1, next)
+    if (value !== "physical") setBins([])
+    setFilters(next); setPage(1)
   }
 
-  return <div className="grid gap-5">
-    <PageHeader eyebrow="Catalog" title="Inventory" description="On-hand, reserved, available, replenishable, and warehouse stock for approved products." action={<Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>{loading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />} Refresh</Button>} />
+  const summaryValue = (value: number | undefined, format = numberLabel) => summaryLoading ? "Loading" : summary ? format(value) : "-"
+  const exportUrl = `/api/inventory/export.csv?${inventoryWorkspaceParams(appliedQuery, filters, bins)}`
+  return <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5">
+    <PageHeader eyebrow="Catalog" title="Inventory" description="On-hand, reserved, available, replenishable, and warehouse stock for approved products." action={<Button variant="outline" size="sm" onClick={refresh} disabled={loading}>{loading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />} Refresh</Button>} />
     <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border bg-card px-3 py-2.5">
       <div>
         <p className="text-sm font-medium">Stock source</p>
@@ -2651,26 +2747,27 @@ export function InventoryWorkspace() {
         </SelectContent>
       </Select>
     </div>
-    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-6">
-      <Detail label="Matching SKUs" value={summaryLoading && !summary ? "Loading" : numberLabel(summary?.skuCount)} />
-      <Detail label="Physical owned" value={summaryLoading && !summary ? "Loading" : numberLabel(summary?.physicalOnHand)} />
-      <Detail label="Physical available" value={summaryLoading && !summary ? "Loading" : numberLabel(summary?.physicalAvailable)} />
-      <Detail label="Supplier available" value={summaryLoading && !summary ? "Loading" : numberLabel(summary?.supplierAvailable)} />
-      <Detail label="Combined availability" value={summaryLoading && !summary ? "Loading" : numberLabel(summary?.combinedAvailable)} />
-      <Detail label="Physical inventory value" value={summaryLoading && !summary ? "Loading" : moneyLabel(summary?.physicalValue)} />
+    <div className={showSupplierStock ? "grid gap-3 sm:grid-cols-2 xl:grid-cols-6" : "grid gap-3 sm:grid-cols-2 xl:grid-cols-4"}>
+      <Detail label="Matching SKUs" value={summaryValue(summary?.skuCount)} />
+      <Detail label="Physical owned" value={summaryValue(summary?.physicalOnHand)} />
+      <Detail label="Physical available" value={summaryValue(summary?.physicalAvailable)} />
+      {showSupplierStock && <Detail label="Supplier available" value={summaryValue(summary?.supplierAvailable)} />}
+      {showSupplierStock && <Detail label="Combined availability" value={summaryValue(summary?.combinedAvailable)} />}
+      <Detail label="Physical inventory value" value={summaryValue(summary?.physicalValue, moneyLabel)} />
     </div>
     <p className="text-xs text-muted-foreground">Supplier availability is sourcing capacity, not warehouse-owned inventory. Physical value uses owned on-hand quantity and the current catalog unit cost.{Number(summary?.missingCostSkuCount || 0) > 0 ? ` ${numberLabel(summary?.missingCostSkuCount)} stocked SKU${Number(summary?.missingCostSkuCount || 0) === 1 ? " is" : "s are"} missing cost.` : ""}</p>
-    <Tabs value={tab} onValueChange={setTab}>
+    <Tabs className="min-w-0" value={tab} onValueChange={setTab}>
       <div className="overflow-x-auto rounded-md border bg-card p-1"><TabsList className="h-auto min-w-max justify-start bg-transparent p-0"><TabsTrigger value="inventory" className="text-xs">Inventory</TabsTrigger><TabsTrigger value="replenishment" className="text-xs">Replenishment</TabsTrigger><TabsTrigger value="warehouses" className="text-xs">Warehouses ({warehouses.length})</TabsTrigger><TabsTrigger value="exports" className="text-xs">Exports</TabsTrigger></TabsList></div>
-      <TabsContent value="inventory" className="mt-5">
-        <Card>
+      <TabsContent value="inventory" className="mt-5 min-w-0">
+        <Card className="min-w-0">
           <CardHeader className="gap-3 border-b">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
                 <div className="relative">
                   <Search className="absolute left-2 top-2.5 size-4 text-muted-foreground" />
-                  <Input className="w-80 max-w-[75vw] pl-8" placeholder="Search SKU, title, supplier" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void load(1) }} />
+                  <Input className="w-80 max-w-[75vw] pl-8" aria-label="Search inventory" placeholder="Search SKU, title, supplier" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { setPage(1); setAppliedQuery(query.trim()) } }} />
                 </div>
+                <InventoryLocationPicker locations={warehouses} warehouseId={filters.warehouse || ""} bins={bins} onWarehouse={openLocationStock} onBin={toggleBin} />
                 <Select value={filters.inventoryAvailability || "all"} onValueChange={(value) => setFilter("inventoryAvailability", value === "all" ? "" : value)}>
                   <SelectTrigger className="w-40"><SelectValue placeholder="Availability" /></SelectTrigger>
                   <SelectContent><SelectItem value="all">All availability</SelectItem><SelectItem value="in-stock">In stock</SelectItem><SelectItem value="out-of-stock">Out of stock</SelectItem><SelectItem value="negative">Negative</SelectItem></SelectContent>
@@ -2683,35 +2780,34 @@ export function InventoryWorkspace() {
                   <SelectTrigger className="w-40"><SelectValue placeholder="Replenishable" /></SelectTrigger>
                   <SelectContent><SelectItem value="all">All products</SelectItem><SelectItem value="true">Replenishable</SelectItem><SelectItem value="false">Not replenishable</SelectItem></SelectContent>
                 </Select>
-                <Select value={filters.warehouse || "all"} onValueChange={(value) => setFilter("warehouse", value === "all" ? "" : value)}>
-                  <SelectTrigger className="w-48"><SelectValue placeholder="Warehouse" /></SelectTrigger>
-                  <SelectContent><SelectItem value="all">All warehouses</SelectItem>{warehouses.map((warehouse) => <SelectItem key={warehouse.id} value={warehouse.id || ""}>{warehouse.name || warehouse.id}</SelectItem>)}</SelectContent>
-                </Select>
-                <Button size="sm" variant="ghost" onClick={() => { setQuery(""); setFilters({}); void load(1, {}, "") }}>Clear</Button>
+                <Button size="sm" variant="ghost" onClick={() => openLocationStock()}>Clear</Button>
               </div>
               <Button asChild size="sm" variant="outline">
-                <a href={`/api/inventory/export.csv?${new URLSearchParams({ q: query, ...filters })}`}><FileDown className="size-4" /> Export results</a>
+                <a href={exportUrl}><FileDown className="size-4" /> Export results</a>
               </Button>
             </div>
-            <div className="flex flex-wrap gap-2 text-xs">{filterBadge("inventoryAvailability", "Availability")}{filterBadge("lowStock", "Low stock")}{filterBadge("replenishable", "Replenishable")}{filterBadge("warehouse", "Warehouse")}</div>
+            <div className="flex flex-wrap gap-2 text-xs">{filterBadge("inventoryAvailability", "Availability")}{filterBadge("lowStock", "Low stock")}{filterBadge("replenishable", "Replenishable")}{filterBadge("warehouse", "Warehouse", selectedWarehouse?.name)}{bins.map((bin) => {
+              const separator = bin.indexOf(":");
+              const code = bin.slice(separator + 1);
+              const warehouse = warehouses.find((location) => location.id === bin.slice(0, separator))?.name;
+              return <Badge key={bin} variant="outline" className="max-w-full gap-1 whitespace-normal break-all">{code}{warehouse ? ` / ${warehouse}` : ""}<button onClick={() => toggleBin(bin)} aria-label={`Remove bin ${code}${warehouse ? ` from ${warehouse}` : ""}`}><X className="size-3" /></button></Badge>;
+            })}</div>
           </CardHeader>
-          <CardContent className="p-0">
+          <CardContent className="min-w-0 p-0">
             {loading ? <div className="grid gap-2 p-4"><Skeleton className="h-12" /><Skeleton className="h-12" /><Skeleton className="h-12" /></div> : <div className="overflow-x-auto">
               <Table>
-                <TableHeader><TableRow><TableHead className="min-w-64">SKU / product</TableHead><TableHead>Physical owned</TableHead><TableHead>Reserved</TableHead><TableHead>Physical available</TableHead><TableHead>Supplier available</TableHead><TableHead>Combined</TableHead><TableHead className="min-w-44">Warehouse ownership</TableHead><TableHead>Unit cost</TableHead><TableHead>Owned value</TableHead><TableHead className="min-w-28">Last sold</TableHead><TableHead>State</TableHead><TableHead /></TableRow></TableHeader>
+                <TableHeader><TableRow><TableHead className="min-w-64">SKU / product</TableHead><TableHead>Physical owned</TableHead><TableHead>Reserved</TableHead><TableHead>Physical available</TableHead>{showSupplierStock && <><TableHead>Supplier available</TableHead><TableHead>Combined</TableHead></>}<TableHead className="min-w-44">Warehouse / recorded bin</TableHead><TableHead>Unit cost</TableHead><TableHead>Owned value</TableHead><TableHead className="min-w-28">Last sold</TableHead><TableHead>State</TableHead><TableHead /></TableRow></TableHeader>
                 <TableBody>
                   {rows.map((item) => {
                     const ownership = inventoryOwnership(item, selectedWarehouse)
                     const low = Number(item.reorderPoint || 0) > 0 && ownership.physicalAvailable <= Number(item.reorderPoint || 0)
-                    const warehouseNames = ownership.physicalRows.map((row) => row.warehouseName || row.warehouseId || "Warehouse")
                     return <TableRow key={item.id || item.sku}>
                       <TableCell className="min-w-64"><a className="font-medium hover:underline" href={`/inventory/${encodeURIComponent(item.sku || "")}`}>{item.sku}</a><p className="max-w-72 truncate text-xs text-muted-foreground">{item.marketplaceTitle || item.title || "Untitled product"}</p></TableCell>
                       <TableCell className="font-medium tabular-nums">{numberLabel(ownership.physicalOnHand)}</TableCell>
                       <TableCell className="tabular-nums">{numberLabel(ownership.physicalReserved)}</TableCell>
                       <TableCell className={ownership.physicalAvailable <= 0 ? "font-medium tabular-nums text-destructive" : "font-medium tabular-nums"}>{numberLabel(ownership.physicalAvailable)}</TableCell>
-                      <TableCell><p className="font-medium tabular-nums text-amber-700 dark:text-amber-300">{numberLabel(ownership.supplierAvailable)}</p><p className="text-xs text-muted-foreground">Not owned</p></TableCell>
-                      <TableCell><p className="font-medium tabular-nums">{numberLabel(ownership.combinedAvailable)}</p><p className="text-xs text-muted-foreground">Network</p></TableCell>
-                      <TableCell><span title={ownership.physicalRows.map((row) => `${row.warehouseName || row.warehouseId}: ${numberLabel(row.qty)}`).join("\n")}>{ownership.physicalRows.length ? `${ownership.physicalRows.length} location${ownership.physicalRows.length === 1 ? "" : "s"}` : "No owned stock"}</span>{warehouseNames.length > 0 && <p className="max-w-44 truncate text-xs text-muted-foreground">{warehouseNames.join(", ")}</p>}</TableCell>
+                      {showSupplierStock && <><TableCell><p className="font-medium tabular-nums text-amber-700 dark:text-amber-300">{numberLabel(ownership.supplierAvailable)}</p><p className="text-xs text-muted-foreground">Not owned</p></TableCell><TableCell><p className="font-medium tabular-nums">{numberLabel(ownership.combinedAvailable)}</p><p className="text-xs text-muted-foreground">Network</p></TableCell></>}
+                      <TableCell className="max-w-60 whitespace-normal text-xs">{ownership.physicalRows.length ? ownership.physicalRows.map((row) => <p key={row.warehouseId} className="break-words">{row.warehouseName || row.warehouseId || "Warehouse"}{row.locationBin ? ` / ${row.locationBin}` : ""} <span className="text-muted-foreground">({numberLabel(row.qty)})</span></p>) : <span className="text-muted-foreground">No owned stock</span>}</TableCell>
                       <TableCell className="tabular-nums">{moneyLabel(item.cost)}</TableCell>
                       <TableCell className="font-medium tabular-nums">{moneyLabel(ownership.physicalValue)}</TableCell>
                       <TableCell className="whitespace-nowrap text-sm">{item.lastSoldAt ? new Date(item.lastSoldAt).toLocaleDateString() : <span className="text-muted-foreground">Never recorded</span>}</TableCell>
@@ -2719,7 +2815,7 @@ export function InventoryWorkspace() {
                       <TableCell><DropdownMenu><DropdownMenuTrigger asChild><Button size="icon" variant="ghost"><MoreHorizontal className="size-4" /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem disabled={!ownership.physicalRows.length} onClick={() => openTransfer(item)}>Transfer stock</DropdownMenuItem><DropdownMenuItem onClick={() => window.open(`/products/${encodeURIComponent(item.sku || "")}`, "_blank")}>Open product</DropdownMenuItem></DropdownMenuContent></DropdownMenu></TableCell>
                     </TableRow>
                   })}
-                  {!rows.length && <TableRow><TableCell colSpan={12} className="h-28 text-center text-muted-foreground">No inventory rows match these filters.</TableCell></TableRow>}
+                  {!rows.length && <TableRow><TableCell colSpan={showSupplierStock ? 12 : 10} className="h-28 text-center text-muted-foreground">No inventory rows match these filters.</TableCell></TableRow>}
                 </TableBody>
               </Table>
             </div>}
@@ -2727,16 +2823,16 @@ export function InventoryWorkspace() {
           <div className="flex flex-wrap items-center justify-between gap-3 border-t p-3 text-sm text-muted-foreground">
             <span>Showing {numberLabel(rows.length)} of {summary ? numberLabel(summary.skuCount) : "matching"} products | Page {page}</span>
             <div className="flex items-center gap-2">
-              <Select value={String(pageSize)} onValueChange={(value) => { setPageSize(Number(value)); void load(1) }}><SelectTrigger className="h-8 w-20"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="25">25</SelectItem><SelectItem value="50">50</SelectItem><SelectItem value="100">100</SelectItem></SelectContent></Select>
-              <Button size="sm" variant="outline" disabled={page <= 1 || loading} onClick={() => void load(page - 1)}>Previous</Button>
-              <Button size="sm" variant="outline" disabled={!hasMore || loading} onClick={() => void load(page + 1)}>Next</Button>
+              <Select value={String(pageSize)} onValueChange={(value) => { setPageSize(Number(value)); setPage(1) }}><SelectTrigger className="h-8 w-20" aria-label="Inventory page size"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="25">25</SelectItem><SelectItem value="50">50</SelectItem><SelectItem value="100">100</SelectItem></SelectContent></Select>
+              <Button size="sm" variant="outline" disabled={page <= 1 || loading} onClick={() => setPage(page - 1)}>Previous</Button>
+              <Button size="sm" variant="outline" disabled={!hasMore || loading} onClick={() => setPage(page + 1)}>Next</Button>
             </div>
           </div>
         </Card>
       </TabsContent>
       <TabsContent value="replenishment" className="mt-5"><Card><CardHeader><CardTitle className="text-sm">Low-stock queue</CardTitle><CardDescription>Products where available quantity is at or below the reorder point. Use the inventory filters to narrow this queue by warehouse or supplier.</CardDescription></CardHeader><CardContent><div className="flex flex-wrap gap-2"><Button size="sm" onClick={() => { setTab("inventory"); setFilter("lowStock", "true") }}>Open low-stock inventory</Button><Badge variant="outline">{numberLabel(lowRows.length)} on this page need review</Badge></div></CardContent></Card></TabsContent>
-      <TabsContent value="warehouses" className="mt-5"><Card><CardHeader><CardTitle className="text-sm">Inventory locations and bins</CardTitle><CardDescription>Physical warehouses support receiving, audits, allocations, and transfers. DataWarehouse is a virtual supplier-feed location and cannot be used for physical operations.</CardDescription></CardHeader><CardContent className="p-0"><Table><TableHeader><TableRow><TableHead>Location</TableHead><TableHead>Type</TableHead><TableHead>Code</TableHead><TableHead>Bins</TableHead><TableHead /></TableRow></TableHeader><TableBody>{warehouses.map((warehouse) => { const physical = warehouse.isPhysical !== false && warehouse.inventorySourceType !== "supplier_feed"; return <TableRow key={warehouse.id}><TableCell className="font-medium">{warehouse.name || "Unnamed location"}</TableCell><TableCell><Badge variant="outline" className={physical ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"}>{physical ? "Physical warehouse" : "Supplier feed"}</Badge></TableCell><TableCell>{warehouse.code || "-"}</TableCell><TableCell>{Array.isArray(warehouse.bins) ? warehouse.bins.length : 0}</TableCell><TableCell><Button size="sm" variant="outline" onClick={() => { setTab("inventory"); setFilter("warehouse", warehouse.id || "") }}>View stock</Button></TableCell></TableRow> })}{!warehouses.length && <TableRow><TableCell colSpan={5} className="h-24 text-center text-muted-foreground">No inventory locations are configured.</TableCell></TableRow>}</TableBody></Table></CardContent></Card></TabsContent>
-      <TabsContent value="exports" className="mt-5"><Card><CardHeader><CardTitle className="text-sm">Inventory export</CardTitle><CardDescription>Download every product matching the current filters as a CSV, including available quantity, reorder point, supplier, and replenishable state.</CardDescription></CardHeader><CardContent><Button asChild variant="outline"><a href={`/api/inventory/export.csv?${new URLSearchParams({ q: query, ...filters })}`}><FileDown className="size-4" /> Download CSV</a></Button></CardContent></Card></TabsContent>
+      <TabsContent value="warehouses" className="mt-5"><Card><CardHeader><CardTitle className="text-sm">Inventory locations and bins</CardTitle><CardDescription>Physical warehouses support receiving, audits, allocations, and transfers. DataWarehouse is a virtual supplier-feed location and cannot be used for physical operations.</CardDescription></CardHeader><CardContent className="p-0"><Table><TableHeader><TableRow><TableHead>Location</TableHead><TableHead>Type</TableHead><TableHead>Code</TableHead><TableHead>Bins</TableHead><TableHead /></TableRow></TableHeader><TableBody>{warehouses.map((warehouse) => { const physical = warehouse.isPhysical !== false && warehouse.inventorySourceType !== "supplier_feed"; return <TableRow key={warehouse.id}><TableCell className="font-medium">{warehouse.name || "Unnamed location"}</TableCell><TableCell><Badge variant="outline" className={physical ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"}>{physical ? "Physical warehouse" : "Supplier feed"}</Badge></TableCell><TableCell>{warehouse.code || "-"}</TableCell><TableCell>{Array.isArray(warehouse.bins) ? warehouse.bins.length : 0}</TableCell><TableCell><Button size="sm" variant="outline" onClick={() => openLocationStock(warehouse.id)}>View stock</Button></TableCell></TableRow> })}{!warehouses.length && <TableRow><TableCell colSpan={5} className="h-24 text-center text-muted-foreground">No inventory locations are configured.</TableCell></TableRow>}</TableBody></Table></CardContent></Card></TabsContent>
+      <TabsContent value="exports" className="mt-5"><Card><CardHeader><CardTitle className="text-sm">Inventory export</CardTitle><CardDescription>Download every product matching the current filters as a CSV, including available quantity, reorder point, supplier, and replenishable state.</CardDescription></CardHeader><CardContent><Button asChild variant="outline"><a href={exportUrl}><FileDown className="size-4" /> Download CSV</a></Button></CardContent></Card></TabsContent>
     </Tabs>
     <Dialog open={Boolean(transferItem)} onOpenChange={(open) => !open && setTransferItem(null)}><DialogContent><DialogHeader><DialogTitle>Transfer physical inventory</DialogTitle><DialogDescription>{transferItem?.sku} {transferItem?.title ? `- ${transferItem.title}` : ""}. Supplier-feed availability is not transferable.</DialogDescription></DialogHeader><div className="grid gap-4"><div className="grid gap-1"><Label>From warehouse</Label><Select value={fromWarehouseId} onValueChange={setFromWarehouseId}><SelectTrigger><SelectValue placeholder="Choose source" /></SelectTrigger><SelectContent>{physicalWarehouses.map((warehouse) => <SelectItem key={warehouse.id} value={warehouse.id || ""}>{warehouse.name || warehouse.id}</SelectItem>)}</SelectContent></Select></div><div className="grid gap-1"><Label>To warehouse</Label><Select value={toWarehouseId} onValueChange={setToWarehouseId}><SelectTrigger><SelectValue placeholder="Choose destination" /></SelectTrigger><SelectContent>{physicalWarehouses.map((warehouse) => <SelectItem key={warehouse.id} value={warehouse.id || ""}>{warehouse.name || warehouse.id}</SelectItem>)}</SelectContent></Select></div><div className="grid gap-1"><Label>Quantity</Label><Input type="number" min="1" value={transferQty} onChange={(event) => setTransferQty(event.target.value)} /></div></div><DialogFooter><Button variant="outline" onClick={() => setTransferItem(null)}>Cancel</Button><Button disabled={transferBusy || !fromWarehouseId || !toWarehouseId || fromWarehouseId === toWarehouseId || Number(transferQty) <= 0} onClick={() => void transfer()}>{transferBusy && <Loader2 className="size-4 animate-spin" />} Transfer</Button></DialogFooter></DialogContent></Dialog>
   </div>
