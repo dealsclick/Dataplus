@@ -932,6 +932,14 @@ function WarehouseAuditPurchaseOrder({ audit }: { audit: Record<string, unknown>
   return <span className="break-words text-muted-foreground">{String(audit.externalPurchaseOrderNumber || "-")}</span>;
 }
 
+function WarehouseAuditReceivedBins({ audit }: { audit: Record<string, unknown> }) {
+  const bins = Array.isArray(audit.receivedBins) ? audit.receivedBins as string[] : [];
+  if (!bins.length) return <span className="text-muted-foreground">-</span>;
+  return <div className="flex flex-wrap gap-x-2 gap-y-1">{bins.map((bin) => (
+    <a key={bin} className="break-all font-medium text-primary hover:underline" href={`/inventory?${new URLSearchParams({ bin: `${String(audit.warehouseId || "")}:${bin}` })}`} title={`View stock in ${bin}`}>{bin}</a>
+  ))}</div>;
+}
+
 function WarehouseAuditHistory({ mobile = false }: { mobile?: boolean } = {}) {
   const initialSort = warehouseAuditQueryParam("auditSort");
   const [audits, setAudits] = useState<Array<Record<string, unknown>>>([])
@@ -1055,6 +1063,7 @@ function WarehouseAuditHistory({ mobile = false }: { mobile?: boolean } = {}) {
             <dl className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
               <div className="min-w-0"><dt className="text-xs text-muted-foreground">Location</dt><dd className="break-words">{String(audit.warehouseName || "-")}</dd></div>
               {Boolean(audit.linkedPurchaseOrderId || audit.linkedPurchaseOrderNumber || audit.externalPurchaseOrderNumber) && <div className="min-w-0"><dt className="text-xs text-muted-foreground">PO #</dt><dd><WarehouseAuditPurchaseOrder audit={audit} /></dd></div>}
+              {Array.isArray(audit.receivedBins) && audit.receivedBins.length > 0 && <div className="min-w-0"><dt className="text-xs text-muted-foreground">Received bin</dt><dd><WarehouseAuditReceivedBins audit={audit} /></dd></div>}
               {Boolean(audit.supplierName) && <div className="min-w-0"><dt className="text-xs text-muted-foreground">Supplier</dt><dd className="break-words">{String(audit.supplierName)}</dd></div>}
             </dl>
             <div className="flex items-center justify-between gap-2"><p className="min-w-0 text-xs"><span className="font-medium">{numberLabel(Number(audit.lineCount ?? 0))}</span> counted <span className="px-1 text-muted-foreground">·</span> <span className={Number(audit.unknownBarcodeCount || 0) ? "font-medium text-amber-700 dark:text-amber-300" : "text-muted-foreground"}>{numberLabel(Number(audit.unknownBarcodeCount || 0))} unknown</span></p>{auditActions(audit)}</div>
@@ -1064,11 +1073,12 @@ function WarehouseAuditHistory({ mobile = false }: { mobile?: boolean } = {}) {
         </div>
 
         <div className={cn("hidden overflow-x-auto", !mobile && "sm:block")}>
-          <Table><TableHeader><TableRow><TableHead>Audit</TableHead><TableHead>Type</TableHead><TableHead>Location</TableHead><TableHead>PO #</TableHead><TableHead>Supplier</TableHead><TableHead>Counter / reviewer</TableHead><TableHead>Status</TableHead><TableHead>Counted</TableHead><TableHead>Unknown</TableHead><TableHead>Started</TableHead><TableHead>Completed</TableHead><TableHead className="text-right">Action</TableHead></TableRow></TableHeader><TableBody>
+          <Table><TableHeader><TableRow><TableHead>Audit</TableHead><TableHead>Type</TableHead><TableHead>Location</TableHead><TableHead>Received bin</TableHead><TableHead>PO #</TableHead><TableHead>Supplier</TableHead><TableHead>Counter / reviewer</TableHead><TableHead>Status</TableHead><TableHead>Counted</TableHead><TableHead>Unknown</TableHead><TableHead>Started</TableHead><TableHead>Completed</TableHead><TableHead className="text-right">Action</TableHead></TableRow></TableHeader><TableBody>
             {sortedAudits.map((audit) => <TableRow key={String(audit.id)}>
               <TableCell><a className="font-medium text-primary hover:underline" href={auditHref(audit)}>{auditLabel(audit)}</a></TableCell>
               <TableCell className="min-w-36"><WarehouseAuditType audit={audit} /></TableCell>
               <TableCell className="min-w-32 max-w-52 whitespace-normal break-words">{String(audit.warehouseName || "-")}</TableCell>
+              <TableCell className="min-w-24 max-w-44 whitespace-normal"><WarehouseAuditReceivedBins audit={audit} /></TableCell>
               <TableCell className="min-w-24 max-w-44 whitespace-normal"><WarehouseAuditPurchaseOrder audit={audit} /></TableCell>
               <TableCell>{String(audit.supplierName || "-")}</TableCell>
               <TableCell><p>{String(audit.createdBy || "-")}</p><p className="text-xs text-muted-foreground">{String(audit.reviewer || "Unassigned")}</p></TableCell>
@@ -1079,7 +1089,7 @@ function WarehouseAuditHistory({ mobile = false }: { mobile?: boolean } = {}) {
               <TableCell>{audit.completedAt ? dateLabel(String(audit.completedAt)) : "-"}</TableCell>
               <TableCell className="text-right">{auditActions(audit)}</TableCell>
             </TableRow>)}
-            {!audits.length && <TableRow><TableCell colSpan={12} className="h-20 text-center text-muted-foreground">{loading ? "Loading audits..." : hasFilters ? "No audits match these filters." : "No warehouse audits have been created yet."}</TableCell></TableRow>}
+            {!audits.length && <TableRow><TableCell colSpan={13} className="h-20 text-center text-muted-foreground">{loading ? "Loading audits..." : hasFilters ? "No audits match these filters." : "No warehouse audits have been created yet."}</TableCell></TableRow>}
           </TableBody></Table>
         </div>
         {totalPages > 1 && <div className="flex items-center justify-between gap-3 border-t px-4 py-3"><p className="text-xs text-muted-foreground">Page {numberLabel(page)} of {numberLabel(totalPages)}</p><div className="flex gap-2"><Button size="sm" variant="outline" disabled={loading || page <= 1} onClick={() => setPage((current) => Math.max(1, current - 1))}>Previous</Button><Button size="sm" variant="outline" disabled={loading || page >= totalPages} onClick={() => setPage((current) => Math.min(totalPages, current + 1))}>Next</Button></div></div>}

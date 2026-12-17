@@ -1030,6 +1030,7 @@ export type ProductItem = CatalogItem & {
   physicalValue?: number
   physicalWarehouseCount?: number
   lastSoldAt?: string
+  lastReceivedAt?: string
   sourceCost?: number
   sellUnitCost?: number
   listPrice?: number
