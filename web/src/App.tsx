@@ -25,6 +25,7 @@ MoreHorizontal,
 PackageSearch,
 Pencil,
 Play,
+Printer,
 Puzzle,
 RefreshCw,
 RadioTower,
@@ -63,6 +64,7 @@ export { channelFilterLabel,marketplaceChannelKey } from "./lib/catalog-channel-
 export type { MarketplaceChannelKey } from "./lib/catalog-channel-utils"
 export { api,dateLabel,moneyLabel,numberLabel } from "./lib/client-api"
 
+const ShippingLabelsPage = lazy(() => import("./components/shipping-labels-page").then((module) => ({ default: module.ShippingLabelsPage })))
 const AccountingPage = lazy(() => import("./components/accounting-page").then((module) => ({ default: module.AccountingPage })))
 const CompaniesSettings = lazy(() => import("./components/companies-settings").then((module) => ({ default: module.CompaniesSettings })))
 const OrderImportsWorkspace = lazy(() => import("./components/order-imports-workspace").then((module) => ({ default: module.OrderImportsWorkspace })))
@@ -147,7 +149,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
 
-type AppView = "order-imports" | "order-review" | "accounting" | "shipping-disputes" | "sales-reports" | "shipping-reports" | "overview" | "jobs" | "job-detail" | "channels" | "catalog" | "inventory-reports" | "operations" | "customers" | "customer-detail" | "messages" | "warehouse" | "live-sessions" | "fulfillment" | "purchasing" | "po-detail" | "order-detail" | "return-detail" | "draft-detail" | "product-detail" | "inventory-detail" | "category-detail" | "vendors" | "brands" | "brand-detail" | "ai-chat" | "wiki" | "extensions" | "settings"
+type AppView = "shipping-labels" | "order-imports" | "order-review" | "accounting" | "shipping-disputes" | "sales-reports" | "shipping-reports" | "overview" | "jobs" | "job-detail" | "channels" | "catalog" | "inventory-reports" | "operations" | "customers" | "customer-detail" | "messages" | "warehouse" | "live-sessions" | "fulfillment" | "purchasing" | "po-detail" | "order-detail" | "return-detail" | "draft-detail" | "product-detail" | "inventory-detail" | "category-detail" | "vendors" | "brands" | "brand-detail" | "ai-chat" | "wiki" | "extensions" | "settings"
 
 type FulfillmentRateRefreshItem = {
   orderId: string
@@ -1535,6 +1537,7 @@ const navGroups: Array<{ label: string; items: NavigationItem[] }> = [
     items: [
       { id: "operations", label: "Orders", icon: ShoppingBag },
       { id: "fulfillment", label: "Fulfillment", icon: Truck },
+      { id: "shipping-labels", label: "Labels", icon: Printer },
       { id: "purchasing", label: "Purchasing", icon: Archive },
       { id: "warehouse", label: "Warehouse", icon: Warehouse },
       { id: "live-sessions", label: "Live Sessions", icon: RadioTower },
@@ -1617,6 +1620,7 @@ const purchasingSidebarItems: Array<{ label: string; path: string; icon: React.C
 
 
 const viewPaths: Record<AppView, string> = {
+  "shipping-labels": "/shipping-labels",
   "order-imports": "/orders/tools",
   "order-review": "/orders/data-review",
   accounting: "/accounting",
@@ -1655,6 +1659,7 @@ const viewPaths: Record<AppView, string> = {
 
 function viewFromPath(pathname = "/"): AppView {
   const path = pathname.replace(/\/+$/, "") || "/"
+  if (path === "/shipping-labels") return "shipping-labels"
   if (path === "/orders/tools" || path === "/orders/imports") return "order-imports"
   if (path === "/accounting") return "accounting"
   if (path === "/accounting/shipping-disputes") return "shipping-disputes"
@@ -1758,6 +1763,7 @@ export function orderHref(order: Record<string, unknown> = {}) {
 }
 
 const viewPermissionArea: Record<AppView, string> = {
+  "shipping-labels": "fulfillment.shipping",
   "order-imports": "orders",
   "order-review": "orders",
   accounting: "orders.accounting",
@@ -2326,10 +2332,11 @@ function WarehouseApkInstallMenuItem() {
 
 function App({ companySettings = false, orderTools = false }: { companySettings?: boolean; orderTools?: boolean }) {
   const warehouseMobile = window.location.pathname === "/warehouse/mobile" || window.location.pathname.startsWith("/warehouse/mobile/")
-  const companyOnly = companySettings || orderTools || warehouseMobile
   const { resolvedTheme, setTheme } = useTheme()
   const [colorblindMode, setColorblindMode] = useState(() => window.localStorage.getItem("dataplus:color-vision") === "colorblind")
   const [view, setView] = useState<AppView>(() => viewFromPath(window.location.pathname))
+  const labelsOnly = view === "shipping-labels"
+  const companyOnly = companySettings || orderTools || warehouseMobile || labelsOnly
   const [state, setState] = useState<LiteState>({})
   const [auth, setAuth] = useState<AuthSession>({})
   const [authLoading, setAuthLoading] = useState(true)
@@ -2570,7 +2577,7 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
   }
 
   async function refreshData({ quiet = false } = {}) {
-    if (companySettings || orderTools) { setLoading(false); return }
+    if (companySettings || orderTools || labelsOnly) { setLoading(false); return }
     if (quiet && (document.hidden || workspaceRefreshPendingRef.current)) return
     // Order details own their data lifecycle. Loading the global shell state here
     // competes with the order query and repeats every minute without feeding this page.
@@ -2825,16 +2832,16 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
 
   useEffect(() => {
     if (!auth.authenticated) return
-    if (companySettings || orderTools) { setLoading(false); return }
+    if (companySettings || orderTools || labelsOnly) { setLoading(false); return }
     refreshData()
     // Poll only the compact version/health summary. Changed references reload
     // independently, while operational pages continue to own their data.
     const timer = window.setInterval(() => { void refreshAppSummary() }, 30_000)
     return () => window.clearInterval(timer)
-  }, [auth.authenticated, companySettings, orderTools])
+  }, [auth.authenticated, companySettings, orderTools, labelsOnly])
 
   useEffect(() => {
-    if (!auth.authenticated || companySettings || orderTools || !workspaceLoadedRef.current) return
+    if (!auth.authenticated || companySettings || orderTools || labelsOnly || !workspaceLoadedRef.current) return
     void loadWorkspaceReferences(view).catch((error) => {
       toast.error(error instanceof Error ? error.message : "Unable to load workspace references.")
     })
@@ -2847,7 +2854,7 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
 
   useEffect(() => {
     if (!authUser || warehouseMobile || userCanView(authUser, view)) return
-    const fallback = (["overview", "operations", "catalog", "warehouse", "purchasing", "fulfillment", "channels", "jobs", "settings"] as AppView[]).find((candidate) => userCanView(authUser, candidate)) || "overview"
+    const fallback = (["overview", "operations", "catalog", "warehouse", "purchasing", "fulfillment", "shipping-labels", "channels", "jobs", "settings"] as AppView[]).find((candidate) => userCanView(authUser, candidate)) || "overview"
     navigateTo(fallback)
   }, [authUser, view])
 
@@ -2939,6 +2946,7 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
     { label: "Sales reports", view: "sales-reports" as AppView, path: "/reports/sales" },
     { label: "Shipping report", view: "shipping-reports" as AppView, path: "/reports/shipping" },
     { label: "Fulfillment", view: "fulfillment" as AppView, path: "/fulfillment" },
+    { label: "Labels", view: "shipping-labels" as AppView, path: "/shipping-labels" },
     { label: "Shipping batches", view: "fulfillment" as AppView, path: "/fulfillment/batches" },
     { label: "Purchasing", view: "purchasing" as AppView, path: "/purchasing" },
     { label: "Supplier PO reconciliation", view: "purchasing" as AppView, path: "/purchasing/reconciliation" },
@@ -3165,7 +3173,7 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
                 </Button>
                 <MentionCenter />
                 <NotificationCenter />
-                <Button variant="outline" size="sm" className={cn("hidden", productDetail ? "md:inline-flex" : "sm:inline-flex")} onClick={() => refreshData()} disabled={refreshing}>
+                <Button variant="outline" size="sm" className={cn("hidden", productDetail ? "md:inline-flex" : "sm:inline-flex")} onClick={() => labelsOnly ? window.dispatchEvent(new Event("shipping-labels-refresh")) : refreshData()} disabled={refreshing}>
                   {refreshing ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
                   {refreshing ? "Refreshing" : "Refresh"}
                 </Button>
@@ -3296,6 +3304,7 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
                 {view === "warehouse" && <WarehouseWorkspace warehouses={state.warehouses || []} canShareAuditExports={userCan(authUser, "warehouse", "admin")} />}
                 {view === "live-sessions" && <LiveSessionsRoute warehouses={state.warehouses || []} operatorName={authUser.name || authUser.username || "Warehouse user"} />}
                 {view === "fulfillment" && (/^\/fulfillment\/batches\/[^/]+\/?$/.test(window.location.pathname) ? <ShippingBatchDetailPage /> : window.location.pathname.replace(/\/+$/, "") === "/fulfillment/batches" ? <ShippingBatchesPage /> : <FulfillmentPage />)}
+                {view === "shipping-labels" && <ShippingLabelsPage />}
                 {view === "purchasing" && <PurchasingRouter operatorName={authUser.name || authUser.username || "Buyer"} />}
                 {view === "po-detail" && <PurchaseOrderDetailPage operatorName={authUser.name || authUser.username || "Buyer"} />}
                 {view === "order-detail" && <OrderDetailWorkspace />}
@@ -3362,7 +3371,7 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
                   <Button variant="ghost" className="h-11 justify-start" onClick={() => { setTheme(resolvedTheme === "dark" ? "light" : "dark"); setMobileMenuOpen(false) }}>{resolvedTheme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}{resolvedTheme === "dark" ? "Light mode" : "Dark mode"}</Button>
                   <Button variant={colorblindMode ? "secondary" : "ghost"} className="h-11 justify-start" aria-pressed={colorblindMode} onClick={() => updateColorblindMode(!colorblindMode)}><Accessibility className="size-4" />Colorblind colors</Button>
                   <Button variant="ghost" className="h-11 justify-start" onClick={() => { setMobileMenuOpen(false); setPasswordOpen(true) }}><LockKeyhole className="size-4" />Password</Button>
-                  <Button variant="ghost" className="h-11 justify-start" disabled={refreshing} onClick={() => { setMobileMenuOpen(false); void refreshData() }}>{refreshing ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}{refreshing ? "Refreshing" : "Refresh"}</Button>
+                  <Button variant="ghost" className="h-11 justify-start" disabled={refreshing} onClick={() => { setMobileMenuOpen(false); if (labelsOnly) window.dispatchEvent(new Event("shipping-labels-refresh")); else void refreshData() }}>{refreshing ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}{refreshing ? "Refreshing" : "Refresh"}</Button>
                   <Button variant="ghost" className="col-span-2 h-11 justify-start text-destructive hover:text-destructive" onClick={() => void signOut()}><UnlockKeyhole className="size-4" />Sign out</Button>
                 </div>
               </div>

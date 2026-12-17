@@ -21,6 +21,8 @@ const channelOAuthState = require("./lib/channel-oauth-state");
 const ftp = require("basic-ftp");
 const { XMLParser, XMLBuilder } = require("fast-xml-parser");
 const postgres = require("./db");
+const { createLabelStore, createStandaloneLabels } = require("./lib/standalone-labels");
+const { createStandaloneLabelsHttp, createVeeqoLabelRequest } = require("./lib/standalone-labels-http");
 const { brandKey, readRegistry, createBrandService } = require("./lib/catalog-brand-aliases");
 let operationalBrandService;
 function brandService() {
@@ -279,6 +281,37 @@ const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, "public");
 const WEB_DIST_DIR = path.join(ROOT, "web", "dist");
 const DATA_DIR = path.join(ROOT, "data");
+const standaloneLabelStore = createLabelStore({ getPool: () => postgres.getPool(), directory: path.join(DATA_DIR, "shipping-labels", LEGACY_TENANT, LEGACY_COMPANY) });
+async function standaloneLabelContext() {
+  const settings = postgres.isPostgresEnabled()
+    ? normalizeSystemSettings(await postgres.readStateField("systemSettings") || {})
+    : readSystemSettingsStore(dbCache.data?.systemSettings || {});
+  return { settings, config: veeqoConfig(settings) };
+}
+const standaloneLabels = createStandaloneLabels({
+  store: standaloneLabelStore, context: standaloneLabelContext, request: createVeeqoLabelRequest(veeqoConfig),
+  audit(event) {
+    appendChannelApiLog({ channel: "Veeqo", transport: "HTTP", method: event.method || "POST", path: event.path || "/api/shipping-labels", operation: `Standalone label ${event.action}`, statusCode: ["failed", "needs_review"].includes(event.action) ? 207 : 200, ok: !["failed", "needs_review"].includes(event.action), entityType: "shipping_label", entityId: event.id, actor: event.actor || "", message: event.message });
+  }
+});
+const standaloneLabelsHttp = createStandaloneLabelsHttp({
+  service: standaloneLabels, store: standaloneLabelStore, parseBody, sendJson, can: userCan,
+  async defaults() {
+    const { settings, config } = await standaloneLabelContext();
+    const warehouses = postgres.isPostgresEnabled() ? await postgres.readStateField("warehouses") || [] : readDbLiteFast().warehouses || [];
+    const fromRateAddress = (warehouse = {}) => {
+      const a = shipFromAddressForRates(settings, warehouse);
+      return { name: a.name, company: a.company, line1: a.line1, line2: a.line2, city: a.town, state: a.county, postalCode: a.postcode, country: a.country_code, phone: a.phone, email: a.email };
+    };
+    const physicalWarehouses = warehouses.filter(row => row.active !== false && row.status !== "inactive" && row.isPhysical === true);
+    const warehouseId = defaultShipFromWarehouseId({ warehouses: physicalWarehouses }, settings);
+    return { provider: { name: "Veeqo", enabled: config.enabled, connected: Boolean(config.apiKey || config.accessToken), settingsUrl: "/settings?tab=fulfillment" },
+      from: fromRateAddress(physicalWarehouses.find(row => row.id === warehouseId)),
+      warehouses: physicalWarehouses.map(row => ({ id: row.id, name: row.name, address: fromRateAddress(row) })),
+      packagePresets: normalizeShippingPackagePresets(settings.shippingPackagePresets),
+      defaultWeightUnit: settings.fulfillmentDefaultWeightUnit || "lb", defaultDimensionUnit: settings.fulfillmentDefaultDimensionUnit || "in" };
+  }
+});
 const carrierCredentials = createCarrierCredentials({ directory: DATA_DIR });
 const ECHOSYNC_WEBHOOK_FILE = path.join(DATA_DIR, "echosync-webhook-events.ndjson");
 const echoSyncWebhookIds = new Set();
@@ -7044,6 +7077,7 @@ function authAreaForPath(pathname = "") {
 function authRequirementForRequest(req, url, parts = []) {
   const pathname = url.pathname || "";
   const method = req.method || "GET";
+  if (/^\/api\/shipping-labels(?:\/|$)/.test(pathname)) return { area: "fulfillment.shipping", action: method === "GET" ? "view" : "labels" };
   if (pathname.startsWith("/api/brands/aliases")) return { area: "brands.profiles", action: method === "GET" ? "view" : "edit" };
   if (/^\/api\/export-mappings\/(?:custom-export|[^/]+\/export)$/.test(pathname)
     && (method === "GET" || method === "POST")) return { area: "catalog.products", action: "export" };
@@ -61642,6 +61676,9 @@ async function handleApi(req, res) {
     if (!userCan(authUser, "catalog.products", permission)) return sendJson(res, 403, { error: `Catalog product ${permission} permission is required.` });
   }
   if (!changingOwnPassword && await catalogMasterHttp(req, res, url, authUser)) return;
+
+  // Standalone labels retain the LINQ company and operation permission guards above.
+  if (!changingOwnPassword && await standaloneLabelsHttp(req, res, url, authUser)) return;
 
   if (!changingOwnPassword && req.method === "GET" && parts[0] === "api" && parts[1] === "inventory" && parts[3] === "channel-sync" && parts.length === 4 && postgres.isPostgresEnabled()) {
     if (!userCan(authUser, "catalog.products", "view")) return sendJson(res, 403, { error: "Catalog product view permission is required." });
