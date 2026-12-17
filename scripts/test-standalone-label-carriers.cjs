@@ -94,7 +94,7 @@ test('freight requires explicit per-shipment details and company access, then qu
   const shipment = { ...input(), providerIds: ['echosync'], freight: { class: '70', pallets: 2, residential: true } };
   const quote = await service.quote(user, shipment), rate = quote.rates[0];
   assert.equal(rate.provider, 'echosync'); assert.equal(rate.amount, 150); assert.match(rate.unavailableReason, /Freight quote only/);
-  assert.equal(calls[0].input.PalletQuantity, 2); assert.equal(calls[0].input.Items[0].NmfcClass, '70'); assert.equal(calls[0].input.DestinationType, 'RESIDENTIAL');
+  assert.equal(calls[0].input.PickUpDate, `${shipment.shipDate.slice(5, 7)}/${shipment.shipDate.slice(8, 10)}/${shipment.shipDate.slice(0, 4)}`); assert.equal(calls[0].input.PalletQuantity, 2); assert.equal(calls[0].input.Items[0].NmfcClass, '70'); assert.equal(calls[0].input.DestinationType, 'RESIDENTIAL');
   await assert.rejects(service.quote(user, { ...shipment, freight: { class: '', pallets: 2 } }), /freight class/);
   const denied = await fixture(t, { echoEnabled: false });
   await assert.rejects(denied.service.quote(user, shipment), /connected shipping/); assert.equal(denied.calls.length, 0);
