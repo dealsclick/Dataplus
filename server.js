@@ -282,30 +282,46 @@ const PUBLIC_DIR = path.join(ROOT, "public");
 const WEB_DIST_DIR = path.join(ROOT, "web", "dist");
 const DATA_DIR = path.join(ROOT, "data");
 const standaloneLabelStore = createLabelStore({ getPool: () => postgres.getPool(), directory: path.join(DATA_DIR, "shipping-labels", LEGACY_TENANT, LEGACY_COMPANY) });
-async function standaloneLabelContext() {
+const { createStandaloneLabelProviders, publicProviders: publicStandaloneLabelProviders } = require("./lib/standalone-label-providers");
+function standaloneVeeqoConfig(settings) {
+  const config = veeqoConfig(settings);
+  return { ...config, enabled: Boolean(config.apiKey || config.accessToken) };
+}
+async function standaloneLabelContext(user) {
   const settings = postgres.isPostgresEnabled()
     ? normalizeSystemSettings(await postgres.readStateField("systemSettings") || {})
     : readSystemSettingsStore(dbCache.data?.systemSettings || {});
-  return { settings, config: veeqoConfig(settings) };
+  const config = standaloneVeeqoConfig(settings);
+  let echoEnabled = true;
+  if (postgres.isPostgresEnabled()) {
+    const access = await companyStore.companyCarrierAccess(user, { tenantId: LEGACY_TENANT, companyId: LEGACY_COMPANY });
+    echoEnabled = access.some(row => row.id === "echosync" && row.enabled === true);
+  }
+  const providers = createStandaloneLabelProviders({ settings, config, request: createVeeqoLabelRequest(standaloneVeeqoConfig), ups: upsRating, usps: uspsApi, echo: echoSync, credentials: carrierCredentials, echoEnabled });
+  return { settings, config, providers };
 }
 const standaloneLabels = createStandaloneLabels({
-  store: standaloneLabelStore, context: standaloneLabelContext, request: createVeeqoLabelRequest(veeqoConfig),
+  store: standaloneLabelStore, context: standaloneLabelContext,
+  async beforePurchase() {
+    const gate = postgres.isPostgresEnabled() ? await postgres.readStateField("fulfillmentDeploymentGate") : null;
+    if (gate?.paused === true) throw Object.assign(new Error("Label purchases are briefly paused for a deployment. Please try again shortly."), { statusCode: 503 });
+  },
   audit(event) {
-    appendChannelApiLog({ channel: "Veeqo", transport: "HTTP", method: event.method || "POST", path: event.path || "/api/shipping-labels", operation: `Standalone label ${event.action}`, statusCode: ["failed", "needs_review"].includes(event.action) ? 207 : 200, ok: !["failed", "needs_review"].includes(event.action), entityType: "shipping_label", entityId: event.id, actor: event.actor || "", message: event.message });
+    appendChannelApiLog({ channel: event.provider || "Veeqo", transport: "HTTP", method: event.method || "POST", path: event.path || "/api/shipping-labels", operation: `Standalone label ${event.action}`, statusCode: ["failed", "needs_review"].includes(event.action) ? 207 : 200, ok: !["failed", "needs_review"].includes(event.action), entityType: "shipping_label", entityId: event.id, actor: event.actor || "", message: event.message });
   }
 });
 const standaloneLabelsHttp = createStandaloneLabelsHttp({
   service: standaloneLabels, store: standaloneLabelStore, parseBody, sendJson, can: userCan,
-  async defaults() {
-    const { settings, config } = await standaloneLabelContext();
+  async defaults(user) {
+    const { settings, providers } = await standaloneLabelContext(user);
     const warehouses = postgres.isPostgresEnabled() ? await postgres.readStateField("warehouses") || [] : readDbLiteFast().warehouses || [];
     const fromRateAddress = (warehouse = {}) => {
       const a = shipFromAddressForRates(settings, warehouse);
-      return { name: a.name, company: a.company, line1: a.line1, line2: a.line2, city: a.town, state: a.county, postalCode: a.postcode, country: a.country_code, phone: a.phone, email: a.email };
+      return { name: a.name, company: a.company, line1: a.line1, line2: a.line2, city: a.town, state: upsRating.stateProvinceCode(a.county, a.country_code), postalCode: a.postcode, country: upsRating.countryCode(a.country_code), phone: a.phone, email: a.email };
     };
     const physicalWarehouses = warehouses.filter(row => row.active !== false && row.status !== "inactive" && row.isPhysical === true);
     const warehouseId = defaultShipFromWarehouseId({ warehouses: physicalWarehouses }, settings);
-    return { provider: { name: "Veeqo", enabled: config.enabled, connected: Boolean(config.apiKey || config.accessToken), settingsUrl: "/settings?tab=fulfillment" },
+    return { providers: publicStandaloneLabelProviders(providers),
       from: fromRateAddress(physicalWarehouses.find(row => row.id === warehouseId)),
       warehouses: physicalWarehouses.map(row => ({ id: row.id, name: row.name, address: fromRateAddress(row) })),
       packagePresets: normalizeShippingPackagePresets(settings.shippingPackagePresets),

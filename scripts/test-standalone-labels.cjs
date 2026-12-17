@@ -41,7 +41,8 @@ test('official quotes preserve string totals, shared booking identity, zero pric
   assert.equal(rows[1].remoteShipmentId, 'remote-123'); assert.equal(rows[1].requestToken, response.request_token); assert.deepEqual(rows[1].services, { confirmation: 'DELIVERY' });
   response.quotes[0].shipping_service_options[0].default = null;
   response.quotes[0].shipping_service_options[0].values.push({ value: 'SIGNATURE', label: 'Signature' });
-  assert.match(normalizeRates(response).find(row => row.id === 'rate-123').unavailableReason, /additional options/);
+  const custom = normalizeRates(response).find(row => row.id === 'rate-123');
+  assert.equal(custom.unavailableReason, ''); assert.equal(custom.serviceOptions[0].required, true); assert.equal(custom.serviceOptions[0].default, null);
 });
 
 test('quote, buy, durable restart, concurrent duplicate requests and reprint never create an order or book twice', async t => {
@@ -49,7 +50,7 @@ test('quote, buy, durable restart, concurrent duplicate requests and reprint nev
   const quote = await service.quote(user, shipment());
   assert.equal(quote.rates[0].amount, 6.41); assert.equal(quote.rates[0].requestToken, undefined); assert.equal(quote.rates[0].remoteShipmentId, undefined);
   assert.equal(calls[0].options.body.to_address.postcode, '10118'); assert.equal(calls[0].options.body.is_amazon_order, false); assert.equal(calls[0].options.body.channel_items, undefined);
-  const input = { quoteId: quote.quoteId, rateId: 'rate-123', confirmPurchase: true, rate: { amount: 0 }, shipment: { to: 'tampered' } };
+  const input = { quoteId: quote.quoteId, rateId: 'veeqo:rate-123', confirmPurchase: true, rate: { amount: 0 }, shipment: { to: 'tampered' } };
   await Promise.all(Array.from({ length: 8 }, () => service.buy(user, input)));
   assert.equal(calls.filter(call => call.url.endsWith('/shipments')).length, 1);
   const booking = calls.find(call => call.url.endsWith('/shipments')).options.body;
@@ -66,7 +67,7 @@ test('quote, buy, durable restart, concurrent duplicate requests and reprint nev
 test('purchase requires ownership, exact rate, explicit confirmation, current credentials and an unexpired quote', async t => {
   const { service, store, calls, config } = await fixture(t);
   const quote = await service.quote(user, shipment());
-  const input = { quoteId: quote.quoteId, rateId: 'rate-123', confirmPurchase: true };
+  const input = { quoteId: quote.quoteId, rateId: 'veeqo:rate-123', confirmPurchase: true };
   await assert.rejects(service.buy(user, { ...input, confirmPurchase: false }), /confirm/);
   await assert.rejects(service.buy({ id: 'another-user' }, input), /unavailable/);
   await assert.rejects(service.buy(user, { ...input, rateId: 'invented' }), /saved quote/);
@@ -84,7 +85,7 @@ test('interrupted purchase is durable, never rebooked, and recovered using GET o
     gets++; return { tracking_number: 'recover-123', booked_at: new Date().toISOString(), total_cost: { value: '6.41', unit: 'USD' } };
   } });
   const quote = await service.quote(user, shipment());
-  const input = { quoteId: quote.quoteId, rateId: 'rate-123', confirmPurchase: true };
+  const input = { quoteId: quote.quoteId, rateId: 'veeqo:rate-123', confirmPurchase: true };
   assert.equal((await service.buy(user, input)).status, 'needs_review');
   assert.equal((await service.buy(user, input)).status, 'needs_review');
   assert.equal(posts, 1);
@@ -95,7 +96,7 @@ test('interrupted purchase is durable, never rebooked, and recovered using GET o
 test('failed carrier response is visible and cannot be silently purchased again', async t => {
   const { service } = await fixture(t, { request: async url => url.endsWith('/rates') ? rateResponse() : { successful: {}, failed: { 'remote-123': { error_messages: ['Rate expired at carrier.'] } } } });
   const quote = await service.quote(user, shipment());
-  const result = await service.buy(user, { quoteId: quote.quoteId, rateId: 'rate-123', confirmPurchase: true });
+  const result = await service.buy(user, { quoteId: quote.quoteId, rateId: 'veeqo:rate-123', confirmPurchase: true });
   assert.equal(result.status, 'failed'); assert.match(result.message, /Rate expired/); assert.equal(result.labelReady, false);
 });
 
@@ -107,7 +108,7 @@ test('a persistence failure after booking retains the original intent and cannot
     if (kind === 'purchase' && !insert) throw new Error('database lost after booking');
     return save(kind, record, insert);
   };
-  const input = { quoteId: quote.quoteId, rateId: 'rate-123', confirmPurchase: true };
+  const input = { quoteId: quote.quoteId, rateId: 'veeqo:rate-123', confirmPurchase: true };
   await assert.rejects(service.buy(user, input), /database lost/);
   store.save = save;
   assert.equal((await service.buy(user, input)).status, 'purchasing');
@@ -128,7 +129,7 @@ test('HTTP handler enforces label permissions and serves a cached PDF with priva
   const res = {};
   await route({ method: 'POST', body: shipment() }, res, new URL('http://localhost/api/shipping-labels/rates'), user);
   assert.equal(res.status, 403);
-  const quote = await service.quote(user, shipment()); await service.buy(user, { quoteId: quote.quoteId, rateId: 'rate-123', confirmPurchase: true });
+  const quote = await service.quote(user, shipment()); await service.buy(user, { quoteId: quote.quoteId, rateId: 'veeqo:rate-123', confirmPurchase: true });
   const response = { writeHead(status, headers) { this.status = status; this.headers = headers; }, end(buffer) { this.buffer = buffer; } };
   await route({ method: 'GET' }, response, new URL(`http://localhost/api/shipping-labels/${quote.quoteId}/file`), user);
   assert.equal(response.status, 200); assert.equal(response.headers['Cache-Control'], 'private, no-store'); assert.equal(response.headers['Content-Type'], 'application/pdf'); assert.match(response.buffer.toString(), /^%PDF-/);
