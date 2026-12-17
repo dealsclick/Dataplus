@@ -310,7 +310,9 @@ const standaloneLabels = createStandaloneLabels({
     appendChannelApiLog({ channel: event.provider || "Veeqo", transport: "HTTP", method: event.method || "POST", path: event.path || "/api/shipping-labels", operation: `Standalone label ${event.action}`, statusCode: ["failed", "needs_review"].includes(event.action) ? 207 : 200, ok: !["failed", "needs_review"].includes(event.action), entityType: "shipping_label", entityId: event.id, actor: event.actor || "", message: event.message });
   }
 });
+const { createLabelAddressAssist } = require("./lib/standalone-label-addresses");
 const standaloneLabelsHttp = createStandaloneLabelsHttp({
+  addressAssist: createLabelAddressAssist({ upsRuntime: () => carrierCredentials.getUps(), uspsRuntime: () => carrierCredentials.getUsps() }),
   service: standaloneLabels, store: standaloneLabelStore, parseBody, sendJson, can: userCan,
   async defaults(user) {
     const { settings, providers } = await standaloneLabelContext(user);
@@ -321,7 +323,7 @@ const standaloneLabelsHttp = createStandaloneLabelsHttp({
     };
     const physicalWarehouses = warehouses.filter(row => row.active !== false && row.status !== "inactive" && row.isPhysical === true);
     const warehouseId = defaultShipFromWarehouseId({ warehouses: physicalWarehouses }, settings);
-    return { providers: publicStandaloneLabelProviders(providers),
+    return { providers: publicStandaloneLabelProviders(providers), provider: { name: "Veeqo", enabled: providers[0].enabled, connected: providers[0].connected, settingsUrl: "/settings?tab=fulfillment" },
       from: fromRateAddress(physicalWarehouses.find(row => row.id === warehouseId)),
       warehouses: physicalWarehouses.map(row => ({ id: row.id, name: row.name, address: fromRateAddress(row) })),
       packagePresets: normalizeShippingPackagePresets(settings.shippingPackagePresets),

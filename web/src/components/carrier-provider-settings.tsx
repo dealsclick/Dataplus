@@ -111,7 +111,7 @@ export function CarrierProviderSettings({ canManage }: { canManage: boolean }) {
   const [echoTesting, setEchoTesting] = useState(false)
   const [echoRowTesting, setEchoRowTesting] = useState(false)
   const [draft, setDraft] = useState({ environment: "production" as "production" | "test", clientId: "", clientSecret: "", accountNumber: "" })
-  const [uspsDraft, setUspsDraft] = useState({ environment: "production" as "production" | "test", clientId: "", clientSecret: "", crid: "", mid: "", accountType: "EPS", accountNumber: "", webhookAdminEmail: "" })
+  const [uspsDraft, setUspsDraft] = useState({ environment: "production" as "production" | "test", clientId: "", clientSecret: "", crid: "", mid: "", accountType: "EPS", accountNumber: "", permitZIP: "", webhookAdminEmail: "" })
   const [echoDraft, setEchoDraft] = useState({ shipperUsername: "", shipperApiKey: "", pricingClientId: "", pricingClientSecret: "", carrierClientId: "", carrierClientSecret: "", webhookSigningSecret: "" })
 
   const load = async () => {
@@ -271,13 +271,13 @@ export function CarrierProviderSettings({ canManage }: { canManage: boolean }) {
   const openUspsDialog = (environment = usps?.environment || "production") => {
     const normalized = environment === "test" ? "test" : "production"
     const status = usps?.environments?.[normalized]
-    setUspsDraft({ environment: normalized, clientId: String(status?.clientId || ""), clientSecret: "", crid: "", mid: "", accountType: String(status?.accountType || "EPS"), accountNumber: "", webhookAdminEmail: String(status?.webhookAdminEmail || "") })
+    setUspsDraft({ environment: normalized, clientId: String(status?.clientId || ""), clientSecret: "", crid: "", mid: "", accountType: String(status?.accountType || "EPS"), accountNumber: "", permitZIP: "", webhookAdminEmail: String(status?.webhookAdminEmail || "") })
     setUspsDialogOpen(true)
   }
 
   const changeUspsEnvironment = (environment: "production" | "test") => {
     const status = usps?.environments?.[environment]
-    setUspsDraft({ environment, clientId: String(status?.clientId || ""), clientSecret: "", crid: "", mid: "", accountType: String(status?.accountType || "EPS"), accountNumber: "", webhookAdminEmail: String(status?.webhookAdminEmail || "") })
+    setUspsDraft({ environment, clientId: String(status?.clientId || ""), clientSecret: "", crid: "", mid: "", accountType: String(status?.accountType || "EPS"), accountNumber: "", permitZIP: "", webhookAdminEmail: String(status?.webhookAdminEmail || "") })
   }
 
   const saveUspsCredentials = async ({ close = true, notify = true }: { close?: boolean; notify?: boolean } = {}) => {
@@ -285,7 +285,7 @@ export function CarrierProviderSettings({ canManage }: { canManage: boolean }) {
     try {
       const result = await api<{ provider?: CarrierProviderStatus; message?: string }>("/api/shipping-providers/usps/credentials", { method: "PUT", body: JSON.stringify(uspsDraft) })
       if (result.provider) setProviders((current) => ({ ...current, usps: result.provider as CarrierProviderStatus }))
-      setUspsDraft((current) => ({ ...current, clientSecret: "", crid: "", mid: "", accountNumber: "" }))
+      setUspsDraft((current) => ({ ...current, clientSecret: "", crid: "", mid: "", accountNumber: "", permitZIP: "" }))
       if (close) setUspsDialogOpen(false)
       if (notify) toast.success(result.message || "USPS credentials saved.")
       return true
@@ -527,8 +527,9 @@ export function CarrierProviderSettings({ canManage }: { canManage: boolean }) {
           <CredentialField label="Mailer ID (MID)" hint={selectedUspsStatus?.midConfigured ? `MID ending ${selectedUspsStatus.midEnding} is saved. Leave blank to keep it.` : "Optional. Required for account-wide tracking subscriptions."}><Input value={uspsDraft.mid} onChange={(event) => setUspsDraft((current) => ({ ...current, mid: event.target.value.replace(/\D/g, "") }))} inputMode="numeric" placeholder="Mailer ID" /></CredentialField>
           <CredentialField label="Pricing account type"><Select value={uspsDraft.accountType} onValueChange={(value) => setUspsDraft((current) => ({ ...current, accountType: value }))}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="EPS">Enterprise Payment System (EPS)</SelectItem><SelectItem value="PERMIT">Permit</SelectItem><SelectItem value="METER">Meter</SelectItem><SelectItem value="MID">Mailer ID</SelectItem></SelectContent></Select></CredentialField>
           <CredentialField label="Pricing / payment account" hint={selectedUspsStatus?.accountConfigured ? `Account ending ${selectedUspsStatus.accountEnding} is saved. Leave blank to keep it.` : "Optional for published rates. Authorized account access is required for contract pricing and labels."}><Input value={uspsDraft.accountNumber} onChange={(event) => setUspsDraft((current) => ({ ...current, accountNumber: event.target.value.replace(/\D/g, "") }))} inputMode="numeric" placeholder="EPS, permit, meter, or MID number" /></CredentialField>
+          {uspsDraft.accountType === "PERMIT" && <CredentialField label="Permit ZIP Code" hint="Required for USPS label payments using a Permit account. Leave blank to keep a saved ZIP."><Input value={uspsDraft.permitZIP} onChange={event => setUspsDraft(current => ({ ...current, permitZIP: event.target.value.replace(/\D/g, "").slice(0, 5) }))} inputMode="numeric" placeholder="Permit ZIP Code" /></CredentialField>}
           <CredentialField label="Webhook administrator email" hint="USPS sends subscription health notices to this address."><Input type="email" value={uspsDraft.webhookAdminEmail} onChange={(event) => setUspsDraft((current) => ({ ...current, webhookAdminEmail: event.target.value }))} autoComplete="email" placeholder="shipping@example.com" /></CredentialField>
-          <div className="flex gap-2 rounded-md border bg-muted/25 p-3 text-xs text-muted-foreground sm:col-span-2"><LockKeyhole className="mt-0.5 size-4 shrink-0" /><p>The Consumer Secret and generated webhook signing secret stay in restricted server storage. USPS label purchase remains unavailable until USPS separately approves USPS Ship, Payments, and the Enterprise Payment Account.</p></div>
+          <div className="flex gap-2 rounded-md border bg-muted/25 p-3 text-xs text-muted-foreground sm:col-span-2"><LockKeyhole className="mt-0.5 size-4 shrink-0" /><p>The Consumer Secret and generated webhook signing secret stay in restricted server storage. To buy labels directly, complete USPS Ship payment enrollment, enter the authorized EPS account (or Permit and ZIP), and obtain Labels and Payments API approval. Verify and save here, then use the Labels page under Operations.</p></div>
         </div>
         <DialogFooter className="gap-2 sm:gap-0"><Button type="button" variant="outline" disabled={uspsSaving || uspsTesting} onClick={() => setUspsDialogOpen(false)}>Cancel</Button><Button type="button" variant="outline" disabled={!canSubmitUsps || uspsSaving || uspsTesting} onClick={() => void saveUspsCredentials()}>{uspsSaving && !uspsTesting ? <Loader2 className="size-4 animate-spin" /> : null} Save</Button><Button type="button" disabled={!canSubmitUsps || uspsSaving || uspsTesting} onClick={() => void verifyAndSaveUsps()}>{uspsTesting ? <Loader2 className="size-4 animate-spin" /> : <CheckCircle2 className="size-4" />} Verify and save</Button></DialogFooter>
       </DialogContent>
@@ -536,7 +537,7 @@ export function CarrierProviderSettings({ canManage }: { canManage: boolean }) {
 
     <Dialog open={echoDialogOpen} onOpenChange={(open) => { if (!echoSaving && !echoTesting) setEchoDialogOpen(open) }}>
       <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-3xl">
-        <DialogHeader><DialogTitle>Configure EchoSync Freight</DialogTitle><DialogDescription>Connect only the EchoSync services assigned to your account. Shipper credentials handle LTL rates and tracking, Pricing OAuth handles truckload quotes, and Carrier OAuth is optional for capacity matching.</DialogDescription></DialogHeader>
+        <DialogHeader><DialogTitle>Configure EchoSync Freight</DialogTitle><DialogDescription>Connect only the EchoSync services assigned to your account. Shipper credentials handle LTL rates, booking, BOL documents, and tracking, Pricing OAuth handles truckload quotes, and Carrier OAuth is optional for capacity matching.</DialogDescription></DialogHeader>
         <div className="grid gap-5 py-1">
           <div className="grid gap-3 rounded-md border p-4 sm:grid-cols-2">
             <div className="sm:col-span-2"><p className="text-sm font-semibold">Shipper API</p><p className="text-xs text-muted-foreground">Required for negotiated LTL rates and shipment status or tracking by Echo Shipment ID.</p></div>

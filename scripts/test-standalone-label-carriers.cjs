@@ -81,19 +81,19 @@ test('a direct UPS rate buys only the exact saved UPS service and caches a print
   assert.equal(response.headers['Content-Type'], 'image/gif'); assert.match(response.headers['Content-Disposition'], /attachment.*\.gif/);
   assert.equal(calls.filter(c => c.action === 'buy').length, 1);
 });
-test('comparison-only rates cannot buy, and current credentials must match the selected account', async t => {
+test('USPS setup blocks purchasing until configured, and selected account credentials stay bound', async t => {
   const { service, runtime, calls } = await fixture(t), quote = await service.quote(user, input());
   const request = { quoteId: quote.quoteId, confirmPurchase: true };
-  await assert.rejects(service.buy(user, { ...request, rateId: quote.rates.find(r => r.provider === 'usps').id }), /Comparison only/);
+  await assert.rejects(service.buy(user, { ...request, rateId: quote.rates.find(r => r.provider === 'usps').id }), /Finish USPS label setup/);
   runtime.ups.clientSecret = 'rotated';
   await assert.rejects(service.buy(user, { ...request, rateId: quote.rates.find(r => r.provider === 'ups').id }), /connection changed/);
   assert.equal(calls.filter(c => c.action === 'buy').length, 0);
 });
-test('freight requires explicit per-shipment details and company access, then quotes without label purchase', async t => {
+test('freight quotes require explicit booking details and company access', async t => {
   const { service, calls } = await fixture(t);
   const shipment = { ...input(), providerIds: ['echosync'], freight: { class: '70', pallets: 2, residential: true } };
   const quote = await service.quote(user, shipment), rate = quote.rates[0];
-  assert.equal(rate.provider, 'echosync'); assert.equal(rate.amount, 150); assert.match(rate.unavailableReason, /Freight quote only/);
+  assert.equal(rate.provider, 'echosync'); assert.equal(rate.amount, 150); assert.match(rate.unavailableReason, /freight description and NMFC/);
   assert.equal(calls[0].input.PickUpDate, `${shipment.shipDate.slice(5, 7)}/${shipment.shipDate.slice(8, 10)}/${shipment.shipDate.slice(0, 4)}`); assert.equal(calls[0].input.PalletQuantity, 2); assert.equal(calls[0].input.Items[0].NmfcClass, '70'); assert.equal(calls[0].input.DestinationType, 'RESIDENTIAL');
   await assert.rejects(service.quote(user, { ...shipment, freight: { class: '', pallets: 2 } }), /freight class/);
   const denied = await fixture(t, { echoEnabled: false });
