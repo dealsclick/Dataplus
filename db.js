@@ -3615,14 +3615,41 @@ async function listWarehouseAuditsPage(options = {}) {
   const [countResult, rows] = await Promise.all([
     client.query(`select count(*)::int as total ${auditFrom} ${where}`, values),
     client.query(`
+      with audit_page as materialized (
+        select a.audit_id, a.audit_number, a.warehouse_id, a.supplier_id, a.status,
+          a.audit_payload, a.created_at, a.updated_at, po.raw as po_payload,
+          ${warehouseAuditLocationName} as warehouse_name, ${purchaseOrderNumber} as po_number
+        ${auditFrom}
+        ${where}
+        order by ${orderBy}
+        limit $${values.length + 1} offset $${values.length + 2}
+      )
       select a.audit_id, a.audit_number, a.warehouse_id, a.supplier_id, a.status,
-        a.audit_payload, a.created_at, a.updated_at,
-        ${warehouseAuditLocationName} as warehouse_name, ${purchaseOrderNumber} as po_number,
-        (select count(*)::int from warehouse_audit_lines l where l.audit_id = a.audit_id) as line_count
-      ${auditFrom}
-      ${where}
+        a.audit_payload, a.created_at, a.updated_at, a.warehouse_name, a.po_number,
+        counted.line_count, coalesce(posted.bins, counted.bins, '{}') as received_bins
+      from audit_page a
+      cross join lateral (
+        select count(*)::int as line_count,
+          array_agg(distinct bin order by bin) filter (where bin <> ''
+            and coalesce(line_payload->>'reviewStatus', '') <> 'excluded'
+            and case when line_payload->>'countedQty' ~ '^[0-9]+([.][0-9]+)?$'
+              then (line_payload->>'countedQty')::numeric > 0 else false end) as bins
+        from warehouse_audit_lines l
+        cross join lateral (select upper(btrim(l.line_payload->>'locationBin')) as bin) location
+        where l.audit_id = a.audit_id
+      ) counted
+      cross join lateral (
+        select array_agg(distinct bin order by bin) filter (where bin <> '') as bins
+        from jsonb_array_elements(case when jsonb_typeof(a.po_payload->'receipts') = 'array'
+          then a.po_payload->'receipts' else '[]'::jsonb end) as receipt(value)
+        cross join lateral jsonb_array_elements(case when jsonb_typeof(receipt.value->'items') = 'array'
+          then receipt.value->'items' else '[]'::jsonb end) as item(value)
+        cross join lateral (select upper(btrim(item.value->>'locationBin')) as bin) location
+        where receipt.value->>'id' = nullif(a.audit_payload#>>'{disposition,receiptId}', '')
+          and case when item.value->>'qtyReceived' ~ '^[0-9]+([.][0-9]+)?$'
+            then (item.value->>'qtyReceived')::numeric > 0 else false end
+      ) posted
       order by ${orderBy}
-      limit $${values.length + 1} offset $${values.length + 2}
     `, [...values, pageSize, offset])
   ]);
   const total = Number(countResult.rows[0]?.total || 0);
@@ -3646,6 +3673,7 @@ async function listWarehouseAuditsPage(options = {}) {
       createdAt: payload.createdAt || row.created_at?.toISOString?.() || String(row.created_at || ""),
       updatedAt: payload.updatedAt || row.updated_at?.toISOString?.() || String(row.updated_at || ""),
       completedAt: payload.completedAt || "",
+      receivedBins: row.received_bins,
       lineCount: Number(row.line_count || 0),
       unknownBarcodeCount: Array.isArray(payload.unknownBarcodes) ? payload.unknownBarcodes.length : 0
     };
@@ -20722,6 +20750,9 @@ async function listProducts(options = {}) {
   inventory = await hydrateProductsWithShopifyStatuses(inventory);
   if (options.includeVendorOffers) inventory = await hydrateProductsWithVendorOffers(inventory);
   if (options.includeLastSold) inventory = await hydrateProductsWithLastSold(inventory);
+  if (options.includeLastReceived && filters.inventoryScope !== "supplier_feed") {
+    inventory = await hydrateProductsWithLastReceived(inventory, inventoryLocationValues, Boolean(inventoryBins));
+  }
   if (searchMatches.size) inventory = inventory.map(item => ({ ...item, matchLabel: searchMatches.get(item.id) || "" }));
   return {
     inventory,
@@ -22961,6 +22992,31 @@ async function hydrateProductsWithLastSold(items = []) {
     ...item,
     lastSoldAt: bySku.get(String(item.sku || "").trim().toLowerCase()) || ""
   }));
+}
+
+async function hydrateProductsWithLastReceived(items, locationKeys, binScoped) {
+  const pool = getPool();
+  if (!pool || !items.length) return items;
+  const scope = new Set(locationKeys);
+  const lookups = items.flatMap((item) => (item.warehouseStock || []).flatMap((stock) => {
+    const warehouse = String(stock.warehouseId || "").trim().toLowerCase();
+    if (!item.sku || !warehouse || isDataWarehouseLocation(stock) || (scope.size && !scope.has(warehouse))) return [];
+    return [{ product_id: item.id, sku: item.sku.trim().toLowerCase(), warehouse, bin: binScoped ? String(stock.locationBin || "").trim().toLowerCase() : "" }];
+  }));
+  if (!lookups.length) return items;
+  const result = await pool.query(`
+    select lookup.product_id, max(coalesce(nullif(event.data->>'receivedAt', ''), event.data->>'createdAt')) as last_received_at
+    from jsonb_to_recordset($1::jsonb) as lookup(product_id text, sku text, warehouse text, bin text)
+    join entity_documents event on event.collection = 'inventoryLedger'
+      and lower(event.data->>'sku') = lookup.sku
+      and lower(coalesce(nullif(event.data->>'warehouseId', ''), event.data->>'warehouseName')) = lookup.warehouse
+      and (lookup.bin = '' or lower(btrim(event.data->>'locationBin')) = lookup.bin)
+    where event.data->>'type' in ('inbound_receipt', 'manual_receipt', 'po_receipt', 'po_receipt_extra', 'po_receipt_damaged')
+      and jsonb_typeof(event.data->'quantityChange') = 'number' and event.data->'quantityChange' > '0'::jsonb
+    group by lookup.product_id
+  `, [JSON.stringify(lookups)]);
+  const byId = new Map(result.rows.map((row) => [row.product_id, row.last_received_at]));
+  return items.map((item) => ({ ...item, lastReceivedAt: byId.get(item.id) || "" }));
 }
 
 async function productFacets(filters = {}) {

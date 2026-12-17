@@ -32912,6 +32912,7 @@ function publicInventoryListItem(item = {}, context = {}) {
     physicalValue: physicalOnHand * cost,
     physicalWarehouseCount: physicalStock.length,
     lastSoldAt: item.lastSoldAt || "",
+    lastReceivedAt: item.lastReceivedAt || "",
     reorderPoint: Number(item.reorderPoint || 0),
     replenishable: productIsReplenishable(item),
     replenishableEffective: productReplenishablePlan(item, rulesDb).enabled,
@@ -63401,7 +63402,7 @@ async function handleApi(req, res) {
       "Content-Disposition": `attachment; filename="inventory-export-${new Date().toISOString().slice(0, 10)}.csv"`,
       "Cache-Control": "no-store"
     });
-    res.write("sku,title,physical_on_hand,physical_reserved,physical_available,supplier_available,combined_available,physical_warehouse_count,physical_warehouses,unit_cost,physical_inventory_value,last_sold_at,reorder_point,supplier,replenishable,status\n");
+    res.write("sku,title,physical_on_hand,physical_reserved,physical_available,supplier_available,combined_available,physical_warehouse_count,physical_warehouses,unit_cost,physical_inventory_value,last_sold_at,last_received_at,reorder_point,supplier,replenishable,status\n");
     const warehouses = await postgres.readStateField("warehouses").catch(() => []);
     const locations = Array.isArray(warehouses) ? warehouses : [];
     const filters = inventoryWorkspaceFilters(url.searchParams, locations);
@@ -63411,14 +63412,14 @@ async function handleApi(req, res) {
     const shopifyStatusMap = readShopifyStatusMapSync();
     const sourceEnrichmentMap = readProductSourceEnrichmentSync();
     for (let page = 1; ; page += 1) {
-      const result = await postgres.listProducts({ q: query, page, limit: 1000, fastPage: true, includeInventoryLevels: true, includeInventoryBreakdown: true, includeLastSold: true, filters, ebayDefaults: ebayReadinessDefaults });
+      const result = await postgres.listProducts({ q: query, page, limit: 1000, fastPage: true, includeInventoryLevels: true, includeInventoryBreakdown: true, includeLastSold: true, includeLastReceived: true, filters, ebayDefaults: ebayReadinessDefaults });
       const rows = result?.inventory || [];
       if (!rows.length) break;
       const csvRows = rows.map((item) => {
         const product = publicInventoryListItem(withResolvedInventoryWarehouses(item, locations), { shopifyStatusMap, sourceEnrichmentMap });
         const ownership = inventoryOwnershipForLocations(product, metricLocations);
         const warehouseSummary = ownership.physicalRows.map((row) => `${row.warehouseName || row.warehouseId || "Warehouse"}${row.locationBin ? ` / ${row.locationBin}` : ""}: ${Number(row.qty || 0)}`).join(" | ");
-        return [product.sku, product.title || product.marketplaceTitle || "", ownership.physicalOnHand, ownership.physicalReserved, ownership.physicalAvailable, ownership.supplierAvailable, ownership.combinedAvailable, ownership.physicalRows.length, warehouseSummary, product.cost, ownership.physicalValue, product.lastSoldAt || "", product.reorderPoint, product.supplier || product.vendor || "", product.replenishable ? "true" : "false", product.active === false ? "Inactive" : "Active"].map(escapeCsv).join(",");
+        return [product.sku, product.title || product.marketplaceTitle || "", ownership.physicalOnHand, ownership.physicalReserved, ownership.physicalAvailable, ownership.supplierAvailable, ownership.combinedAvailable, ownership.physicalRows.length, warehouseSummary, product.cost, ownership.physicalValue, product.lastSoldAt || "", product.lastReceivedAt || "", product.reorderPoint, product.supplier || product.vendor || "", product.replenishable ? "true" : "false", product.active === false ? "Inactive" : "Active"].map(escapeCsv).join(",");
       });
       res.write(`${csvRows.join("\n")}\n`);
       if (rows.length < 1000) break;
@@ -63713,7 +63714,7 @@ async function handleApi(req, res) {
       if (countOnly) for (const key of ['page', 'limit', 'sort', 'sortDirection', 'fastPage', 'includeTotal']) cacheParams.delete(key);
       cacheParams.sort();
       const cacheQuery = `${cacheParams.toString()}|feedCodes:${String(filters.includedSupplierCodes || "")}|inventoryLocations:${String(filters.inventoryLocationKeys || "")}|ebayDefaults:${stableJsonKey(ebayReadinessDefaults)}`;
-      const cacheKey = `dataplus:products:${inventoryWorkspace ? "inventory-v2" : "v14"}:${crypto.createHash("sha1").update(cacheQuery).digest("hex")}`;
+      const cacheKey = `dataplus:products:${inventoryWorkspace ? "inventory-v3" : "v14"}:${crypto.createHash("sha1").update(cacheQuery).digest("hex")}`;
       const cached = await redisCache.getJson(cacheKey);
       if (cached) return sendJson(res, 200, { ...cached, cached: true }, req);
       if (countOnly) {
@@ -63738,6 +63739,7 @@ async function handleApi(req, res) {
         includeInventoryLevels: inventoryWorkspace,
         includeInventoryBreakdown: inventoryWorkspace,
         includeLastSold: inventoryWorkspace,
+        includeLastReceived: inventoryWorkspace,
         includeVendorOffers: true,
         filters,
         ebayDefaults: ebayReadinessDefaults

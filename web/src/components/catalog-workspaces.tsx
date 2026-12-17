@@ -1953,7 +1953,7 @@ function InventoryLocationPicker({ locations, warehouseId, bins, onWarehouse, on
   const typedBin = `:${search.trim()}`;
   return <Popover open={open} onOpenChange={(next) => { setOpen(next); if (!next) setSearch(""); }}>
     <PopoverTrigger asChild><Button type="button" variant="outline" aria-expanded={open} aria-label="Find location" className="max-w-full justify-between font-normal">
-      <MapPin className="size-4 shrink-0" /><span className="max-w-44 truncate">{bins.length ? `${bins.length} bin${bins.length === 1 ? "" : "s"} selected` : selectedWarehouse?.name || "Find location"}</span><ChevronDown className="size-4 shrink-0 text-muted-foreground" />
+      <MapPin className="size-4 shrink-0" /><span className="max-w-44 truncate">{bins.length ? `${bins.length} bin${bins.length === 1 ? "" : "s"} selected` : selectedWarehouse?.name || "Find bin or warehouse"}</span><ChevronDown className="size-4 shrink-0 text-muted-foreground" />
     </Button></PopoverTrigger>
     <PopoverContent align="start" className="w-[min(24rem,calc(100vw-2rem))] p-0">
       <Command shouldFilter={false}>
@@ -2796,7 +2796,7 @@ export function InventoryWorkspace() {
           <CardContent className="min-w-0 p-0">
             {loading ? <div className="grid gap-2 p-4"><Skeleton className="h-12" /><Skeleton className="h-12" /><Skeleton className="h-12" /></div> : <div className="overflow-x-auto">
               <Table>
-                <TableHeader><TableRow><TableHead className="min-w-64">SKU / product</TableHead><TableHead>Physical owned</TableHead><TableHead>Reserved</TableHead><TableHead>Physical available</TableHead>{showSupplierStock && <><TableHead>Supplier available</TableHead><TableHead>Combined</TableHead></>}<TableHead className="min-w-44">Warehouse / recorded bin</TableHead><TableHead>Unit cost</TableHead><TableHead>Owned value</TableHead><TableHead className="min-w-28">Last sold</TableHead><TableHead>State</TableHead><TableHead /></TableRow></TableHeader>
+                <TableHeader><TableRow><TableHead className="min-w-64">SKU / product</TableHead><TableHead>Physical owned</TableHead><TableHead>Reserved</TableHead><TableHead>Physical available</TableHead>{showSupplierStock && <><TableHead>Supplier available</TableHead><TableHead>Combined</TableHead></>}<TableHead className="min-w-44">Warehouse / recorded bin</TableHead><TableHead>Unit cost</TableHead><TableHead>Owned value</TableHead><TableHead className="min-w-28" title="Latest sale for this SKU across locations">Last sold</TableHead><TableHead className="min-w-28" title="Latest posted receipt in the matching location">Last received</TableHead><TableHead>State</TableHead><TableHead /></TableRow></TableHeader>
                 <TableBody>
                   {rows.map((item) => {
                     const ownership = inventoryOwnership(item, selectedWarehouse)
@@ -2811,11 +2811,12 @@ export function InventoryWorkspace() {
                       <TableCell className="tabular-nums">{moneyLabel(item.cost)}</TableCell>
                       <TableCell className="font-medium tabular-nums">{moneyLabel(ownership.physicalValue)}</TableCell>
                       <TableCell className="whitespace-nowrap text-sm">{item.lastSoldAt ? new Date(item.lastSoldAt).toLocaleDateString() : <span className="text-muted-foreground">Never recorded</span>}</TableCell>
+                      <TableCell className="whitespace-nowrap text-sm">{item.lastReceivedAt ? <time dateTime={item.lastReceivedAt} title={dateLabel(item.lastReceivedAt)}>{new Date(item.lastReceivedAt).toLocaleDateString()}</time> : <span className="text-muted-foreground">-</span>}</TableCell>
                       <TableCell className="space-x-1">{low && <Badge variant="destructive">Low</Badge>}{(item.replenishableEffective ?? item.replenishable) && <Badge variant="secondary">Replenishable</Badge>}{!low && !(item.replenishableEffective ?? item.replenishable) && <Badge variant="outline">Normal</Badge>}<p className="mt-1 text-xs text-muted-foreground">Reorder {numberLabel(item.reorderPoint)}</p></TableCell>
                       <TableCell><DropdownMenu><DropdownMenuTrigger asChild><Button size="icon" variant="ghost"><MoreHorizontal className="size-4" /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem disabled={!ownership.physicalRows.length} onClick={() => openTransfer(item)}>Transfer stock</DropdownMenuItem><DropdownMenuItem onClick={() => window.open(`/products/${encodeURIComponent(item.sku || "")}`, "_blank")}>Open product</DropdownMenuItem></DropdownMenuContent></DropdownMenu></TableCell>
                     </TableRow>
                   })}
-                  {!rows.length && <TableRow><TableCell colSpan={showSupplierStock ? 12 : 10} className="h-28 text-center text-muted-foreground">No inventory rows match these filters.</TableCell></TableRow>}
+                  {!rows.length && <TableRow><TableCell colSpan={showSupplierStock ? 13 : 11} className="h-28 text-center text-muted-foreground">No inventory rows match these filters.</TableCell></TableRow>}
                 </TableBody>
               </Table>
             </div>}
