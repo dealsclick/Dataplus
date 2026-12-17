@@ -54713,6 +54713,23 @@ function inventoryLocationAliases(warehouse = {}) {
   ].map((value) => String(value || "").trim().toLowerCase()).filter(Boolean))];
 }
 
+function inventoryWorkspaceFilters(searchParams, warehouses) {
+  const filters = { ...catalogFilterParams(searchParams), vendorScope: "all", hazardous: "true|false" };
+  const requestedBins = searchParams.getAll("bin").slice(0, 50);
+  if (!requestedBins.length) return resolveInventoryLocationFilters(filters, warehouses);
+  const scoped = resolveInventoryLocationFilters({ ...filters, inventoryScope: "physical" }, warehouses);
+  const locations = warehouses.filter(isPhysicalWarehouse);
+  const inventoryBins = requestedBins.flatMap((value) => {
+    const separator = value.indexOf(":");
+    const warehouseId = separator < 0 ? "" : value.slice(0, separator).trim().toLowerCase();
+    const bin = value.slice(separator + 1).trim().toLowerCase();
+    if (!bin || bin.length > 160) return [];
+    return locations.filter((warehouse) => !warehouseId || inventoryLocationAliases(warehouse).includes(warehouseId))
+      .flatMap((warehouse) => inventoryLocationAliases(warehouse).map((location_key) => ({ location_key, bin })));
+  });
+  return { ...scoped, inventoryBins };
+}
+
 function resolveInventoryLocationFilters(filters = {}, warehouses = []) {
   const scope = ["physical", "supplier_feed"].includes(String(filters.inventoryScope || "").toLowerCase())
     ? String(filters.inventoryScope).toLowerCase()
@@ -54751,7 +54768,7 @@ function inventoryMetricLocationKeys(filters = {}, warehouses = []) {
   const physicalLocations = selected && isPhysicalWarehouse(selected)
     ? [selected]
     : locations.filter(isPhysicalWarehouse);
-  const supplierLocations = selected && isDataWarehouseLocation(selected)
+  const supplierLocations = filters.inventoryBins ? [] : selected && isDataWarehouseLocation(selected)
     ? [selected]
     : locations.filter(isDataWarehouseLocation);
   return {
@@ -63349,11 +63366,9 @@ async function handleApi(req, res) {
     });
     res.write("sku,title,physical_on_hand,physical_reserved,physical_available,supplier_available,combined_available,physical_warehouse_count,physical_warehouses,unit_cost,physical_inventory_value,last_sold_at,reorder_point,supplier,replenishable,status\n");
     const warehouses = await postgres.readStateField("warehouses").catch(() => []);
-    const filters = resolveInventoryLocationFilters(
-      catalogFilterParams(url.searchParams),
-      Array.isArray(warehouses) ? warehouses : []
-    );
-    const metricLocations = inventoryMetricLocationKeys(filters, Array.isArray(warehouses) ? warehouses : []);
+    const locations = Array.isArray(warehouses) ? warehouses : [];
+    const filters = inventoryWorkspaceFilters(url.searchParams, locations);
+    const metricLocations = inventoryMetricLocationKeys(filters, locations);
     const query = url.searchParams.get("q") || "";
     const ebayReadinessDefaults = await ebayReadinessDefaultsForFilters(filters);
     const shopifyStatusMap = readShopifyStatusMapSync();
@@ -63363,9 +63378,9 @@ async function handleApi(req, res) {
       const rows = result?.inventory || [];
       if (!rows.length) break;
       const csvRows = rows.map((item) => {
-        const product = publicInventoryListItem(item, { shopifyStatusMap, sourceEnrichmentMap });
+        const product = publicInventoryListItem(withResolvedInventoryWarehouses(item, locations), { shopifyStatusMap, sourceEnrichmentMap });
         const ownership = inventoryOwnershipForLocations(product, metricLocations);
-        const warehouseSummary = ownership.physicalRows.map((row) => `${row.warehouseName || row.warehouseId || "Warehouse"}: ${Number(row.qty || 0)}`).join(" | ");
+        const warehouseSummary = ownership.physicalRows.map((row) => `${row.warehouseName || row.warehouseId || "Warehouse"}${row.locationBin ? ` / ${row.locationBin}` : ""}: ${Number(row.qty || 0)}`).join(" | ");
         return [product.sku, product.title || product.marketplaceTitle || "", ownership.physicalOnHand, ownership.physicalReserved, ownership.physicalAvailable, ownership.supplierAvailable, ownership.combinedAvailable, ownership.physicalRows.length, warehouseSummary, product.cost, ownership.physicalValue, product.lastSoldAt || "", product.reorderPoint, product.supplier || product.vendor || "", product.replenishable ? "true" : "false", product.active === false ? "Inactive" : "Active"].map(escapeCsv).join(",");
       });
       res.write(`${csvRows.join("\n")}\n`);
@@ -63375,22 +63390,13 @@ async function handleApi(req, res) {
   }
 
   if (req.method === "GET" && url.pathname === "/api/inventory/summary" && postgres.isPostgresEnabled()) {
-    const [catalogVendors, catalogWarehouses] = await Promise.all([
-      postgres.readStateField("vendors").catch(() => []),
-      postgres.readStateField("warehouses").catch(() => [])
-    ]);
+    const catalogWarehouses = await postgres.readStateField("warehouses").catch(() => []);
     const catalogQuery = String(url.searchParams.get("q") || "").trim();
-    const requestedFilters = resolveInventoryLocationFilters(
-      catalogFilterParams(url.searchParams),
-      Array.isArray(catalogWarehouses) ? catalogWarehouses : []
-    );
-    const filters = catalogQuery
-      ? { ...requestedFilters, vendorScope: "all" }
-      : applyVendorCatalogScope(requestedFilters, Array.isArray(catalogVendors) ? catalogVendors : []);
+    const filters = inventoryWorkspaceFilters(url.searchParams, Array.isArray(catalogWarehouses) ? catalogWarehouses : []);
     const metricLocations = inventoryMetricLocationKeys(filters, Array.isArray(catalogWarehouses) ? catalogWarehouses : []);
     const cacheParams = new URLSearchParams(url.searchParams);
     cacheParams.sort();
-    const cacheKey = `dataplus:inventory-summary:v1:${crypto.createHash("sha1").update(`${cacheParams.toString()}|${String(filters.includedSupplierCodes || "")}|${metricLocations.physicalLocationKeys.join("|")}|${metricLocations.supplierLocationKeys.join("|")}`).digest("hex")}`;
+    const cacheKey = `dataplus:inventory-summary:v2:${crypto.createHash("sha1").update(`${cacheParams.toString()}|${metricLocations.physicalLocationKeys.join("|")}|${metricLocations.supplierLocationKeys.join("|")}`).digest("hex")}`;
     const cached = await redisCache.getJson(cacheKey);
     if (cached) return sendJson(res, 200, { ...cached, cached: true }, req);
     const ebayReadinessDefaults = await ebayReadinessDefaultsForFilters(filters);
@@ -63641,6 +63647,7 @@ async function handleApi(req, res) {
   if (req.method === "GET" && url.pathname === "/api/inventory") {
     if (postgres.isPostgresEnabled()) {
       const fastPage = ["1", "true", "yes"].includes(String(url.searchParams.get("fastPage") || "").toLowerCase());
+      const inventoryWorkspace = ["1", "true", "yes"].includes(String(url.searchParams.get("inventoryWorkspace") || "").toLowerCase());
       // Do not hydrate the complete legacy state here. The catalog is a hot path and
       // its only state dependency is the small vendor participation document.
       const [catalogVendors, catalogWarehouses] = await Promise.all([
@@ -63649,10 +63656,10 @@ async function handleApi(req, res) {
       ]);
       const catalogQuery = String(url.searchParams.get("q") || "").trim();
       const withSearchDetails = Boolean(catalogQuery) && url.searchParams.get("searchDetails") === "true";
-      const requestedFilters = resolveInventoryLocationFilters(
-        catalogFilterParams(url.searchParams),
-        Array.isArray(catalogWarehouses) ? catalogWarehouses : []
-      );
+      const locations = Array.isArray(catalogWarehouses) ? catalogWarehouses : [];
+      const requestedFilters = inventoryWorkspace
+        ? inventoryWorkspaceFilters(url.searchParams, locations)
+        : resolveInventoryLocationFilters(catalogFilterParams(url.searchParams), locations);
       // A deliberate SKU/title/UPC search must always be able to find a record.
       // Vendor participation keeps the default catalog fast, but it must never hide
       // a product the operator explicitly asked to inspect.
@@ -63669,7 +63676,7 @@ async function handleApi(req, res) {
       if (countOnly) for (const key of ['page', 'limit', 'sort', 'sortDirection', 'fastPage', 'includeTotal']) cacheParams.delete(key);
       cacheParams.sort();
       const cacheQuery = `${cacheParams.toString()}|feedCodes:${String(filters.includedSupplierCodes || "")}|inventoryLocations:${String(filters.inventoryLocationKeys || "")}|ebayDefaults:${stableJsonKey(ebayReadinessDefaults)}`;
-      const cacheKey = `dataplus:products:v14:${crypto.createHash("sha1").update(cacheQuery).digest("hex")}`;
+      const cacheKey = `dataplus:products:${inventoryWorkspace ? "inventory-v2" : "v14"}:${crypto.createHash("sha1").update(cacheQuery).digest("hex")}`;
       const cached = await redisCache.getJson(cacheKey);
       if (cached) return sendJson(res, 200, { ...cached, cached: true }, req);
       if (countOnly) {
@@ -63691,9 +63698,9 @@ async function handleApi(req, res) {
         countOnly: url.searchParams.get('countOnly') === 'true',
         sort: url.searchParams.get("sort") || "",
         sortDirection: url.searchParams.get("sortDirection") || "asc",
-        includeInventoryLevels: ["1", "true", "yes"].includes(String(url.searchParams.get("inventoryWorkspace") || "").toLowerCase()),
-        includeInventoryBreakdown: ["1", "true", "yes"].includes(String(url.searchParams.get("inventoryWorkspace") || "").toLowerCase()),
-        includeLastSold: ["1", "true", "yes"].includes(String(url.searchParams.get("inventoryWorkspace") || "").toLowerCase()),
+        includeInventoryLevels: inventoryWorkspace,
+        includeInventoryBreakdown: inventoryWorkspace,
+        includeLastSold: inventoryWorkspace,
         includeVendorOffers: true,
         filters,
         ebayDefaults: ebayReadinessDefaults
@@ -63704,7 +63711,7 @@ async function handleApi(req, res) {
           if (result.totalKnown) await redisCache.setJson(cacheKey, payload, REDIS_PRODUCTS_CACHE_TTL_SECONDS);
           return sendJson(res, 200, payload, req);
         }
-        const sourceMatches = isExactCatalogIdentifier(catalogQuery) && !postgres.canonicalRemoteId(catalogQuery)
+        const sourceMatches = !inventoryWorkspace && isExactCatalogIdentifier(catalogQuery) && !postgres.canonicalRemoteId(catalogQuery)
           ? await readExactSourceCatalogMatches(catalogQuery)
           : [];
         const managedKeys = new Set((result.inventory || []).flatMap((item) => sourceCatalogLookupKeys(item)));
@@ -63727,7 +63734,7 @@ async function handleApi(req, res) {
         const registry = await readRegistry(postgres.getPool());
         const payload = {
           inventory: inventoryRows.map((item) => ({
-            ...publicInventoryListItem(item, { shopifyStatusMap, sourceEnrichmentMap, sourceFallbackMap, systemSettings }),
+            ...publicInventoryListItem(inventoryWorkspace ? withResolvedInventoryWarehouses(item, locations) : item, { shopifyStatusMap, sourceEnrichmentMap, sourceFallbackMap, systemSettings }),
             displayBrand: registry.resolve(item.brand),
             ...(searchDetails.has(item.id) ? { searchSummary: searchDetails.get(item.id), matchLabel: item.matchLabel || "" } : {}),
           })),
