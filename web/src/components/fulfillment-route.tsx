@@ -1153,7 +1153,7 @@ export function FulfillmentPage() {
   const fulfillmentLoadRef = useRef<(fresh?: boolean, quiet?: boolean, requestedView?: string) => Promise<Record<string, any> | null>>(async () => null)
   const [loading, setLoading] = useState(!cachedReadyView)
   const [busy, setBusy] = useState(false)
-  const [tab, setFulfillmentTab] = useState("ready")
+  const [tab, setFulfillmentTab] = useState(() => new URLSearchParams(window.location.search).get("tab") === "carriers" ? "carriers" : "ready")
   const setTab = (next: string) => {
     if (next === "batches") window.location.assign("/fulfillment/batches")
     else setFulfillmentTab(next)

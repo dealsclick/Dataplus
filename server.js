@@ -291,13 +291,16 @@ async function standaloneLabelContext(user) {
   const settings = postgres.isPostgresEnabled()
     ? normalizeSystemSettings(await postgres.readStateField("systemSettings") || {})
     : readSystemSettingsStore(dbCache.data?.systemSettings || {});
+  const carrierSettings = postgres.isPostgresEnabled()
+    ? await postgres.readStateField("fulfillmentOperationsSettings") || {}
+    : dbCache.data?.fulfillmentOperationsSettings || {};
   const config = standaloneVeeqoConfig(settings);
   let echoEnabled = true;
   if (postgres.isPostgresEnabled()) {
     const access = await companyStore.companyCarrierAccess(user, { tenantId: LEGACY_TENANT, companyId: LEGACY_COMPANY });
     echoEnabled = access.some(row => row.id === "echosync" && row.enabled === true);
   }
-  const providers = createStandaloneLabelProviders({ settings, config, request: createVeeqoLabelRequest(standaloneVeeqoConfig), ups: upsRating, usps: uspsApi, echo: echoSync, credentials: carrierCredentials, echoEnabled });
+  const providers = createStandaloneLabelProviders({ settings, carrierSettings, config, request: createVeeqoLabelRequest(standaloneVeeqoConfig), ups: upsRating, usps: uspsApi, echo: echoSync, credentials: carrierCredentials, echoEnabled });
   return { settings, config, providers };
 }
 const standaloneLabels = createStandaloneLabels({

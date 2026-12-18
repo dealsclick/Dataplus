@@ -16,21 +16,22 @@ function input() {
 async function fixture(t, options = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'labels-carriers-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const carrierSettings = options.carrierSettings || {};
   const calls = [], config = { enabled: true, baseUrl: 'https://api.veeqo.com', apiKey: 'veeqo-fixture-secret' };
   const runtime = { ups: { clientId: 'ups-client', clientSecret: 'ups-secret', accountNumber: 'ABC123', environment: 'production' }, usps: { clientId: 'usps-client', clientSecret: 'usps-secret', environment: 'production' }, echo: { shipperUsername: 'echo-user', shipperApiKey: 'echo-secret' } };
   const request = async (url, requestOptions = {}) => {
     calls.push({ provider: 'veeqo', url, options: requestOptions });
     if (options.veeqoFailure) throw new Error('Veeqo temporarily unavailable');
-    if (url.endsWith('/rates')) return { remote_shipment_id: 'remote-123', request_token: 'private-token', quotes: [{ rate_id: 'same-id', sub_carrier_id: 'USPS', service_name: 'Ground Advantage', total_charge: '6.41', currency_code: 'USD', shipping_service_options: options.serviceOptions || [] }, { rate_id: 'media', sub_carrier_id: 'USPS', service_name: 'Media Mail', total_charge: '5.25', currency_code: 'USD' }], unavailable_quotes: [{ name: 'FedEx Overnight', sub_carrier_id: 'FEDEX', unavailable_reasons: [{ message: 'Not available for this package.' }] }] };
+    if (url.endsWith('/rates')) return { remote_shipment_id: 'remote-123', request_token: 'private-token', quotes: [{ rate_id: 'same-id', sub_carrier_id: 'USPS', service_name: 'Ground Advantage', total_charge: '6.41', currency_code: 'USD', shipping_service_options: options.serviceOptions || [] }, { rate_id: 'media', sub_carrier_id: 'USPS', service_name: options.restrictedServiceName || 'Media Mail', total_charge: '5.25', currency_code: 'USD' }], unavailable_quotes: [{ name: 'FedEx Overnight', sub_carrier_id: 'FEDEX', unavailable_reasons: [{ message: 'Not available for this package.' }] }] };
     return { successful: { 'remote-123': { tracking_number: 'TEST-USPS', total_charge: { value: '6.41', unit: 'USD' }, label_content: Buffer.from('%PDF-1.4 test').toString('base64') } } };
   };
   const ups = { config: upsApi.config, shopRates: async value => { calls.push({ provider: 'ups', action: 'quote', input: value }); return { rates: [{ id: 'same-id', serviceCode: '03', carrier: 'UPS', service: 'UPS Ground', amount: 8.5, currency: 'USD' }, { id: 'same-id', serviceCode: '01', carrier: 'UPS', service: 'UPS Next Day Air', amount: 24, currency: 'USD' }] }; }, createShipment: async value => { calls.push({ provider: 'ups', action: 'buy', input: value }); if (options.upsBuyFailure) throw new Error('Accepted, response lost'); return { content: Buffer.from('GIF89a fixture'), trackingNumber: 'TEST-UPS', amount: 8.5, currency: 'USD' }; } };
-  const usps = { config: uspsApi.config, shopRates: async value => { calls.push({ provider: 'usps', action: 'quote', input: value }); return { rates: [{ id: 'same-id', carrier: 'USPS', service: 'USPS Library Mail', amount: 4, currency: 'USD' }] }; } };
+  const usps = { config: uspsApi.config, shopRates: async value => { calls.push({ provider: 'usps', action: 'quote', input: value }); return { rates: [{ id: 'same-id', carrier: 'USPS', service: 'USPS Priority Mail', amount: 4, currency: 'USD' }] }; } };
   const echo = { publicStatus: () => ({ shipperConfigured: true }), quoteLtl: async value => { calls.push({ provider: 'echosync', action: 'quote', input: value }); return { Rates: [{ CarrierName: 'Test Freight', TotalCharge: 150, CarrierTransitDays: 2 }] }; } };
-  const context = async () => ({ settings: {}, config, providers: createStandaloneLabelProviders({ settings: { shippingLabelAutoSelectRule: 'preferred', shippingLabelPreferredCarrier: 'FedEx', shippingRaterVeeqoEnabled: false }, config, request, ups, usps, echo, credentials: { getUps: () => runtime.ups, getUsps: () => runtime.usps, getEchoSync: () => runtime.echo }, env: { UPS_RATING_ENABLED: 'false', USPS_API_ENABLED: 'false' }, echoEnabled: options.echoEnabled !== false }) });
+  const context = async () => ({ settings: {}, config, providers: createStandaloneLabelProviders({ carrierSettings, settings: { shippingLabelAutoSelectRule: 'preferred', shippingLabelPreferredCarrier: 'FedEx', shippingRaterVeeqoEnabled: false }, config, request, ups, usps, echo, credentials: { getUps: () => runtime.ups, getUsps: () => runtime.usps, getEchoSync: () => runtime.echo }, env: { UPS_RATING_ENABLED: 'false', USPS_API_ENABLED: 'false' }, echoEnabled: options.echoEnabled !== false }) });
   const store = createLabelStore({ directory, getPool: () => null });
   const service = createStandaloneLabels({ store, context });
-  return { service, store, calls, context, runtime };
+  return { service, store, calls, context, runtime, carrierSettings };
 }
 test('warehouse full state and US country names normalize without rewriting saved warehouse data', () => {
   const source = input(), normalized = normalizeShipment(source);
@@ -38,14 +39,14 @@ test('warehouse full state and US country names normalize without rewriting save
   assert.equal(source.from.state, 'NEW YORK');
   const bad = input(); bad.from.state = 'Puerto Rico'; assert.throws(() => normalizeShipment(bad), /50 states/);
 });
-test('all connected parcel accounts return all services, ignore automation preferences, and expose unavailable reasons', async t => {
+test('connected accounts return only enabled services while ignoring automatic carrier selection', async t => {
   const { service, calls, context } = await fixture(t);
   const quote = await service.quote(user, input());
   assert.deepEqual(new Set(quote.rates.map(r => r.provider)), new Set(['veeqo', 'ups', 'usps']));
-  assert.ok(quote.rates.some(r => r.service === 'Media Mail')); assert.ok(quote.rates.some(r => r.service === 'UPS Next Day Air'));
+  assert.ok(!quote.rates.some(r => r.service === 'Media Mail')); assert.ok(quote.rates.some(r => r.service === 'UPS Next Day Air'));
   assert.equal(new Set(quote.rates.map(r => r.id)).size, quote.rates.length, 'provider rate ids cannot collide');
   assert.equal(quote.providers.find(p => p.id === 'echosync').status, 'skipped');
-  assert.match(quote.unavailableRates[0].reason, /Not available/);
+  assert.equal(quote.unavailableRates.length, 0); // Unconfigured services stay hidden, including unavailable rows.
   const body = calls.find(c => c.provider === 'veeqo').options.body;
   assert.equal(body.include_amazon_rates, true); assert.equal(body.include_unavailable_quotes, true); assert.equal(body.shipping_configuration_ids, undefined);
   const direct = calls.find(c => c.provider === 'ups').input;
@@ -137,7 +138,7 @@ test('standalone USPS asks for ALL mail classes, honors ship date, and preserves
 });
 
 test('restricted-content services require explicit qualification before booking', async t => {
-  const {service,calls}=await fixture(t), quote=await service.quote(user,input()), rate=quote.rates.find(r=>r.service==='Media Mail');
+  const {service,calls}=await fixture(t,{restrictedServiceName:'Library Mail',carrierSettings:{carriers:[{id:'usps',services:[{name:'USPS Library Mail',enabled:true}]}]}}), quote=await service.quote(user,input()), rate=quote.rates.find(r=>r.service==='Library Mail');
   const request={quoteId:quote.quoteId,rateId:rate.id,confirmPurchase:true};
   await assert.rejects(service.buy(user,request),/contents qualify/);
   assert.equal(calls.some(c=>c.url?.endsWith('/shipments')),false);
@@ -164,4 +165,63 @@ test('direct UPS uses the same residential address and units for rating and book
   const booking=JSON.parse(calls.find(c=>c.url.includes('/shipments/')).options.body).ShipmentRequest.Shipment;
   assert.deepEqual(rating.ShipTo.Address,booking.ShipTo.Address);assert.equal(booking.ShipTo.Address.ResidentialAddressIndicator,'');
   assert.equal(rating.Package[0].PackageWeight.Weight,booking.Package.PackageWeight.Weight);
+});
+
+test('Labels maps USPS variants to enabled families and excludes unconfigured mailing services', () => {
+ const {createLabelPreferences}=require('../lib/standalone-label-preferences');
+ const preferences=createLabelPreferences({});
+ for(const service of ['USPS Ground Advantage (1 - 70 lb)','USPS Ground Advantage Machinable Cubic Soft Pack Tier 1','USPS Priority Mail Cubic®','USPS Priority Mail Express Flat Rate Envelope'])assert.equal(preferences.rateAllowed('usps',{carrier:'USPS',service}),true,service);
+ for(const service of ['USPS Marketing Mail Heavy Printed Matter Commercial Machinable Nonpresorted','USPS Library Mail','USPS Media Mail'])assert.equal(preferences.rateAllowed('usps',{carrier:'USPS',service}),false,service);
+ assert.equal(preferences.rateAllowed('veeqo',{carrier:'Unconfigured Carrier',service:'Ground'}),false);
+ const limited=createLabelPreferences({carriers:[{id:'usps',services:[{name:'USPS Ground Advantage',enabled:false},{name:'USPS Priority Mail',enabled:false}]}]});
+ assert.equal(limited.rateAllowed('veeqo',{carrier:'usps',service:'USPS Ground Advantage (1 - 70 lb)'}),false);
+ assert.equal(limited.rateAllowed('usps',{carrier:'USPS',service:'USPS Priority Mail Cubic'}),false);
+ assert.equal(limited.rateAllowed('usps',{carrier:'USPS',service:'USPS Priority Mail Express'}),true);
+});
+
+test('disabled carriers and services are removed from quotes across sources, including unavailable rows',async t=>{
+ const {service,calls,carrierSettings}=await fixture(t,{carrierSettings:{carriers:[{id:'usps',enabled:false},{id:'ups',services:[{name:'UPS Next Day Air',enabled:false}]}]}});
+ const quote=await service.quote(user,{...input(),carrierSettings:{carriers:[{id:'usps',enabled:true}]}});
+ assert.ok(quote.rates.length>0);assert.ok(quote.rates.every(rate=>rate.carrier==='UPS' && rate.service==='UPS Ground'));
+ assert.equal(calls.some(call=>call.provider==='usps'),false);
+ assert.ok(quote.unavailableRates.every(rate=>rate.carrier!=='USPS'));
+ assert.equal(carrierSettings.carriers[0].enabled,false);
+ const {createLabelPreferences}=require('../lib/standalone-label-preferences');
+ const preferences=createLabelPreferences(carrierSettings);
+ assert.equal(preferences.rateAllowed('veeqo',{carrier:'UPS',service:'UPS Next Day Air® (Saturday)'}),false);
+ assert.equal(preferences.rateAllowed('veeqo',{carrier:'UPS',service:'UPS Ground'}),true);
+});
+
+test('disabling a saved rate blocks purchase before creating an intent while existing cached labels still print',async t=>{
+ const {service,calls,store,carrierSettings}=await fixture(t,{carrierSettings:{carriers:[]}});
+ const quote=await service.quote(user,input()),selected=quote.rates.find(rate=>rate.provider==='ups' && rate.service==='UPS Ground');
+ carrierSettings.carriers=[{id:'ups',services:[{name:'UPS Ground',enabled:false}]}];
+ await assert.rejects(service.buy(user,{quoteId:quote.quoteId,rateId:selected.id,confirmPurchase:true}),/has been disabled/);
+ assert.equal(await store.get('purchase',quote.quoteId),null);assert.equal(calls.some(call=>call.action==='buy'),false);
+ carrierSettings.carriers=[];
+ assert.equal((await service.buy(user,{quoteId:quote.quoteId,rateId:selected.id,confirmPurchase:true})).status,'purchased');
+ carrierSettings.carriers=[{id:'ups',enabled:false}];
+ assert.match((await service.file(quote.quoteId,user)).toString(),/^GIF89a/);
+ assert.equal(calls.filter(call=>call.action==='buy').length,1);
+});
+
+test('Labels uses readable provider labels and insurance defaults to a numeric zero at booking',async t=>{
+ const {service,calls}=await fixture(t,{serviceOptions:[{key:'value_added_service__VAS_GROUP_ID_CONFIRMATION',label:'Delivery confirmation',type:'select',values:[{value:'NO_CONFIRMATION',label:'No confirmation'}]},{key:'liability_amount',label:'Insurance',type:'number',default:null,validation:{min:0,max:1000}}]});
+ const quote=await service.quote(user,input()),selected=quote.rates.find(rate=>rate.service==='Ground Advantage');
+ assert.equal(selected.serviceOptions[0].title,'Delivery confirmation');assert.equal(selected.serviceOptions[1].title,'Insurance');assert.equal(selected.serviceOptions[1].default,0);
+ const request={quoteId:quote.quoteId,rateId:selected.id,confirmPurchase:true};
+ const label=await service.buy(user,request);assert.equal(label.status,'purchased');
+ const booking=calls.find(call=>call.url?.endsWith('/shipments')).options.body.shipments[0];
+ assert.equal(booking.liability_amount,0);assert.equal(booking.value_added_service__VAS_GROUP_ID_CONFIRMATION,'NO_CONFIRMATION');
+});
+
+test('insurance keeps carrier limits, rejects invalid amounts, and requires acknowledgement for added charges',async t=>{
+ const {service,calls}=await fixture(t,{serviceOptions:[{key:'liability_amount',type:'number',validation:{min:0,max:100}}]});
+ const quote=await service.quote(user,input()),selected=quote.rates.find(rate=>rate.service==='Ground Advantage');
+ const request={quoteId:quote.quoteId,rateId:selected.id,confirmPurchase:true,confirmServiceCharges:true};
+ for(const value of [-1,101,'1e2','NaN','1.001'])await assert.rejects(service.buy(user,{...request,serviceSelections:{liability_amount:value}}),/valid (?:Insurance|insurance)/);
+ await assert.rejects(service.buy(user,{...request,serviceSelections:{liability_amount:50},confirmServiceCharges:false}),/final carrier charge/);
+ assert.equal(calls.some(call=>call.url?.endsWith('/shipments')),false);
+ await service.buy(user,{...request,serviceSelections:{liability_amount:'50.25'}});
+ assert.equal(calls.find(call=>call.url?.endsWith('/shipments')).options.body.shipments[0].liability_amount,50.25);
 });
