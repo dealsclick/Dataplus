@@ -38,10 +38,45 @@ async function test() {
   assert.equal((await call("", "GET")).account, null);
   await call("/profile", "PUT", {}, "", 401);
   await call("/register", "POST", user, "", 403, { origin: "https://example.org" });
-  const registration = await call("/register", "POST", user);
+  const issue = email => call("/signup-pin", "POST", { email });
+  const verify = (email, { challenge, demoPin }, status = 200) =>
+    call("/verify-signup-pin", "POST", { email, challenge, pin: demoPin }, "", status);
+  async function register(data, status) {
+    const proof = await verify(data.email, await issue(data.email));
+    return call("/register", "POST", { ...data, signupToken: proof.signupToken }, "", status);
+  }
+  await call("/register", "POST", user, "", 400);
+  await call("/signup-pin", "POST", { email: "no-domain" }, "", 400);
+  await call("/signup-pin", "POST", user, "", 403, { origin: "https://example.org" });
+  const oldPin = await issue(user.email);
+  assert.match(oldPin.demoPin, /^[0-9]{6}$/);
+  assert.equal(oldPin.cookie, "");
+  const fresh = await issue(user.email);
+  await verify(user.email, oldPin, 400);
+  await verify("other@example.com", fresh, 400);
+  await verify(user.email, { ...fresh, demoPin: "000000" }, 400);
+  const proof = await verify(user.email.toUpperCase(), fresh);
+  assert.equal(proof.cookie, "");
+  await verify(user.email, fresh, 400);
+  await call("/register", "POST", { ...user, email: "other@example.com", signupToken: proof.signupToken }, "", 400);
+  const registration = await call("/register", "POST", { ...user, signupToken: proof.signupToken });
+  await call("/register", "POST", { ...user, signupToken: proof.signupToken }, "", 400);
+  const expireEmail = "expire@example.com";
+  const expired = await issue(expireEmail);
+  now += 600001;
+  await verify(expireEmail, expired, 400);
+  const locked = await issue(expireEmail);
+  for (let i = 0; i < 5; i++) await verify(expireEmail, { ...locked, demoPin: "000000" }, 400);
+  await verify(expireEmail, locked, 400);
+  for (let i = 0; i < 4; i++) await issue(expireEmail);
+  await call("/signup-pin", "POST", { email: expireEmail }, "", 429);
+  const another = { ...user, email: "timeout@example.com" };
+  const timeout = await verify(another.email, await issue(another.email));
+  now += 900001;
+  await call("/register", "POST", { ...another, signupToken: timeout.signupToken }, "", 400);
   const { id, revision } = registration.account;
   assert.equal(registration.account.status, "pending");
-  await call("/register", "POST", user, "", 409);
+  await register(user, 409);
   await call("/signin", "POST", { ...user, password: "incorrect" }, "", 401);
   const body = { id, revision, fullName: user.fullName, profile };
   const saved = await call("/profile", "PUT", body, registration.cookie);
@@ -58,7 +93,7 @@ async function test() {
   const replay = await call("/orders", "POST", order, registration.cookie);
   assert.equal(replay.account.orders.length, 1);
   assert.equal(submitted.account.orders[0].status, "pending");
-  const second = await call("/register", "POST", { ...user, email: randomUUID() + "@example.com" });
+  const second = await register({ ...user, email: randomUUID() + "@example.com" });
   await call("/profile", "PUT", body, second.cookie, 409);
   await call("/review", "GET", null, registration.cookie, 403);
   const admin = { test: "admin" };
@@ -90,6 +125,6 @@ async function test() {
   assert.ok(!raw.includes(user.password) && !raw.includes("secret-test"));
   now += 8 * 86400000;
   assert.equal((await call("", "GET", null, login.cookie)).account, null);
-  console.log("BuySupply account, persistence, isolation, expiry and sequential approval tests passed.");
+  console.log("BuySupply signup PIN, account, persistence, isolation, expiry and sequential approval tests passed.");
 }
 test().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => { server.close(); await pool.end(); });

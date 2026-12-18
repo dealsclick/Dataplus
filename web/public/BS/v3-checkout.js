@@ -147,7 +147,6 @@
     const businessPanel = root.querySelector("[data-business-panel]");
     const certificatePanel = root.querySelector("[data-certificate-panel]");
     const billingPanel = root.querySelector("[data-billing-panel]");
-    const nameRow = root.querySelector("[data-name-row]");
     const accountStatus = root.querySelector("[data-account-status]");
     const calculateShippingButton = root.querySelector("[data-calculate-shipping]");
     const shippingStatus = root.querySelector("[data-shipping-status]");
@@ -173,7 +172,6 @@
     let editing = false;
     let busy = false;
     let currentStep = 1;
-    let authMode = params.get("mode") === "register" ? "register" : "signin";
     let cart = readCart();
     let shippingQuote = null;
     let quoteRequest = 0;
@@ -201,17 +199,9 @@
       return false;
     }
 
-    function setAuthMode(mode) {
-      authMode = mode;
-      root.querySelectorAll("[data-auth-mode]").forEach((button) => button.setAttribute("aria-selected", String(button.dataset.authMode === mode)));
-      nameRow.hidden = mode !== "register";
-      root.querySelector("[data-password-help]").textContent = mode === "register"
-        ? "Choose a demo password with at least 8 characters. Do not reuse a real password."
-        : "Use your saved demo password or try a sample customer below.";
-      nextButton.textContent = mode === "register" ? "Create account" : "Sign in";
-      clearAlert();
-      field("password").autocomplete = mode === "register" ? "new-password" : "current-password";
-    }
+    const access = window.createBuySupplyAccess({
+      form, customer, run, clearAlert, showAlert, loadAccount, openSample: () => sample(profileMode)
+    });
 
     function syncConditionalPanels() {
       const isBusiness = field("purchaserType")?.value === "business";
@@ -412,13 +402,6 @@
 
     function validateStep() {
       clearAlert();
-      if (currentStep === 1) {
-        if (authMode === "register" && !value("fullName")) { invalidate("fullName"); showAlert("Enter your full name."); return false; }
-        if (!value("email") || !field("email").checkValidity()) { invalidate("email"); showAlert("Enter a valid email address."); return false; }
-        if (!value("password")) { invalidate("password"); showAlert("Enter a password."); return false; }
-        return true;
-      }
-
       if (currentStep === 2) {
         const purchaser = field("purchaserType")?.value;
         if (!value("contactName")) { invalidate("contactName"); showAlert("Enter your full name."); return false; }
@@ -578,10 +561,10 @@
       backButton.hidden = step === 1 || overview || (step === 2 && !editing);
       backButton.textContent = step === 2 ? "Cancel" : step === 3 && summary ? "Return to cart" : "Back";
       nextButton.hidden = step === 4 || overview;
-      if (step === 1) setAuthMode(authMode);
+      if (step === 1) access.start(params.get("mode"), false);
       else nextButton.textContent = step === 2 ? "Continue" : profileMode ? "Save details" : "Review order";
       placeButton.hidden = step !== 4;
-      root.querySelector(".v3-checkout-actions").hidden = overview;
+      root.querySelector(".v3-checkout-actions").hidden = step === 1 || overview;
       root.querySelector("[data-toggle-summary]").setAttribute("aria-expanded", String(step === 4));
       if (step === 4) {
         root.querySelector(".v3-confirm-row").after(paymentError);
@@ -621,12 +604,12 @@
       if (compact && !profileMode) calculateShippingRates();
     }
 
-    function sample() {
+    function sample(viewProfile = false) {
       if (account) return;
       preview = true;
-      seedDemoCart(true);
+      if (!viewProfile) seedDemoCart(true);
       cart = readCart();
-      profileMode = false;
+      profileMode = viewProfile;
       window.scrollTo(0, 0);
       loadAccount({
         fullName: "Alex Morgan", email: "alex@example.com", status: "approved", orders: [],
@@ -657,17 +640,9 @@
     }
 
     async function proceed() {
+      if (currentStep === 1) return access.proceed();
       if (currentStep === 3 && !profileMode && cartChanged()) return showAlert("Your cart changed. Reload to review the latest items.");
       if (!validateStep()) return;
-      if (currentStep === 1) {
-        const result = await customer.request("/" + authMode, {
-          email: value("email"), password: field("password").value,
-          ...(authMode === "register" ? { fullName: value("fullName") } : {})
-        });
-        loadAccount(result);
-        window.scrollTo(0, 0);
-        return;
-      }
       if (currentStep === 2) {
         if (!value("deliveryPhone")) field("deliveryPhone").value = value("businessPhone");
         compact = editing && Boolean(account.profile);
@@ -693,8 +668,6 @@
     }
 
     root.addEventListener("click", event => {
-      const modeButton = event.target.closest("[data-auth-mode]");
-      if (modeButton) setAuthMode(modeButton.dataset.authMode);
       if (event.target.closest("[data-preview]")) sample();
       const action = event.target.closest("[data-edit]")?.dataset.edit;
       if (!action) return;

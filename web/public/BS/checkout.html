@@ -9,10 +9,11 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="buysupply-mockup.css?v=mockup-v3">
-  <link rel="stylesheet" href="v3-checkout.css?v=5">
+  <link rel="stylesheet" href="v3-checkout.css?v=6">
   <script src="vendor/lucide.min.js" defer></script>
   <script src="buysupply-mockup.js?v=cart-5" defer></script>
-  <script src="v3-checkout.js?v=5" defer></script>
+  <script src="v3-access.js?v=6" defer></script>
+  <script src="v3-checkout.js?v=6" defer></script>
 </head>
 <body data-page="v3-checkout">
   <a class="skip-link" href="#checkout-main">Skip to checkout</a>
@@ -62,18 +63,47 @@
         <form class="v3-checkout-card" data-checkout-form novalidate method="post" hidden>
           <div class="v3-form-alert" data-form-alert hidden role="alert"></div>
 
-          <section class="v3-step" data-step="1" aria-labelledby="step-account-title">
-            <div class="v3-step-heading"><h2 id="step-account-title">Welcome to BuySupply</h2><p>Sign in or create an account to save your checkout details.</p></div>
-            <div class="v3-auth-tabs" role="tablist" aria-label="Account access">
-              <button type="button" role="tab" aria-selected="true" data-auth-mode="signin">Sign in</button>
-              <button type="button" role="tab" aria-selected="false" data-auth-mode="register">Create account</button>
+          <section class="v3-step v3-access" data-step="1" aria-labelledby="step-account-title">
+            <div class="v3-auth-tabs" role="group" aria-label="Account access">
+              <button type="button" aria-pressed="true" data-auth-mode="signin">Sign in</button>
+              <button type="button" aria-pressed="false" data-auth-mode="register">Create account</button>
             </div>
+            <button class="v3-text-action" type="button" data-access-back hidden><i data-lucide="arrow-left"></i> Back to sign in</button>
+            <div class="v3-step-heading" aria-live="polite">
+              <h2 id="step-account-title" tabindex="-1">Welcome back</h2>
+              <p data-access-intro></p>
+            </div>
+            <div data-recipient hidden><strong></strong><button type="button" class="v3-text-action" data-edit-email>Change email</button></div>
+            <aside class="v3-inbox" aria-label="Demo inbox" hidden>
+              <div><i data-lucide="mail"></i><strong>Demo inbox</strong><small>No email sent</small></div>
+              <p data-message></p>
+              <div data-inbox-pin>
+                <output aria-label="Demo PIN"></output>
+                <button type="button" class="v3-text-action" data-fill-pin>Use PIN</button>
+              </div>
+              <button type="button" class="button primary" data-mail-link hidden></button>
+            </aside>
             <div class="v3-field-grid">
-              <label class="v3-field v3-full" data-name-row hidden><span>Full name *</span><input name="fullName" autocomplete="name"></label>
-              <label class="v3-field v3-full"><span>Email address *</span><input name="email" type="email" autocomplete="email" required></label>
-              <label class="v3-field v3-full"><span>Password *</span><input name="password" type="password" autocomplete="current-password" maxlength="256" required><small data-password-help>Use the password you created for this demo account.</small></label>
+              <label class="v3-field v3-full"><span>Email address</span><input name="email" type="email" autocomplete="email" maxlength="254" required></label>
+              <label class="v3-field v3-full" hidden><span>6-digit PIN</span><input name="emailPin" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code" maxlength="6" placeholder="000000"></label>
+              <label class="v3-field v3-full" hidden><span>Full name</span><input name="fullName" maxlength="120" autocomplete="name"></label>
+              <div class="v3-field v3-full" data-password-row>
+                <span><label for="access-password">Password</label><button type="button" class="v3-text-action" data-auth-mode="reset">Forgot password?</button></span>
+                <input id="access-password" name="password" type="password" autocomplete="current-password" maxlength="256" required>
+                <small data-password-help hidden>At least 8 characters. Use a demo password only.</small>
+              </div>
+              <label class="v3-field v3-full" hidden><span>Confirm new password</span><input type="password" name="confirmPassword" maxlength="256" autocomplete="new-password"></label>
             </div>
-            <button type="button" class="v3-text-action v3-sample" data-preview>Try a returning customer</button>
+            <button class="v3-text-action" data-resend type="button" hidden></button>
+            <button class="button primary" data-access-submit type="button">Sign in</button>
+            <div data-other-access>
+              <div class="v3-or">Or sign in without a password</div>
+              <div class="v3-alt-login">
+                <button type="button" data-auth-mode="pin"><i data-lucide="hash"></i>One-time PIN</button>
+                <button type="button" data-auth-mode="link"><i data-lucide="mail"></i>Email sign-in link</button>
+              </div>
+              <button type="button" class="v3-text-action v3-sample" data-preview>Try a returning customer</button>
+            </div>
           </section>
 
           <section class="v3-step" data-step="2" aria-labelledby="step-purchaser-title" hidden>
