@@ -87,6 +87,14 @@ async function run() {
   assert.equal(cheapest.length, 1);
   assert.equal(cheapest[0].id, "direct");
   assert.equal(cheapest[0].deliveryDate, "");
+  const weekend = { ...ups, service: "UPS Next Day Air® (Saturday)", deliveryEstimate: "2026-12-20T07:59:59Z" };
+  const saturday = normalizePublicQuote({ rates: [weekend] }).rates[0];
+  assert.equal(saturday.serviceName, "UPS Next Day Air (Saturday)");
+  assert.equal(saturday.amountCents, 12735);
+  assert.equal(saturday.deliveryDate, "");
+  const matching = { ...weekend, id: "matching", deliveryEstimate: "2026-12-19" };
+  assert.equal(normalizePublicQuote({ rates: [weekend, matching] }).rates[0].deliveryDate, "2026-12-19");
+  assert.equal(normalizePublicQuote({ rates: [{ ...weekend, service: "UPS Next Day Air" }] }).rates[0].deliveryDate, weekend.deliveryEstimate);
   const parcelPlan = await planBuySupplyShipment({
     to: { line1: "350 5th Ave", city: "New York", state: "NY", postalCode: "10118", country: "US" },
     items: [{ sku: "BUS103645TRV", qty: 2 }, { sku: "BUSB3224574GEC", qty: 1 }]
