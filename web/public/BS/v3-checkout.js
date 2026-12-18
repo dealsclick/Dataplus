@@ -41,6 +41,99 @@
     return { label: "Taxable", message: "Applicable sales tax is included." };
   }
 
+  // Only the scenario key survives review. The inputs have no form names and
+  // never participate in account, shipping, order or browser storage payloads.
+  function demoCardEntry(panel) {
+    const samples = [
+      { key: "test_visa", name: "Visa", number: "4242 4242 4242 4242" },
+      { key: "test_mastercard", name: "Mastercard", number: "5555 5555 5555 4444" },
+      { key: "test_decline", name: "Declined Visa", number: "4000 0000 0000 0002" }
+    ];
+    const number = panel.querySelector("[data-card-number]");
+    const expiry = panel.querySelector("[data-card-expiry]");
+    const cvv = panel.querySelector("[data-card-cvv]");
+    const entry = panel.querySelector("[data-card-entry]");
+    const ready = panel.querySelector("[data-card-ready]");
+    const error = panel.querySelector("#card-error");
+    const examples = panel.querySelector("details");
+    const digits = text => text.replace(/\D/g, "");
+    let selected = null;
+
+    function clear() {
+      error.hidden = true;
+      for (const input of [number, expiry, cvv]) {
+        input.removeAttribute("aria-invalid");
+        input.value = "";
+      }
+      examples.open = false;
+    }
+    function reset() {
+      clear();
+      selected = null;
+      ready.hidden = true;
+      entry.hidden = false;
+    }
+    function warn(input, message) {
+      input.setAttribute("aria-invalid", "true");
+      error.textContent = message;
+      error.hidden = false;
+      input.focus({ preventScroll: true });
+      input.scrollIntoView({ block: "center" });
+      return false;
+    }
+    panel.addEventListener("input", ({ target }) => {
+      error.hidden = true;
+      target.removeAttribute("aria-invalid");
+      const raw = digits(target.value);
+      if (target === number) {
+        if (!samples.some(sample => digits(sample.number).startsWith(raw))) {
+          clear();
+          examples.open = true;
+          return warn(number, "Use one of the test numbers below.");
+        }
+        number.value = raw.replace(/(\d{4})(?=\d)/g, "$1 ");
+      } else if (target === expiry) {
+        const date = raw.length === 6 && raw.slice(2, 4) === "20" ? raw.slice(0, 2) + raw.slice(4) : raw;
+        expiry.value = date.replace(/^(\d{2})(\d+)/, "$1/$2");
+      } else if (target === cvv) cvv.value = raw.slice(0, 3);
+    });
+    for (const sample of samples) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = sample.name + " · " + sample.number;
+      button.onclick = () => {
+        clear();
+        number.value = sample.number;
+        expiry.value = "12/" + String(new Date().getFullYear() + 3).slice(-2);
+        cvv.value = "123";
+        number.focus();
+      };
+      panel.querySelector("[data-test-examples]").append(button);
+    }
+    panel.querySelector("[data-change-card]").onclick = () => { reset(); number.focus(); };
+    window.addEventListener("pagehide", reset);
+    function validate() {
+      if (selected) return true;
+      const sample = samples.find(item => digits(item.number) === digits(number.value));
+      if (!sample) {
+        examples.open = true;
+        return warn(number, "Enter a complete test card number or choose one below.");
+      }
+      const match = /^(0[1-9]|1[0-2])\/(\d{2})$/.exec(expiry.value);
+      if (!match || new Date(2000 + Number(match[2]), Number(match[1]), 1) <= new Date()) {
+        return warn(expiry, "Enter a valid, unexpired date in MM/YY format.");
+      }
+      if (!/^\d{3}$/.test(cvv.value)) return warn(cvv, "Enter a 3-digit test CVV.");
+      selected = sample.key;
+      clear();
+      entry.hidden = true;
+      ready.hidden = false;
+      ready.querySelector("strong").textContent = sample.name + " ending in " + sample.number.slice(-4) + " (test)";
+      return true;
+    }
+    return { reset, validate, key: () => selected, label: () => ready.querySelector("strong").textContent };
+  }
+
   function initCheckout() {
     if (!root) return;
     seedDemoCart();
@@ -68,6 +161,11 @@
     const logout = root.querySelector("[data-sign-out]");
     const heading = root.querySelector("h1");
     const intro = root.querySelector("[data-intro]");
+    const cardPanel = root.querySelector("[data-card-panel]");
+    const card = demoCardEntry(cardPanel);
+    const paymentError = root.querySelector("[data-payment-error]");
+    cardPanel.addEventListener("input", () => { paymentError.hidden = true; });
+    cardPanel.querySelector("[data-test-examples]").addEventListener("click", () => { paymentError.hidden = true; });
     let profileMode = params.has("account") || params.get("mode") === "profile" || !readCart().length;
     let account = null;
     let preview = false;
@@ -120,7 +218,13 @@
       businessPanel.hidden = !isBusiness;
       certificatePanel.hidden = !isBusiness || field("taxChoice")?.value !== "upload" || hasPendingCertificate();
       billingPanel.hidden = field("sameAddress")?.checked !== false;
-      root.querySelector("[data-card-panel]").hidden = profileMode || field("payment").value !== "card";
+      const payment = field("payment");
+      if (!isBusiness) payment.value = "card";
+      payment.hidden = !isBusiness;
+      root.querySelector("#payment-heading span").textContent = isBusiness ? "Payment" : "Credit card";
+      root.querySelector("[data-terms-payment]").hidden = payment.value !== "terms";
+      cardPanel.hidden = profileMode || payment.value !== "card";
+      if (cardPanel.hidden) card.reset();
       renderSummary();
     }
 
@@ -141,10 +245,9 @@
       else shippingStatus.removeAttribute("data-state");
     }
 
-    const paymentError = root.querySelector("[data-payment-error]");
     function paymentLabel() {
       if (field("payment").value === "terms") return "Net terms requested";
-      return field("testCard").selectedOptions[0].text + " (test)";
+      return card.label();
     }
 
     function shippingRateLabel(rate) {
@@ -293,13 +396,10 @@
           <b>${money(item.price * item.qty)}</b>
         </div>`).join("") : `<div class="v3-summary-empty"><strong>Your cart is empty.</strong><a href="cart.html">Return to cart</a></div>`;
       root.querySelector("[data-summary-subtotal]").textContent = money(amounts.subtotal);
-      root.querySelector("[data-summary-shipping]").textContent = shippingQuote?.selectedRate ? money(amounts.shipping) : "Calculate";
+      root.querySelector("[data-summary-shipping]").textContent = shippingQuote?.selectedRate ? money(amounts.shipping) : "At checkout";
       root.querySelector("[data-summary-tax]").textContent = money(amounts.tax);
       root.querySelector("[data-summary-total]").textContent = money(amounts.total);
       root.querySelector("[data-mobile-total]").textContent = money(amounts.total);
-      const status = taxSelection(form);
-      root.querySelector("[data-tax-status]").textContent = `Tax status: ${status.label}`;
-      root.querySelector("[data-tax-message]").textContent = status.message;
       const count = cart.reduce((sum, item) => sum + item.qty, 0);
       document.querySelectorAll(".cart-count").forEach((element) => { element.textContent = count; });
       nextButton.disabled = busy;
@@ -362,6 +462,7 @@
           showAlert("The shipping quote expired. Calculate rates again.");
           return false;
         }
+        if (field("payment").value === "card") return card.validate();
       }
       return true;
     }
@@ -460,13 +561,14 @@
         : account.status === "pending" ? "You can submit an order now. We’ll review your account first, then your order."
         : profileMode ? "Manage your saved checkout details." : "";
       intro.hidden = !intro.textContent;
-      accountStatus.textContent = !account ? "Account required" : preview ? "Sample account" :
+      accountStatus.hidden = !account || (!profileMode && (preview || account.status === "approved"));
+      accountStatus.textContent = !account ? "" : preview ? "Sample account" :
         account.status === "approved" ? "Account approved" : "Pending approval";
       logout.hidden = !account;
       logout.textContent = preview ? "Exit sample" : "Sign out";
       savedPanel.hidden = !summary;
       editor.hidden = summary;
-      root.querySelector(".v3-payment-choices").hidden = overview;
+      root.querySelector(".v3-payment-choices").hidden = overview || (profileMode && value("purchaserType") !== "business");
       paymentError.hidden = true;
       root.querySelector("[data-shipping-calculator]").hidden = profileMode;
       root.querySelector("#step-delivery-title").textContent = overview ? "Saved checkout details" : summary ? "Your details" : "Delivery and payment";
@@ -497,6 +599,7 @@
 
     function loadAccount(record) {
       account = record;
+      card.reset();
       field("ein").value = "";
       field("certificateFile").value = "";
       field("certificateNumber").value = "";
@@ -619,7 +722,7 @@
 
     form.addEventListener("change", event => {
       if (["purchaserType", "taxChoice", "sameAddress"].includes(event.target.name)) syncConditionalPanels();
-      if (["testCard", "payment", "confirmOrder"].includes(event.target.name)) paymentError.hidden = true;
+      if (["payment", "confirmOrder"].includes(event.target.name)) paymentError.hidden = true;
       if (event.target.name === "payment") {
         syncConditionalPanels();
         if (compact && !preview) remember.hidden = false;
@@ -634,6 +737,7 @@
     nextButton.addEventListener("click", () => run(proceed));
     backButton.addEventListener("click", () => {
       if (currentStep === 4) return setStep(3);
+      if (currentStep === 3) card.reset();
       if (currentStep === 2 && editing) {
         clearShippingQuote("");
         return loadAccount(account);
@@ -668,13 +772,14 @@
         }
         const totalCents = Math.round(summaryAmounts().total * 100);
         const shipping = shippingRateLabel(shippingQuote.selectedRate);
-        const testPayment = field("payment").value === "card" ? value("testCard") : "terms";
+        const testPayment = field("payment").value === "card" ? card.key() : "terms";
         if (testPayment === "test_decline") {
+          card.reset();
           setStep(3, false);
-          field("testCard").focus();
+          cardPanel.querySelector("[data-card-number]").focus();
           paymentError.hidden = false;
           paymentError.textContent = "Test payment declined. Choose another card to continue. No order was placed.";
-          root.querySelector("[data-card-panel]").after(paymentError);
+          cardPanel.after(paymentError);
           paymentError.scrollIntoView({ block: "center" });
           return;
         }

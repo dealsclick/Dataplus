@@ -701,7 +701,7 @@ function normalizeSharedHeader() {
   if (stripInner) {
     stripInner.innerHTML = `
       <span>Welcome to BuySupply.com</span>
-      <span>Net terms available for approved accounts</span>
+      ${cartPageRoot ? "" : '<span data-account-promotion>Net terms available for approved accounts</span>'}
       <nav class="utility-links" aria-label="Quick links">
         <a href="quick-order.html">Bulk Order</a>
         <a href="help-me-source.html">Help Me Source</a>
@@ -3918,11 +3918,11 @@ function cartLineMarkup(item, controls = false) {
         : `<div class="product-visual mini" style="--visual: ${item.color || "#088eff"}"><i data-lucide="${item.icon || "package"}"></i></div>`}
       <div>
         <strong><a href="${productUrl(item.id)}">${item.name}</a></strong>
-        <small>${item.id} | ${money(item.price)} each | Contract eligible</small>
+        <small>${item.id} · ${money(item.price)} each</small>
       </div>
-      <span>${item.qty}</span>
+      ${controls ? "" : `<span>${item.qty}</span>`}
       <strong>${money(item.qty * item.price)}</strong>
-      ${controls ? `<div class="cart-qty-controls compact"><button type="button" data-cart-decrement="${item.id}">-</button><span>${item.qty}</span><button type="button" data-cart-increment="${item.id}">+</button><button class="remove" type="button" data-cart-remove="${item.id}">Remove</button></div>` : ""}
+      ${controls ? `<div class="cart-qty-controls compact"><button type="button" data-cart-decrement="${item.id}" aria-label="Decrease quantity of ${item.id}">-</button><span>${item.qty}</span><button type="button" data-cart-increment="${item.id}" aria-label="Increase quantity of ${item.id}">+</button><button class="remove" type="button" data-cart-remove="${item.id}" aria-label="Remove ${item.id}">Remove</button></div>` : ""}
     </div>
   `;
 }
@@ -3972,69 +3972,49 @@ function submitCheckoutOrder(checkoutRoot) {
 
 function renderCartPage() {
   if (!cartPageRoot) return;
-  const summary = cartSummary();
-  const minimumRemaining = orderMinimumRemaining(summary.subtotal);
+  const subtotal = cartSubtotal();
+  const minimumRemaining = orderMinimumRemaining(subtotal);
   const minimumMet = cart.length > 0 && minimumRemaining === 0;
   document.title = "Cart | BuySupply.com Mockup";
   cartPageRoot.innerHTML = `
     <div class="breadcrumbs"><a href="buysupply-mockup.html">Home</a><span>/</span><span>Cart</span></div>
-    <section class="order-detail-head">
-      <div>
-        <p class="eyebrow">Order draft</p>
-        <h1>Cart</h1>
-        <p>Review items, quantities, saved list options, and account checkout requirements before submitting the order.</p>
-      </div>
-      <div class="order-status-card">
-        <span class="status-pill processing">${cart.length} line items</span>
-        <strong>${money(summary.total)}</strong>
-        <small>PO required at checkout</small>
-      </div>
-    </section>
     <section class="order-detail-layout">
       <div class="order-main">
         <article class="account-panel">
           <div class="account-panel-head">
-            <div><p class="eyebrow">Items</p><h2>Order Items</h2></div>
+            <h1>Cart (${cart.reduce((sum, item) => sum + item.qty, 0)})</h1>
             <button class="button ghost small" type="button" data-open-bulk-add><i data-lucide="list-plus"></i>Bulk Add</button>
           </div>
           ${cart.length ? `<div class="business-line-list">${cart.map((item) => cartLineMarkup(item, true)).join("")}</div>` : `<div class="account-empty-state"><i data-lucide="shopping-cart"></i><strong>Your cart is empty</strong><span>Add catalog items, quick order SKUs, or saved purchasing lists to begin.</span><a class="button primary" href="fleet-vehicle-maintenance.html">Shop Fleet Products</a></div>`}
         </article>
-        <section class="order-two-col">
-          <article class="account-panel">
-            <div class="account-panel-head"><div><p class="eyebrow">Quick Add</p><h2>Add by SKU</h2></div></div>
+      </div>
+      <aside class="order-side">
+        <article class="account-side-card">
+          <h2>Order summary</h2>
+          <div class="subtotal"><span>Subtotal</span><strong>${money(subtotal)}</strong></div>
+          ${cart.length ? '<p>Shipping and tax calculated at checkout.</p>' : ""}
+          ${minimumMet
+            ? '<a class="button primary full" href="checkout.html">Proceed to Checkout</a>'
+            : cart.length ? `<p class="cart-shortfall">Add ${money(minimumRemaining)} to reach the $100 minimum.</p><button class="button primary full" disabled>Proceed to Checkout</button>` : ""}
+          <a class="cart-continue" href="index.html">Continue shopping</a>
+        </article>
+      </aside>
+      <div class="order-two-col">
+          <details class="account-panel">
+            <summary>Add by SKU</summary>
             <form class="business-form compact-form" data-cart-quick-add>
               <label>SKU<input name="sku" value="BS-FLT-101" required></label>
               <label>Qty<input name="qty" type="number" min="1" value="2" required></label>
               <button class="button primary" type="submit">Add Item</button>
             </form>
-          </article>
-          <article class="account-panel">
-            <div class="account-panel-head"><div><p class="eyebrow">Saved Lists</p><h2>Routine Purchasing</h2></div></div>
+          </details>
+          <details class="account-panel">
+            <summary>Saved lists</summary>
             <div class="account-setting-list">
               ${savedListData.map((list) => `<span><strong>${list.name}</strong><small>${list.items.length} items | <button type="button" data-add-saved-list="${list.id}">Add list to cart</button></small></span>`).join("")}
             </div>
-          </article>
-        </section>
+          </details>
       </div>
-      <aside class="order-side">
-        <article class="account-side-card">
-          <h2>Cart Summary</h2>
-          ${summaryMarkup(summary)}
-        </article>
-        <article class="account-side-card">
-          <h2>Checkout Requirements</h2>
-          <div class="approval-list">
-            <span><i data-lucide="user-round-check"></i> BuySupply account required</span>
-            <span><i data-lucide="shopping-bag"></i> $100 merchandise minimum</span>
-            <span><i data-lucide="file-check-2"></i> Purchase order number</span>
-            <span><i data-lucide="landmark"></i> Net terms or stored card</span>
-            <span><i data-lucide="shield-check"></i> Tax exemption review support</span>
-          </div>
-          ${minimumMet
-            ? `<div class="account-alert compact success"><i data-lucide="check-circle-2"></i><span>$100 order minimum reached.</span></div><a class="button primary full" href="checkout.html">Proceed to Checkout</a>`
-            : `<div class="account-alert compact"><i data-lucide="shopping-bag"></i><span>${cart.length ? `Add ${money(minimumRemaining)} more to reach the $100 order minimum.` : "Orders start at $100."}</span></div><a class="button primary full" href="checkout.html" aria-disabled="true" tabindex="-1">Proceed to Checkout</a>`}
-        </article>
-      </aside>
     </section>
     <section class="business-modal-backdrop" data-bulk-add-modal hidden>
       <div class="business-modal" role="dialog" aria-modal="true" aria-labelledby="bulkAddTitle">
@@ -4398,7 +4378,7 @@ function renderCart() {
   const subtotal = cart.reduce((sum, item) => sum + item.qty * item.price, 0);
   const cartFooter = document.querySelector(".cart-footer");
   const checkoutButton = cartFooter?.querySelector("[data-checkout]");
-  const minimumStatus = cartFooter?.querySelector("[data-cart-minimum-status]");
+  const minimumStatus = cartFooter?.querySelector("[data-cart-minimum-status]") || cartFooter?.querySelector("p");
   const minimumRemaining = orderMinimumRemaining(subtotal);
   const minimumMet = cart.length > 0 && minimumRemaining === 0;
 
@@ -4407,12 +4387,9 @@ function renderCart() {
   cartEmpty.classList.toggle("visible", cart.length === 0);
   if (checkoutButton) checkoutButton.disabled = !minimumMet;
   if (minimumStatus) {
-    minimumStatus.classList.toggle("met", minimumMet);
-    minimumStatus.textContent = minimumMet
-      ? "$100 order minimum reached. You’re ready for checkout."
-      : cart.length
-        ? `Add ${money(minimumRemaining)} more to reach the $100 order minimum.`
-        : "Orders start at $100.";
+    cartFooter.querySelectorAll("p").forEach(note => { if (note !== minimumStatus) note.remove(); });
+    minimumStatus.hidden = minimumMet || !cart.length;
+    minimumStatus.textContent = minimumStatus.hidden ? "" : `Add ${money(minimumRemaining)} to reach the $100 minimum.`;
   }
   if (cartFooter && !cartFooter.querySelector(".view-cart-link")) {
     cartFooter.querySelector("[data-checkout]")?.insertAdjacentHTML("beforebegin", `<a class="button ghost full view-cart-link" href="cart.html">View Cart</a>`);
@@ -5969,6 +5946,7 @@ window.BuySupplyCustomer = (() => {
         links.append(link, logout);
       }
       if (account) {
+        document.querySelector("[data-account-promotion]")?.remove();
         document.querySelectorAll('a[href*="checkout.html?mode="][href*="account=1"]').forEach(link => {
           link.href = profile;
           if (/^(create (an )?account|sign in|business registration)$/i.test(link.textContent.trim())) link.textContent = "My account";
