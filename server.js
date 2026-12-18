@@ -353,6 +353,13 @@ const shippingServicesHttp = require('./lib/shipping-services-http').createShipp
   store: shippingServiceStore, service: shippingService, carriers: shippingServiceCarriers, documents: shippingServiceDocuments, commerce: shippingCommerceStore, labels: shippingCustomerLabels,
   async getStaffUser(req) { const settings = await readRuntimeSystemSettings(dbCache.data?.systemSettings || {}); return currentAuthUser(req, settings); }
 });
+const buySupplyAccountStore = require('./lib/buysupply-account-store').createBuySupplyAccountStore(() => postgres.getPool());
+const buySupplyAccounts = require('./lib/buysupply-accounts');
+const buySupplyAccountHttp = buySupplyAccounts.createBuySupplyAccounts({
+  store: buySupplyAccountStore,
+  secure: process.env.NODE_ENV === "production"
+});
+const buySupplyReview = buySupplyAccounts.createBuySupplyReview(buySupplyAccountStore);
 const buySupplyPublicModule = require('./lib/buysupply-public-http');
 const buySupplyPublicHttp = buySupplyPublicModule.createBuySupplyPublicHttp({
   store: shippingServiceStore,
@@ -61228,6 +61235,9 @@ async function handleApi(req, res) {
     if (url.pathname.startsWith('/api/shipping-services/admin')) await hydrateAuthSessionsStore();
     if (await shippingServicesHttp(req, res, url)) return;
   }
+  if (url.pathname === '/api/bs/account' || url.pathname.startsWith('/api/bs/account/')) {
+    return buySupplyAccountHttp(req, res, url);
+  }
   if (url.pathname === '/api/bs/shipping/rates') {
     if (await buySupplyPublicHttp(req, res, url)) return;
   }
@@ -61686,6 +61696,7 @@ async function handleApi(req, res) {
     });
     return fs.createReadStream(SYSTEM_LOGO_FILE).pipe(res);
   }
+  if (url.pathname === "/api/bs/review") return buySupplyReview(req, res, authUser);
   if (url.pathname === "/api/organization" || url.pathname.startsWith("/api/organization/")) {
     return companyHandler(req, res, url, authUser);
   }

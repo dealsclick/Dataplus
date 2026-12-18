@@ -4544,8 +4544,8 @@ function closeCart() {
 }
 
 function openAuth(showRegister = false) {
-  if (showRegister && document.body.dataset.page !== "create-account") {
-    window.location.href = "create-account.html";
+  if (document.body.dataset.page !== "create-account") {
+    window.location.href = "checkout.html?account=1&mode=" + (showRegister ? "register" : "signin");
     return false;
   }
   if (!modalBackdrop || !authStart || !registerFlow) {
@@ -4598,6 +4598,7 @@ function isLandingBrowsingPage() {
 }
 
 function isGuestBrowseGateEligible() {
+  if (window.BuySupplyCustomer?.current) return false;
   if (isBrowseGateDemoMode()) return true;
   if (isLandingBrowsingPage()) return false;
   return isCatalogBrowsingPage();
@@ -5894,7 +5895,7 @@ function ensureAiInformationFooterLink() {
 }
 
 window.addEventListener("load", refreshIcons);
-normalizeSharedHeader();
+if (!document.querySelector("[data-v3-checkout], [data-v3-confirmation]")) normalizeSharedHeader();
 decoratePrimaryNavigation();
 renderMegaMenu();
 renderFleetCategory();
@@ -5920,7 +5921,82 @@ updateTaxExemptPanel();
 updateOwnCarrierPanel();
 initializeFeaturedBrandCarousel();
 initializeHeroVideoFloat();
-initializeBrowseGate();
+// Customer credentials stay on the server. The dashboard's sample roles never grant checkout access.
+window.BuySupplyCustomer = (() => {
+  const api = {
+    current: null,
+    async request(path = "", data, method = data ? "POST" : "GET") {
+      const response = await fetch("/api/bs/account" + path, {
+        method, cache: "no-store", credentials: "same-origin",
+        headers: data ? { "Content-Type": "application/json" } : {},
+        body: data ? JSON.stringify(data) : undefined
+      });
+      const result = await response.json().catch(() => null);
+      if (!response.ok || !result || !("account" in result)) {
+        throw new Error(result?.error || "Saved accounts are unavailable. Try again shortly.");
+      }
+      api.current = result.account;
+      api.header();
+      return api.current;
+    },
+    async logout() {
+      try {
+        await api.request("/logout", {});
+        sessionStorage.removeItem("bs-v3-confirmation");
+        location.replace("checkout.html?mode=signin&account=1");
+      } catch (error) { window.alert(error.message); }
+    },
+    header() {
+      const account = api.current;
+      const profile = "checkout.html?mode=profile";
+      const icon = document.querySelector('.quick-actions a[aria-label^="Business account"], .quick-actions a[aria-label="Account"]');
+      if (icon) {
+        icon.href = profile;
+        icon.setAttribute("aria-label", account ? "My BuySupply account" : "Business account");
+      }
+      const links = document.querySelector(".utility-links");
+      if (account && links && !document.querySelector("[data-v3-checkout]")) {
+        links.querySelectorAll("[data-register-link], [data-sign-in-link], .profile-completion-status, [data-customer-link]").forEach(item => item.remove());
+        const link = document.createElement("a");
+        link.dataset.customerLink = "";
+        link.href = profile;
+        link.textContent = account.profile ? "My account" : "Complete profile";
+        const logout = document.createElement("a");
+        logout.dataset.customerLink = "";
+        logout.href = profile;
+        logout.textContent = "Sign out";
+        logout.onclick = event => { event.preventDefault(); api.logout(); };
+        links.append(link, logout);
+      }
+      if (account) {
+        document.querySelectorAll('a[href*="checkout.html?mode="][href*="account=1"]').forEach(link => {
+          link.href = profile;
+          if (/^(create (an )?account|sign in|business registration)$/i.test(link.textContent.trim())) link.textContent = "My account";
+        });
+        document.querySelectorAll('.site-footer nav').forEach(nav => {
+          const matches = [...nav.querySelectorAll('a')].filter(link => link.textContent.trim() === "My account");
+          matches.slice(1).forEach(link => link.remove());
+        });
+      }
+      document.querySelectorAll('a[href="create-account.html"], a[href="checkout.html?mode=register"], a[href="checkout.html?mode=signin"]').forEach(link => {
+        if (account) {
+          link.href = profile;
+          if (/^(create (an )?account|sign in)$/i.test(link.textContent.trim())) link.textContent = "My account";
+        } else link.href = "checkout.html?mode=" + (link.href.includes("signin") ? "signin" : "register") + "&account=1";
+      });
+    }
+  };
+  api.header();
+  document.addEventListener("click", event => {
+    if (event.target.closest('a[href="checkout.html"], [data-checkout]') && !localStorage.getItem("buysupply-v3-cart")) saveCart();
+  }, true);
+  api.ready = api.request();
+  api.ready.then(account => { if (!account) initializeBrowseGate(); }, () => initializeBrowseGate());
+  return api;
+})();
+window.addEventListener("pageshow", event => {
+  if (event.persisted) location.reload();
+});
 ensureAiInformationFooterLink();
 refreshIcons();
 

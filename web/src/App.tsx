@@ -64,6 +64,7 @@ export { channelFilterLabel,marketplaceChannelKey } from "./lib/catalog-channel-
 export type { MarketplaceChannelKey } from "./lib/catalog-channel-utils"
 export { api,dateLabel,moneyLabel,numberLabel } from "./lib/client-api"
 
+const BuySupplyReview = lazy(() => import("./components/buysupply-review"))
 const ShippingServicesAdmin = lazy(() => import("./components/shipping-services-admin").then(module => ({ default: module.ShippingServicesAdmin })))
 const ShippingApiExplorer = lazy(() => import("./components/shipping-api-explorer").then(module => ({ default: module.ShippingApiExplorer })))
 const ShippingServicesPortal = lazy(() => import("./components/shipping-services-portal").then(module => ({ default: module.ShippingServicesPortal })))
@@ -2334,7 +2335,8 @@ function WarehouseApkInstallMenuItem() {
   </DropdownMenuItem>
 }
 
-function App({ companySettings = false, orderTools = false, shippingServicesSettings = false }: { companySettings?: boolean; orderTools?: boolean; shippingServicesSettings?: boolean }) {
+function App({ companySettings = false, orderTools = false, shippingServicesSettings: shippingAdmin = false, buySupplyReview = false }: { companySettings?: boolean; orderTools?: boolean; shippingServicesSettings?: boolean; buySupplyReview?: boolean }) {
+  const shippingServicesSettings = shippingAdmin || buySupplyReview
   const warehouseMobile = window.location.pathname === "/warehouse/mobile" || window.location.pathname.startsWith("/warehouse/mobile/")
   const { resolvedTheme, setTheme } = useTheme()
   const [colorblindMode, setColorblindMode] = useState(() => window.localStorage.getItem("dataplus:color-vision") === "colorblind")
@@ -3337,7 +3339,8 @@ function App({ companySettings = false, orderTools = false, shippingServicesSett
                 {view === "brands" && <BrandsPage vendors={state.vendors || []} onCreateBrand={createBrand} />}
                 {view === "brand-detail" && <BrandDetailPage vendors={state.vendors || []} onCreateBrand={createBrand} onSaveBrand={saveBrand} onBrandAction={runBrandAction} />}
                 {orderTools && <OrderImportsWorkspace/>}
-                {view === "settings" && (shippingServicesSettings ? <ShippingServicesAdmin canManage={Boolean(authUser.isMasterAdmin)} /> : companySettings ? <CompaniesSettings/> :
+                {view === "settings" && (buySupplyReview ? <BuySupplyReview canManage={Boolean(authUser.isMasterAdmin)} /> :
+                  shippingServicesSettings ? <ShippingServicesAdmin canManage={Boolean(authUser.isMasterAdmin)} /> : companySettings ? <CompaniesSettings/> :
                   <SettingsPage
                     settings={state.systemSettings || {}}
                     workerStatus={workerStatus}
@@ -3423,6 +3426,7 @@ function DataPlusApp() {
   if (shippingPath === '/shipping' || shippingPath.startsWith('/shipping/')) return <Suspense fallback={<LoadingState label="Shipping Services" />}><ShippingServicesPortal /></Suspense>
   // A separate mount prevents legacy state and job polling in a company workspace.
   if (['/orders/tools', '/orders/imports'].includes(window.location.pathname.replace(/\/+$/, ''))) return <App orderTools />
+  if (shippingPath === '/settings' && new URLSearchParams(window.location.search).get('tab') === 'buysupply-approvals') return <App buySupplyReview />
   if (shippingPath === '/settings' && new URLSearchParams(window.location.search).get('tab') === 'shipping-services') return <App shippingServicesSettings />
   if (window.location.pathname === '/organization') { window.location.replace('/settings?tab=companies'); return null }
   if (window.location.pathname.replace(/\/+$/, '') === '/settings' && new URLSearchParams(window.location.search).get('tab') === 'companies') return <App companySettings />

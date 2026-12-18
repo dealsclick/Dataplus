@@ -9,10 +9,10 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="buysupply-mockup.css?v=mockup-v3">
-  <link rel="stylesheet" href="v3-checkout.css?v=2">
+  <link rel="stylesheet" href="v3-checkout.css?v=3">
   <script src="vendor/lucide.min.js" defer></script>
-  <script src="buysupply-mockup.js?v=mockup-v3" defer></script>
-  <script src="v3-checkout.js?v=2" defer></script>
+  <script src="buysupply-mockup.js?v=accounts-1" defer></script>
+  <script src="v3-checkout.js?v=3" defer></script>
 </head>
 <body data-page="v3-checkout">
   <a class="skip-link" href="#checkout-main">Skip to checkout</a>
@@ -54,9 +54,9 @@
       <div>
         <p class="eyebrow">Account checkout</p>
         <h1>Complete your order</h1>
-        <p>Your account keeps orders, addresses, and tax documents connected for future purchases.</p>
+        <p data-intro>Use sample details only. This demo does not process payments or send orders.</p>
       </div>
-      <span class="v3-account-status" data-account-status>Account required</span>
+      <div class="v3-session-tools"><span class="v3-account-status" data-account-status role="status">Checking account</span><button type="button" class="v3-text-action" data-sign-out hidden>Sign out</button></div>
     </section>
 
     <div class="shell v3-checkout-layout">
@@ -68,11 +68,11 @@
           <li data-progress="4"><span>4</span><strong>Review</strong></li>
         </ol>
 
-        <form class="v3-checkout-card" data-checkout-form novalidate>
+        <form class="v3-checkout-card" data-checkout-form novalidate method="post" hidden>
           <div class="v3-form-alert" data-form-alert hidden role="alert"></div>
 
           <section class="v3-step" data-step="1" aria-labelledby="step-account-title">
-            <div class="v3-step-heading"><span>Step 1</span><h2 id="step-account-title">Sign in or create your account</h2><p>An account is required before an order can be placed.</p></div>
+            <div class="v3-step-heading"><h2 id="step-account-title">Welcome to BuySupply</h2><p>Sign in or create an account to save your checkout details.</p></div>
             <div class="v3-auth-tabs" role="tablist" aria-label="Account access">
               <button type="button" role="tab" aria-selected="true" data-auth-mode="signin">Sign in</button>
               <button type="button" role="tab" aria-selected="false" data-auth-mode="register">Create account</button>
@@ -80,13 +80,14 @@
             <div class="v3-field-grid">
               <label class="v3-field v3-full" data-name-row hidden><span>Full name *</span><input name="fullName" autocomplete="name"></label>
               <label class="v3-field v3-full"><span>Email address *</span><input name="email" type="email" autocomplete="email" required></label>
-              <label class="v3-field v3-full"><span>Password *</span><input name="password" type="password" autocomplete="current-password" required><small>Any non-empty password works in this mockup.</small></label>
+              <label class="v3-field v3-full"><span>Password *</span><input name="password" type="password" autocomplete="current-password" maxlength="256" required><small data-password-help>Use the password you created for this demo account.</small></label>
             </div>
-            <div class="v3-notice"><i data-lucide="shield-check"></i><span>Your account protects saved addresses, order history, and tax documents.</span></div>
+            <button type="button" class="v3-text-action v3-sample" data-preview>Try a returning customer</button>
           </section>
 
           <section class="v3-step" data-step="2" aria-labelledby="step-purchaser-title" hidden>
-            <div class="v3-step-heading"><span>Step 2</span><h2 id="step-purchaser-title">How are you purchasing?</h2><p>This determines the information we need. Business status alone does not create a sales-tax exemption.</p></div>
+            <div class="v3-step-heading"><h2 id="step-purchaser-title">Purchaser details</h2></div>
+            <label class="v3-field"><span>Full name *</span><input name="contactName" autocomplete="name" maxlength="120"></label>
             <fieldset class="v3-choice-group">
               <legend>Purchaser type</legend>
               <label class="v3-choice-card"><input type="radio" name="purchaserType" value="personal"><span><strong>Individual</strong><small>Buying for personal use.</small></span></label>
@@ -98,7 +99,7 @@
               <div class="v3-field-grid">
                 <label class="v3-field v3-full"><span>Legal business or organization name *</span><input name="company" autocomplete="organization"></label>
                 <label class="v3-field"><span>Business phone *</span><input name="businessPhone" type="tel" autocomplete="tel"></label>
-                <label class="v3-field"><span>Federal EIN <em>Optional</em></span><input name="ein" inputmode="numeric" placeholder="XX-XXXXXXX"><small>An EIN does not establish sales-tax exemption.</small></label>
+                <label class="v3-field"><span>Federal EIN <em>Optional</em></span><input name="ein" inputmode="numeric" placeholder="XX-XXXXXXX"><small>Use test data only. Tax IDs are not saved.</small></label>
               </div>
               <fieldset class="v3-choice-group v3-tax-choices">
                 <legend>Sales-tax status</legend>
@@ -113,14 +114,16 @@
                   <label class="v3-field"><span>Certificate type *</span><select name="certificateType"><option value="">Select</option><option>Resale certificate</option><option>Government exemption</option><option>Nonprofit exemption</option><option>Other exemption</option></select></label>
                   <label class="v3-field"><span>Issuing state *</span><select name="certificateState"><option value="">Select</option><option>NY</option><option>NJ</option><option>CT</option><option>PA</option><option>FL</option><option>TX</option><option>CA</option><option>Other</option></select></label>
                   <label class="v3-field"><span>Certificate or resale number *</span><input name="certificateNumber"></label>
-                  <label class="v3-field"><span>Upload certificate *</span><input name="certificateFile" type="file" accept=".pdf,.png,.jpg,.jpeg"><small>PDF, PNG, or JPG.</small></label>
+                  <label class="v3-field"><span>Upload certificate *</span><input name="certificateFile" type="file" accept=".pdf,.png,.jpg,.jpeg"><small>Demo only. The file stays on this device.</small></label>
                 </div>
               </div>
             </div>
           </section>
 
           <section class="v3-step" data-step="3" aria-labelledby="step-delivery-title" hidden>
-            <div class="v3-step-heading"><span>Step 3</span><h2 id="step-delivery-title">Delivery and payment</h2><p>Enter the location where the order should be delivered.</p></div>
+            <div class="v3-step-heading"><h2 id="step-delivery-title">Delivery and payment</h2></div>
+            <div class="v3-saved" data-saved hidden></div>
+            <div data-address-editor>
             <h3>Shipping address</h3>
             <div class="v3-field-grid">
               <label class="v3-field v3-full"><span>Street address *</span><input name="shippingStreet" autocomplete="shipping street-address"></label>
@@ -139,32 +142,33 @@
                 <label class="v3-field"><span>ZIP code *</span><input name="billingZip" autocomplete="billing postal-code" inputmode="numeric"></label>
               </div>
             </div>
+            <label class="v3-check-row v3-residential-row"><input type="checkbox" name="residential"><span><strong>This is a residential delivery address</strong><small>Carrier pricing may change for residential service.</small></span></label>
+            </div>
             <section class="v3-shipping-calculator" data-shipping-calculator aria-labelledby="shipping-options-title">
               <div class="v3-shipping-heading">
                 <span class="v3-shipping-icon"><i data-lucide="truck"></i></span>
-                <div><h3 id="shipping-options-title">Shipping options</h3><p>We use the products in your cart and the delivery address to determine parcel or freight shipping.</p></div>
+                <div><h3 id="shipping-options-title">Shipping options</h3></div>
               </div>
-              <label class="v3-check-row v3-residential-row"><input type="checkbox" name="residential"><span><strong>This is a residential delivery address</strong><small>Carrier pricing may change for residential service.</small></span></label>
               <div class="v3-shipping-actions">
                 <button class="button outline" type="button" data-calculate-shipping><i data-lucide="calculator"></i> Calculate shipping options</button>
                 <span class="v3-shipping-status" data-shipping-status aria-live="polite">Complete the address, then calculate rates.</span>
               </div>
               <div class="v3-shipping-results" data-shipping-results hidden>
                 <fieldset class="v3-shipping-rates" data-shipping-rates><legend>Select a shipping service</legend></fieldset>
+                <button type="button" class="v3-text-action" data-more-rates hidden></button>
                 <p class="v3-shipping-meta" data-shipping-meta></p>
               </div>
-              <div class="v3-shipping-disclosure"><i data-lucide="shield-check"></i><span>Rates come from BuySupply carrier accounts through DataPlus. This calculator does not purchase a label.</span></div>
             </section>
-            <h3>Payment method</h3>
             <fieldset class="v3-choice-group v3-payment-choices">
               <legend>Payment method</legend>
-              <label class="v3-choice-card"><input type="radio" name="payment" value="card" checked><span><strong>Credit or purchasing card</strong><small>Payment details connect to the payment provider in production.</small></span></label>
+              <label class="v3-choice-card"><input type="radio" name="payment" value="card" checked><span><strong>Credit or purchasing card</strong><small>No card details needed for this demo.</small></span></label>
               <label class="v3-choice-card"><input type="radio" name="payment" value="terms"><span><strong>Request net terms</strong><small>Available after business credit approval.</small></span></label>
             </fieldset>
           </section>
 
+          <label class="v3-check-row" data-remember hidden><input type="checkbox" name="remember"><span><strong>Save these details for next time</strong><small>Save contact details, addresses and preferences to this demo account.</small></span></label>
           <section class="v3-step" data-step="4" aria-labelledby="step-review-title" hidden>
-            <div class="v3-step-heading"><span>Step 4</span><h2 id="step-review-title">Review and place order</h2><p>Confirm the account, delivery location, and tax treatment before ordering.</p></div>
+            <div class="v3-step-heading"><h2 id="step-review-title">Review your order</h2><p>This is a demo. No payment will be taken or order sent.</p></div>
             <div class="v3-review-grid" data-review-grid></div>
             <label class="v3-check-row v3-confirm-row"><input type="checkbox" name="confirmOrder"><span>I confirm the order information is accurate and agree to the checkout terms.</span></label>
           </section>
@@ -172,12 +176,14 @@
           <div class="v3-checkout-actions">
             <button class="button outline" type="button" data-back hidden>Back</button>
             <button class="button primary" type="button" data-next>Continue</button>
-            <button class="button primary" type="submit" data-place-order hidden>Place order</button>
+            <button class="button primary" type="submit" data-place-order hidden>Place demo order</button>
           </div>
         </form>
       </div>
 
       <aside class="v3-order-summary" aria-label="Order summary">
+        <button type="button" class="v3-mobile-summary" data-toggle-summary aria-expanded="false" aria-controls="summary-content"><span>Order summary</span><strong data-mobile-total></strong><i data-lucide="chevron-down"></i></button>
+        <div id="summary-content">
         <div class="v3-summary-head"><h2>Order summary</h2><a href="cart.html">Edit cart</a></div>
         <div class="v3-summary-items" data-summary-items></div>
         <dl>
@@ -187,6 +193,7 @@
         </dl>
         <div class="v3-summary-total"><span>Total</span><strong data-summary-total>$0.00</strong></div>
         <div class="v3-tax-status"><i data-lucide="receipt-text"></i><span><strong data-tax-status>Taxable</strong><small data-tax-message>Applicable sales tax is included.</small></span></div>
+        </div>
       </aside>
     </div>
   </main>

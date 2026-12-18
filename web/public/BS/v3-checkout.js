@@ -2,9 +2,11 @@
   const root = document.querySelector("[data-v3-checkout]");
   const confirmationRoot = document.querySelector("[data-v3-confirmation]");
   const CART_KEY = "buysupply-v3-cart";
-  const ACCOUNT_KEY = "buysupply-v3-checkout-account";
-  const DRAFT_KEY = "buysupply-v3-checkout-draft";
-  const LAST_ORDER_KEY = "buysupply-v3-last-order";
+  const customer = window.BuySupplyCustomer;
+  const params = new URLSearchParams(location.search);
+  const LAST_ORDER_KEY = "bs-v3-confirmation";
+  // Retire the old shared prototype draft, including its optional certificate metadata.
+  for (const key of ["buysupply-v3-checkout-account", "buysupply-v3-checkout-draft", "buysupply-v3-last-order"]) localStorage.removeItem(key);
   const TAX_RATE = 0.08875;
 
   const readJson = (key, fallback) => {
@@ -26,8 +28,8 @@
     return stored.map(({ id, qty }) => ({ ...catalogProduct(id), qty: Math.max(1, Number(qty) || 1) }));
   }
 
-  function seedDemoCart() {
-    if (!new URLSearchParams(location.search).has("demo") || readCart().length) return;
+  function seedDemoCart(force = false) {
+    if ((!force && !params.has("demo")) || readCart().length) return;
     writeJson(CART_KEY, [{ id: "BUS103645TRV", qty: 2 }, { id: "BUSB3224574GEC", qty: 1 }]);
   }
 
@@ -59,12 +61,26 @@
     const shippingResults = root.querySelector("[data-shipping-results]");
     const shippingRates = root.querySelector("[data-shipping-rates]");
     const shippingMeta = root.querySelector("[data-shipping-meta]");
-    const savedAccount = readJson(ACCOUNT_KEY, null);
-    const savedDraft = readJson(DRAFT_KEY, {});
+    const savedPanel = root.querySelector("[data-saved]");
+    const editor = root.querySelector("[data-address-editor]");
+    const moreRates = root.querySelector("[data-more-rates]");
+    const remember = root.querySelector("[data-remember]");
+    const logout = root.querySelector("[data-sign-out]");
+    const heading = root.querySelector("h1");
+    const intro = root.querySelector("[data-intro]");
+    let profileMode = params.has("account") || params.get("mode") === "profile" || !readCart().length;
+    let account = null;
+    let preview = false;
+    let compact = false;
+    let editing = false;
+    let busy = false;
     let currentStep = 1;
-    let authMode = new URLSearchParams(location.search).get("mode") === "register" ? "register" : "signin";
+    let authMode = params.get("mode") === "register" ? "register" : "signin";
     let cart = readCart();
-    let shippingQuote = savedDraft.shippingQuote?.selectedRate ? savedDraft.shippingQuote : null;
+    let shippingQuote = null;
+    let quoteRequest = 0;
+    let requestId;
+    let expanded = false;
 
     const field = (name) => form.elements.namedItem(name);
     const value = (name) => field(name)?.value?.trim?.() || "";
@@ -91,13 +107,18 @@
       authMode = mode;
       root.querySelectorAll("[data-auth-mode]").forEach((button) => button.setAttribute("aria-selected", String(button.dataset.authMode === mode)));
       nameRow.hidden = mode !== "register";
+      root.querySelector("[data-password-help]").textContent = mode === "register"
+        ? "Choose a demo password with at least 8 characters. Do not reuse a real password."
+        : "Use your saved demo password or try a sample customer below.";
+      nextButton.textContent = mode === "register" ? "Create account" : "Sign in";
+      clearAlert();
       field("password").autocomplete = mode === "register" ? "new-password" : "current-password";
     }
 
     function syncConditionalPanels() {
       const isBusiness = field("purchaserType")?.value === "business";
       businessPanel.hidden = !isBusiness;
-      certificatePanel.hidden = !isBusiness || field("taxChoice")?.value !== "upload";
+      certificatePanel.hidden = !isBusiness || field("taxChoice")?.value !== "upload" || hasPendingCertificate();
       billingPanel.hidden = field("sameAddress")?.checked !== false;
       renderSummary();
     }
@@ -121,12 +142,15 @@
 
     function shippingRateLabel(rate) {
       const carrier = rate.provider || "Carrier";
-      return `${carrier} ${rate.serviceName || rate.serviceCode || "service"}`.trim();
+      const service = rate.serviceName || rate.serviceCode || "service";
+      return service.toLowerCase().startsWith(carrier.toLowerCase()) ? service : carrier + " " + service;
     }
 
     function renderShippingRates() {
       const rates = shippingQuote?.rates || [];
       const selectedId = shippingQuote?.selectedRate?.id || "";
+      moreRates.hidden = rates.length <= 3;
+      moreRates.textContent = expanded ? "Show fewer services" : "Show all " + rates.length + " services";
       if (!rates.length) {
         shippingResults.hidden = true;
         shippingRates.innerHTML = '<legend>Select a shipping service</legend>';
@@ -134,9 +158,9 @@
         renderSummary();
         return;
       }
-      shippingRates.innerHTML = `<legend>Select a shipping service</legend>${rates.map((rate) => {
+      shippingRates.innerHTML = `<legend>Select a shipping service</legend>${rates.filter((rate, i) => expanded || i < 3 || rate.id === selectedId).map((rate) => {
         const details = [];
-        if (rate.deliveryDate) details.push(`Estimated delivery ${rate.deliveryDate}`);
+        if (rate.deliveryDate) details.push("Estimated delivery " + String(rate.deliveryDate).split("T")[0]);
         else if (Number.isFinite(rate.transitDays)) details.push(`${rate.transitDays} business day${rate.transitDays === 1 ? "" : "s"}`);
         if (rate.guaranteed) details.push("Guaranteed service");
         return `<label class="v3-rate-card">
@@ -147,14 +171,16 @@
       }).join("")}`;
       const expiration = shippingQuote.expiresAt ? new Date(shippingQuote.expiresAt) : null;
       shippingMeta.textContent = expiration && !Number.isNaN(expiration.getTime())
-        ? `Quote expires ${expiration.toLocaleString()}. Recalculate after expiration or when the address or cart changes.`
-        : "Recalculate when the address or cart changes.";
+        ? "Rates valid until " + expiration.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
+      shippingMeta.hidden = !shippingMeta.textContent;
       shippingResults.hidden = false;
       renderSummary();
     }
 
     function clearShippingQuote(message = "Address or cart details changed. Calculate rates again.") {
-      if (!shippingQuote) return;
+      quoteRequest++;
+      calculateShippingButton.hidden = false;
+      calculateShippingButton.disabled = false;
       shippingQuote = null;
       renderShippingRates();
       setShippingStatus(message);
@@ -165,8 +191,13 @@
       for (const name of ["shippingStreet", "shippingCity", "shippingState", "shippingZip"]) {
         if (!value(name)) { invalidate(name); showAlert("Complete the shipping address before calculating rates."); return; }
       }
+      const request = ++quoteRequest;
+      const fingerprint = shippingFingerprint();
+      shippingQuote = null;
+      renderSummary();
       calculateShippingButton.disabled = true;
-      setShippingStatus("Contacting enabled carriers...", "loading");
+      calculateShippingButton.hidden = true;
+      setShippingStatus("Finding shipping options...", "loading");
       shippingResults.hidden = true;
       try {
         const response = await fetch("/api/bs/shipping/rates", {
@@ -186,7 +217,10 @@
         });
         const payload = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(payload.error || "Shipping rates are unavailable right now.");
-        const rates = Array.isArray(payload.rates) ? payload.rates : [];
+        if (request !== quoteRequest || fingerprint !== shippingFingerprint()) return;
+        const rates = (payload.rates || []).filter(rate => Number.isSafeInteger(rate.amountCents) && rate.amountCents >= 0)
+          .sort((a, b) => a.amountCents - b.amountCents);
+        expanded = false;
         if (!rates.length) throw new Error("No eligible shipping rates were returned for this shipment.");
         shippingQuote = {
           quoteId: payload.quoteId || "",
@@ -194,17 +228,21 @@
           estimateOnly: Boolean(payload.estimateOnly),
           eligibleForCheckout: payload.eligibleForCheckout !== false,
           rates,
-          selectedRate: rates.length === 1 ? rates[0] : null,
-          fingerprint: shippingFingerprint()
+          selectedRate: rates[0],
+          fingerprint
         };
         renderShippingRates();
-        setShippingStatus(rates.length === 1 ? "One shipping option found and selected." : `${rates.length} shipping options found. Select one to continue.`, "success");
+        setShippingStatus("");
       } catch (error) {
+        if (request !== quoteRequest) return;
         shippingQuote = null;
         renderShippingRates();
         setShippingStatus(error.message || "Shipping rates are unavailable right now.", "error");
       } finally {
-        calculateShippingButton.disabled = false;
+        if (request === quoteRequest) {
+          calculateShippingButton.disabled = false;
+          calculateShippingButton.hidden = Boolean(shippingQuote?.eligibleForCheckout);
+        }
       }
     }
 
@@ -228,33 +266,37 @@
       root.querySelector("[data-summary-shipping]").textContent = shippingQuote?.selectedRate ? money(amounts.shipping) : "Calculate";
       root.querySelector("[data-summary-tax]").textContent = money(amounts.tax);
       root.querySelector("[data-summary-total]").textContent = money(amounts.total);
+      root.querySelector("[data-mobile-total]").textContent = money(amounts.total);
       const status = taxSelection(form);
       root.querySelector("[data-tax-status]").textContent = `Tax status: ${status.label}`;
       root.querySelector("[data-tax-message]").textContent = status.message;
       const count = cart.reduce((sum, item) => sum + item.qty, 0);
       document.querySelectorAll(".cart-count").forEach((element) => { element.textContent = count; });
-      nextButton.disabled = cart.length === 0;
+      nextButton.disabled = busy;
+    }
+
+    function hasPendingCertificate() {
+      const saved = account?.profile;
+      return saved?.taxChoice === "upload" && saved.company === value("company");
     }
 
     function validateStep() {
       clearAlert();
       if (currentStep === 1) {
-        if (authMode === "register" && !value("fullName")) { invalidate("fullName"); showAlert("Enter your full name to create the account."); return false; }
+        if (authMode === "register" && !value("fullName")) { invalidate("fullName"); showAlert("Enter your full name."); return false; }
         if (!value("email") || !field("email").checkValidity()) { invalidate("email"); showAlert("Enter a valid email address."); return false; }
         if (!value("password")) { invalidate("password"); showAlert("Enter a password."); return false; }
-        const account = { fullName: value("fullName") || savedAccount?.fullName || "Account customer", email: value("email"), mode: authMode };
-        writeJson(ACCOUNT_KEY, account);
-        accountStatus.textContent = `Signed in as ${account.email}`;
         return true;
       }
 
       if (currentStep === 2) {
         const purchaser = field("purchaserType")?.value;
+        if (!value("contactName")) { invalidate("contactName"); showAlert("Enter your full name."); return false; }
         if (!purchaser) { showAlert("Choose whether this is an individual or business purchase."); return false; }
         if (purchaser === "business") {
           if (!value("company")) { invalidate("company"); showAlert("Enter the legal business or organization name."); return false; }
           if (!value("businessPhone")) { invalidate("businessPhone"); showAlert("Enter a business phone number."); return false; }
-          if (field("taxChoice")?.value === "upload") {
+          if (field("taxChoice")?.value === "upload" && !hasPendingCertificate()) {
             for (const name of ["certificateType", "certificateState", "certificateNumber"]) {
               if (!value(name)) { invalidate(name); showAlert("Complete every certificate field before continuing."); return false; }
             }
@@ -273,6 +315,10 @@
             if (!value(name)) { invalidate(name); showAlert("Complete every required billing field."); return false; }
           }
         }
+        for (const zip of field("sameAddress").checked ? ["shippingZip"] : ["shippingZip", "billingZip"]) {
+          if (!/^\d{5}(-\d{4})?$/.test(value(zip))) { invalidate(zip); showAlert("Enter a valid ZIP code."); return false; }
+        }
+        if (profileMode) return true;
         if (!shippingQuote?.selectedRate || shippingQuote.fingerprint !== shippingFingerprint()) {
           showAlert("Calculate shipping and select a carrier service before continuing.");
           return false;
@@ -290,19 +336,14 @@
       return true;
     }
 
-    function saveDraft() {
+    function details() {
       const purchaserType = field("purchaserType")?.value || "";
       const taxChoice = purchaserType === "business" ? field("taxChoice")?.value : "taxable";
       const draft = {
         purchaserType,
         company: value("company"),
         businessPhone: value("businessPhone"),
-        ein: value("ein"),
         taxChoice,
-        certificateType: value("certificateType"),
-        certificateState: value("certificateState"),
-        certificateNumber: value("certificateNumber"),
-        certificateFileName: field("certificateFile")?.files?.[0]?.name || savedDraft.certificateFileName || "",
         shippingStreet: value("shippingStreet"),
         shippingCity: value("shippingCity"),
         shippingState: value("shippingState"),
@@ -314,152 +355,318 @@
         billingState: value("billingState"),
         billingZip: value("billingZip"),
         residential: Boolean(field("residential")?.checked),
-        shippingQuote,
         payment: field("payment")?.value || "card"
       };
-      writeJson(DRAFT_KEY, draft);
       return draft;
     }
 
     function renderReview() {
-      const account = readJson(ACCOUNT_KEY, {});
-      const draft = saveDraft();
+      const draft = details();
       const status = taxSelection(form);
       const purchaserLabel = draft.purchaserType === "business" ? `Business or organization: ${draft.company}` : "Individual purchase";
       const billing = draft.sameAddress ? "Same as shipping" : `${draft.billingStreet}, ${draft.billingCity}, ${draft.billingState} ${draft.billingZip}`;
-      const selectedShipping = draft.shippingQuote?.selectedRate;
+      const selectedShipping = shippingQuote?.selectedRate;
       const shippingLabel = selectedShipping ? `${shippingRateLabel(selectedShipping)} at ${money(selectedShipping.amountCents / 100)}` : "Shipping option required";
       root.querySelector("[data-review-grid]").innerHTML = `
-        <article class="v3-review-card"><h3>Account</h3><p><strong>${escapeHtml(account.fullName || "Account customer")}</strong></p><p>${escapeHtml(account.email || "")}</p></article>
+        <article class="v3-review-card"><h3>Account</h3><p><strong>${escapeHtml(value("contactName"))}</strong></p><p>${escapeHtml(account.email || "")}</p></article>
         <article class="v3-review-card"><h3>Purchaser and tax</h3><p><strong>${escapeHtml(purchaserLabel)}</strong></p><p>${escapeHtml(status.label)}. ${escapeHtml(status.message)}</p></article>
         <article class="v3-review-card"><h3>Delivery</h3><p><strong>${escapeHtml(draft.shippingStreet)}</strong></p><p>${escapeHtml(`${draft.shippingCity}, ${draft.shippingState} ${draft.shippingZip}`)}</p><p>${escapeHtml(draft.deliveryPhone)}</p><p><strong>${escapeHtml(shippingLabel)}</strong></p></article>
         <article class="v3-review-card"><h3>Billing and payment</h3><p><strong>${escapeHtml(billing)}</strong></p><p>${draft.payment === "terms" ? "Net terms request" : "Credit or purchasing card"}</p></article>`;
     }
 
-    function setStep(step) {
+    function showSavedDetails() {
+      const draft = details();
+      const bill = draft.sameAddress ? "Same as shipping" : address("billing");
+      function address(type) {
+        return [draft[type + "Street"], draft[type + "City"], draft[type + "State"] + " " + draft[type + "Zip"]].join(", ");
+      }
+      function row(label, title, description, action = "") {
+        return '<div class="v3-saved-row"><strong>' + label + '</strong><div><b>' + escapeHtml(title) +
+          '</b><small>' + escapeHtml(description) + '</small></div>' +
+          (action ? '<button class="v3-text-action" type="button" data-edit="' + action + '" aria-label="Edit ' + label.toLowerCase() + '">Edit</button>' : "") + '</div>';
+      }
+      const purchaser = draft.purchaserType === "business" ? draft.company + " · " + value("contactName") : value("contactName");
+      savedPanel.innerHTML = row("Purchaser", purchaser, account.email + " · " + taxSelection(form).label, "purchaser")
+        + row("Ship to", address("shipping"), draft.deliveryPhone + (draft.residential ? " · Residential" : ""), "delivery")
+        + row("Bill to", bill, draft.payment === "terms" ? "Request net terms" : "Credit or purchasing card", "payment");
+      if (profileMode) {
+        savedPanel.insertAdjacentHTML("beforeend", '<a class="button primary" href="' + (cart.length ? "checkout.html" : "index.html") + '">' +
+          (cart.length ? "Continue to checkout" : "Continue shopping") + '</a>');
+      }
+    }
+
+    function showOrders() {
+      let panel = root.querySelector("[data-my-orders]");
+      if (!panel) {
+        panel = document.createElement("section");
+        panel.dataset.myOrders = "";
+        form.after(panel);
+      }
+      panel.hidden = !profileMode || !account?.orders?.length;
+      if (panel.hidden) return;
+      panel.innerHTML = "<h2>Demo orders</h2>" + account.orders.map(order => {
+        const status = order.status === "approved" ? "Approved" : account.status === "approved" ? "Awaiting order approval" : "Awaiting account approval";
+        return '<div><b>' + escapeHtml(order.id) + '</b><span>' + status + '</span><b>' + money(order.totalCents / 100) + '</b></div>';
+      }).join("");
+    }
+
+    function setStep(step, scroll = true) {
       currentStep = step;
-      steps.forEach((section) => { section.hidden = Number(section.dataset.step) !== step; });
-      progress.forEach((item) => {
+      const summary = step === 3 && compact;
+      const overview = summary && profileMode;
+      root.classList.toggle("v3-short", summary);
+      root.classList.toggle("v3-profile", profileMode);
+      form.hidden = false;
+      steps.forEach(section => { section.hidden = Number(section.dataset.step) !== step; });
+      root.querySelector(".v3-progress").hidden = profileMode || compact || editing || step === 1 || Boolean(account?.profile);
+      progress.forEach(item => {
         const number = Number(item.dataset.progress);
         item.classList.toggle("is-current", number === step);
         item.classList.toggle("is-complete", number < step);
       });
-      backButton.hidden = step === 1;
-      nextButton.hidden = step === 4;
+      heading.textContent = profileMode ? "My account" : step === 4 ? "Review order" : "Checkout";
+      intro.textContent = step === 1 ? "Use sample information only. This is a BuySupply demo."
+        : preview ? "Sample customer. Changes last for this checkout only."
+        : account.status === "pending" ? "You can submit an order now. We’ll review your account first, then your order."
+        : profileMode ? "Manage your saved checkout details." : "";
+      intro.hidden = !intro.textContent;
+      accountStatus.textContent = !account ? "Account required" : preview ? "Sample account" :
+        account.status === "approved" ? "Account approved" : "Pending approval";
+      logout.hidden = !account;
+      logout.textContent = preview ? "Exit sample" : "Sign out";
+      savedPanel.hidden = !summary;
+      editor.hidden = summary;
+      root.querySelector(".v3-payment-choices").hidden = summary;
+      root.querySelector("[data-shipping-calculator]").hidden = profileMode;
+      root.querySelector("#step-delivery-title").textContent = overview ? "Saved checkout details" : summary ? "Your details" : "Delivery and payment";
+      if (summary) showSavedDetails();
+      showOrders();
+      remember.hidden = step !== 3 || profileMode || preview || (compact && !editing);
+      backButton.hidden = step === 1 || overview || (step === 2 && !editing);
+      backButton.textContent = step === 2 ? "Cancel" : step === 3 && summary ? "Return to cart" : "Back";
+      nextButton.hidden = step === 4 || overview;
+      if (step === 1) setAuthMode(authMode);
+      else nextButton.textContent = step === 2 ? "Continue" : profileMode ? "Save details" : "Review order";
       placeButton.hidden = step !== 4;
-      if (step === 4) renderReview();
+      root.querySelector(".v3-checkout-actions").hidden = overview;
+      root.querySelector("[data-toggle-summary]").setAttribute("aria-expanded", String(step === 4));
+      if (step === 4) {
+        requestId = crypto.randomUUID();
+        field("confirmOrder").checked = false;
+        renderReview();
+      }
+      syncConditionalPanels();
       clearAlert();
-      root.querySelector(".v3-checkout-card").scrollIntoView({ behavior: "smooth", block: "start" });
+      if (scroll) root.scrollIntoView({ block: "start" });
       iconRefresh();
     }
 
-    if (savedAccount) {
-      field("fullName").value = savedAccount.fullName || "";
-      field("email").value = savedAccount.email || "";
-      accountStatus.textContent = `Account found: ${savedAccount.email}`;
+    function loadAccount(record) {
+      account = record;
+      field("ein").value = "";
+      field("certificateFile").value = "";
+      field("certificateNumber").value = "";
+      editing = false;
+      field("password").value = "";
+      field("contactName").value = account.fullName;
+      const profile = account.profile;
+      const names = ["purchaserType", "company", "businessPhone", "taxChoice", "shippingStreet", "shippingCity", "shippingState",
+        "shippingZip", "deliveryPhone", "sameAddress", "billingStreet", "billingCity", "billingState", "billingZip", "payment", "residential"];
+      for (const name of names) {
+        const control = field(name);
+        const saved = profile?.[name];
+        if (control.type === "checkbox") control.checked = saved ?? (name === "sameAddress");
+        else control.value = saved || (name === "taxChoice" ? "taxable" : name === "payment" ? "card" : "");
+      }
+      field("remember").checked = !profile;
+      compact = Boolean(profile);
+      setStep(compact ? 3 : 2, false);
+      if (compact && !profileMode) calculateShippingRates();
     }
 
-    const draftFields = ["purchaserType", "company", "businessPhone", "ein", "taxChoice", "certificateType", "certificateState", "certificateNumber", "shippingStreet", "shippingCity", "shippingState", "shippingZip", "deliveryPhone", "billingStreet", "billingCity", "billingState", "billingZip", "payment"];
-    draftFields.forEach((name) => {
-      const element = field(name);
-      const saved = savedDraft[name];
-      if (!element || saved === undefined || saved === "") return;
-      if (element instanceof RadioNodeList) element.value = saved;
-      else if (element.type === "radio") form.querySelector(`[name="${name}"][value="${CSS.escape(saved)}"]`)?.click();
-      else element.value = saved;
-    });
-    if (typeof savedDraft.sameAddress === "boolean") field("sameAddress").checked = savedDraft.sameAddress;
-    if (typeof savedDraft.residential === "boolean") field("residential").checked = savedDraft.residential;
+    function sample() {
+      if (account) return;
+      preview = true;
+      seedDemoCart(true);
+      cart = readCart();
+      profileMode = false;
+      window.scrollTo(0, 0);
+      loadAccount({
+        fullName: "Alex Morgan", email: "alex@example.com", status: "approved", orders: [],
+        profile: { purchaserType: "business", company: "Sample Industrial Supply", businessPhone: "212-555-0142",
+          taxChoice: "taxable", shippingStreet: "350 Fifth Avenue", shippingCity: "New York", shippingState: "NY",
+          shippingZip: "10118", deliveryPhone: "212-555-0142", sameAddress: true, residential: false, payment: "card" }
+      });
+    }
 
-    setAuthMode(authMode);
-    syncConditionalPanels();
-    renderShippingRates();
-    if (shippingQuote?.selectedRate) setShippingStatus(`Selected ${shippingRateLabel(shippingQuote.selectedRate)}.`, "success");
-    renderSummary();
-    if (!cart.length) showAlert("Your cart is empty. Return to the cart before checking out.");
+    const states = "AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY PR GU VI AS MP".split(" ");
+    for (const name of ["shippingState", "billingState", "certificateState"]) {
+      field(name).replaceChildren(new Option("Select", ""), ...states.map(state => new Option(state, state)));
+    }
 
-    root.addEventListener("click", (event) => {
+    async function run(action) {
+      if (busy) return;
+      busy = true;
+      const controls = [...form.querySelectorAll("button"), logout];
+      const disabled = controls.map(control => control.disabled);
+      controls.forEach(control => { control.disabled = true; });
+      try { await action(); }
+      catch (error) { showAlert(error.message || "Please try again."); }
+      finally {
+        busy = false;
+        controls.forEach((control, index) => { control.disabled = disabled[index]; });
+        calculateShippingButton.disabled = false;
+      }
+    }
+
+    async function proceed() {
+      if (currentStep === 3 && !profileMode && cartChanged()) return showAlert("Your cart changed. Reload to review the latest items.");
+      if (!validateStep()) return;
+      if (currentStep === 1) {
+        const result = await customer.request("/" + authMode, {
+          email: value("email"), password: field("password").value,
+          ...(authMode === "register" ? { fullName: value("fullName") } : {})
+        });
+        loadAccount(result);
+        window.scrollTo(0, 0);
+        return;
+      }
+      if (currentStep === 2) {
+        if (!value("deliveryPhone")) field("deliveryPhone").value = value("businessPhone");
+        compact = editing && Boolean(account.profile);
+        setStep(3);
+        if (compact && !profileMode && !shippingQuote) calculateShippingRates();
+        return;
+      }
+      if (currentStep === 3) {
+        if (!preview && (profileMode || (!remember.hidden && field("remember").checked))) {
+          account = await customer.request("/profile", {
+            id: account.id, revision: account.revision, fullName: value("contactName"), profile: details()
+          }, "PUT");
+          editing = false;
+          compact = true;
+          field("remember").checked = false;
+        }
+        if (profileMode) {
+          compact = true;
+          setStep(3);
+          intro.textContent = preview ? "Sample details updated for this visit." : "Your checkout details have been saved.";
+        } else setStep(4);
+      }
+    }
+
+    root.addEventListener("click", event => {
       const modeButton = event.target.closest("[data-auth-mode]");
       if (modeButton) setAuthMode(modeButton.dataset.authMode);
+      if (event.target.closest("[data-preview]")) sample();
+      const action = event.target.closest("[data-edit]")?.dataset.edit;
+      if (!action) return;
+      editing = true;
+      compact = false;
+      setStep(action === "purchaser" ? 2 : 3);
+      if (action === "payment") root.querySelector(".v3-payment-choices").scrollIntoView({ block: "center" });
+    });
+    logout.onclick = () => preview ? location.replace("checkout.html?mode=signin") : customer.logout();
+    root.querySelector("[data-toggle-summary]").onclick = event => {
+      const button = event.currentTarget;
+      button.setAttribute("aria-expanded", String(button.getAttribute("aria-expanded") !== "true"));
+    };
+    moreRates.onclick = () => { expanded = !expanded; renderShippingRates(); };
+
+    form.addEventListener("input", event => {
+      if (["shippingStreet", "shippingCity", "shippingState", "shippingZip", "residential"].includes(event.target.name)) clearShippingQuote();
+      if (event.target.name === "company") syncConditionalPanels();
     });
 
-    form.addEventListener("change", (event) => {
+    form.addEventListener("change", event => {
       if (["purchaserType", "taxChoice", "sameAddress"].includes(event.target.name)) syncConditionalPanels();
-      if (["shippingStreet", "shippingCity", "shippingState", "shippingZip", "residential"].includes(event.target.name)) {
-        if (shippingQuote && shippingQuote.fingerprint !== shippingFingerprint()) clearShippingQuote();
-      }
       if (event.target.name === "shippingRate" && shippingQuote) {
-        shippingQuote.selectedRate = shippingQuote.rates.find((rate) => rate.id === event.target.value) || null;
-        setShippingStatus(shippingQuote.selectedRate ? `Selected ${shippingRateLabel(shippingQuote.selectedRate)}.` : "Select a shipping option.", shippingQuote.selectedRate ? "success" : "");
+        shippingQuote.selectedRate = shippingQuote.rates.find(rate => rate.id === event.target.value) || null;
         renderSummary();
       }
     });
 
     calculateShippingButton.addEventListener("click", calculateShippingRates);
-
-    nextButton.addEventListener("click", () => {
-      if (!validateStep()) return;
-      saveDraft();
-      setStep(Math.min(4, currentStep + 1));
+    nextButton.addEventListener("click", () => run(proceed));
+    backButton.addEventListener("click", () => {
+      if (currentStep === 4) return setStep(3);
+      if (currentStep === 2 && editing) {
+        clearShippingQuote("");
+        return loadAccount(account);
+      }
+      if (compact) { location.href = "cart.html"; return; }
+      setStep(2);
     });
 
-    backButton.addEventListener("click", () => setStep(Math.max(1, currentStep - 1)));
+    function cartChanged() {
+      return JSON.stringify(cart.map(({ id, qty }) => ({ id, qty }))) !== JSON.stringify(readCart().map(({ id, qty }) => ({ id, qty })));
+    }
 
-    form.addEventListener("submit", (event) => {
+    form.addEventListener("submit", event => {
       event.preventDefault();
-      clearAlert();
-      if (!field("confirmOrder").checked) { showAlert("Confirm the order information before placing the order."); return; }
-      const account = readJson(ACCOUNT_KEY, {});
-      const draft = saveDraft();
-      const amounts = summaryAmounts();
-      const status = taxSelection(form);
-      const order = {
-        id: `BS-${Date.now().toString().slice(-7)}`,
-        placedAt: new Date().toISOString(),
-        account,
-        draft,
-        items: cart,
-        amounts,
-        taxStatus: status.label,
-        taxMessage: status.message
-      };
-      writeJson(LAST_ORDER_KEY, order);
-      localStorage.removeItem(CART_KEY);
-      localStorage.removeItem(DRAFT_KEY);
-      location.href = "order-confirmation.html";
+      if (currentStep !== 4) return run(proceed);
+      run(async () => {
+        clearAlert();
+        if (!field("confirmOrder").checked) return showAlert("Confirm the order information first.");
+        if (cartChanged()) return showAlert("Your cart changed. Reload to review your updated items.");
+        if (!shippingQuote?.selectedRate || shippingQuote.fingerprint !== shippingFingerprint() ||
+            (shippingQuote.expiresAt && Date.parse(shippingQuote.expiresAt) <= Date.now())) {
+          setStep(3);
+          clearShippingQuote("Please refresh your shipping options.");
+          return;
+        }
+        const totalCents = Math.round(summaryAmounts().total * 100);
+        const shipping = shippingRateLabel(shippingQuote.selectedRate);
+        let id = "Sample order";
+        if (!preview) {
+          account = await customer.request("/orders", {
+            id: account.id, revision: account.revision, requestId, fullName: value("contactName"), profile: details(),
+            shipping, totalCents, items: cart.map(item => ({ sku: item.id, qty: item.qty }))
+          });
+          id = account.orders.find(order => order.requestId === requestId).id;
+        }
+        sessionStorage.setItem(LAST_ORDER_KEY, JSON.stringify({
+          id, accountId: account.id, preview, totalCents, shipping, count: cart.reduce((n, item) => n + item.qty, 0)
+        }));
+        writeJson(CART_KEY, []);
+        location.href = "order-confirmation.html";
+      });
     });
 
-    iconRefresh();
+    form.addEventListener("keydown", event => {
+      if (event.key === "Enter" && currentStep < 4 && event.target.tagName === "INPUT") {
+        event.preventDefault();
+        run(proceed);
+      }
+    });
+    const start = () => {
+      setStep(1, false);
+      if (params.get("returning") === "1") sample();
+    };
+    customer.ready.then(result => result ? loadAccount(result) : start()).catch(error => {
+      start();
+      if (!preview) showAlert(error.message);
+    });
   }
 
-  function initConfirmation() {
+  async function initConfirmation() {
     if (!confirmationRoot) return;
-    const order = readJson(LAST_ORDER_KEY, null);
-    if (!order) {
-      confirmationRoot.innerHTML = `<div class="v3-confirmation-card"><h1>No recent order found</h1><p>Start from the cart to test the V3 checkout flow.</p><a class="button primary" href="cart.html">View cart</a></div>`;
+    const order = JSON.parse(sessionStorage.getItem(LAST_ORDER_KEY) || "null");
+    const account = await customer.ready.catch(() => null);
+    const saved = account?.orders.find(entry => entry.id === order?.id);
+    if (!order || (!order.preview && (!saved || account?.id !== order.accountId))) {
+      confirmationRoot.innerHTML = '<div class="v3-confirmation-card"><h1>No recent order found</h1><a href="checkout.html?mode=profile">My account</a></div>';
       return;
     }
-    const itemCount = order.items.reduce((sum, item) => sum + item.qty, 0);
-    const shippingRate = order.draft.shippingQuote?.selectedRate;
-    const shippingDescription = shippingRate ? `${shippingRate.provider || "Carrier"} ${shippingRate.serviceName || shippingRate.serviceCode || "service"}` : "Not selected";
-    confirmationRoot.innerHTML = `
-      <div class="v3-confirmation-card">
-        <span class="v3-confirmation-icon"><i data-lucide="check"></i></span>
-        <p class="eyebrow">Order received</p>
-        <h1>Thank you for your order.</h1>
-        <p>A confirmation has been saved to this V3 checkout prototype.</p>
-        <div class="v3-confirmation-grid">
-          <div><span>Order number</span><strong>${escapeHtml(order.id)}</strong></div>
-          <div><span>Order total</span><strong>${money(order.amounts.total)}</strong></div>
-          <div><span>Tax status</span><strong>${escapeHtml(order.taxStatus)}</strong></div>
-          <div><span>Items</span><strong>${itemCount}</strong></div>
-          <div><span>Delivery</span><strong>${escapeHtml(`${order.draft.shippingCity}, ${order.draft.shippingState} ${order.draft.shippingZip}`)}</strong></div>
-          <div><span>Shipping service</span><strong>${escapeHtml(shippingDescription)}</strong></div>
-          <div><span>Confirmation email</span><strong>${escapeHtml(order.account.email)}</strong></div>
-        </div>
-        <div class="v3-tax-status"><i data-lucide="receipt-text"></i><span><strong>Tax status: ${escapeHtml(order.taxStatus)}</strong><small>${escapeHtml(order.taxMessage)}</small></span></div>
-        <div class="v3-confirmation-actions"><a class="button primary" href="index.html">Continue shopping</a><a class="button outline" href="checkout.html?demo=1">Restart checkout demo</a></div>
-      </div>`;
+    const status = order.preview ? "Sample only. No request was submitted." : saved.status === "approved" ? "Your demo order is approved."
+      : account.status === "pending" ? "We’ll review your account first, then your order." : "Your order is awaiting approval.";
+    confirmationRoot.innerHTML = '<div class="v3-confirmation-card"><span class="v3-confirmation-icon"><i data-lucide="check"></i></span>' +
+      '<p class="eyebrow">BuySupply demo</p><h1>' + (order.preview ? "Sample complete" : "Order submitted for review") + '</h1><p>' + status +
+      ' No payment or shipment was created.</p><div class="v3-confirmation-grid"><div><span>Reference</span><strong>' + escapeHtml(order.id) +
+      '</strong></div><div><span>Order total</span><strong>' + money(order.totalCents / 100) + '</strong></div><div><span>Items</span><strong>' +
+      escapeHtml(order.count) + '</strong></div><div><span>Shipping</span><strong>' + escapeHtml(order.shipping) +
+      '</strong></div></div><div class="v3-confirmation-actions"><a class="button primary" href="index.html">Continue shopping</a>' +
+      '<a class="button outline" href="checkout.html?mode=profile">My account</a></div></div>';
     iconRefresh();
   }
 
