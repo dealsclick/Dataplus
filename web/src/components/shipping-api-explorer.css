@@ -1,0 +1,27 @@
+.shipping-api-explorer .swagger-ui { min-width: 0; font-family: inherit; color-scheme: light; }
+.shipping-api-explorer .swagger-ui .wrapper { padding: 0 4px; }
+.shipping-api-explorer .swagger-ui .info { margin: 16px 0; }
+.shipping-api-explorer .swagger-ui .info h2 { font-size: 22px; overflow-wrap: anywhere; }
+.shipping-api-explorer .swagger-ui .opblock-summary { flex-wrap: wrap; gap: 4px; }
+.shipping-api-explorer .swagger-ui .opblock-summary-path { min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
+.shipping-api-explorer .swagger-ui .opblock-summary-description { min-width: 0; overflow-wrap: anywhere; }
+.shipping-api-explorer .swagger-ui .scheme-container { box-shadow: none; padding: 12px 0; }
+.shipping-api-explorer .swagger-ui .scheme-container .schemes { gap: 12px; }
+.shipping-api-explorer .swagger-ui .servers { min-width: 0; }
+.shipping-api-explorer .swagger-ui select { max-width: 100%; }
+.shipping-api-explorer .swagger-ui .responses-inner { min-width: 0; overflow-x: auto; }
+.shipping-api-explorer .swagger-ui .opblock-body pre { max-width: 100%; overflow-x: auto; }
+.shipping-api-explorer .swagger-ui .dialog-ux .modal-ux { width: min(650px, calc(100vw - 24px)); max-height: 90dvh; overflow-y: auto; }
+.shipping-api-explorer .swagger-ui .dialog-ux .modal-ux-content { padding: 16px; }
+.shipping-api-explorer .swagger-ui .auth-container input { max-width: 100%; width: 100%; }
+@media (max-width: 639px) {
+ .shipping-api-explorer .swagger-ui .info h2 { font-size: 19px; }
+ .shipping-api-explorer .swagger-ui .opblock .opblock-summary-path { max-width: calc(100% - 50px); }
+ .shipping-api-explorer .swagger-ui .opblock-summary-description { flex-basis: 100%; }
+ .shipping-api-explorer .swagger-ui .opblock-section-header { flex-wrap: wrap; gap: 8px; padding: 10px; }
+ .shipping-api-explorer .swagger-ui .opblock-body .opblock-section-header { align-items: flex-start; }
+ .shipping-api-explorer .swagger-ui .parameters-container, .shipping-api-explorer .swagger-ui .execute-wrapper { padding: 10px; }
+ .shipping-api-explorer .swagger-ui .auth-wrapper { justify-content: flex-start; }
+ .shipping-api-explorer .swagger-ui .responses-inner { padding: 10px; }
+ .shipping-api-explorer .swagger-ui .dialog-ux .modal-ux-header { padding: 12px; }
+}

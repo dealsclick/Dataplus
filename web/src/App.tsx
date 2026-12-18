@@ -65,6 +65,7 @@ export type { MarketplaceChannelKey } from "./lib/catalog-channel-utils"
 export { api,dateLabel,moneyLabel,numberLabel } from "./lib/client-api"
 
 const ShippingServicesAdmin = lazy(() => import("./components/shipping-services-admin").then(module => ({ default: module.ShippingServicesAdmin })))
+const ShippingApiExplorer = lazy(() => import("./components/shipping-api-explorer").then(module => ({ default: module.ShippingApiExplorer })))
 const ShippingServicesPortal = lazy(() => import("./components/shipping-services-portal").then(module => ({ default: module.ShippingServicesPortal })))
 const ShippingLabelsPage = lazy(() => import("./components/shipping-labels-page").then((module) => ({ default: module.ShippingLabelsPage })))
 const AccountingPage = lazy(() => import("./components/accounting-page").then((module) => ({ default: module.AccountingPage })))
@@ -3418,6 +3419,7 @@ export function LoadingState({ label = "workspace" }: { label?: string } = {}) {
 function DataPlusApp() {
   const shippingPath = window.location.pathname.replace(/\/+$/, '');
   if (shippingPath === '/shipping/admin') { window.location.replace('/settings?tab=shipping-services'); return null }
+  if (shippingPath === '/shipping/api-docs') return <Suspense fallback={<LoadingState label="Shipping API explorer" />}><ShippingApiExplorer /></Suspense>
   if (shippingPath === '/shipping' || shippingPath.startsWith('/shipping/')) return <Suspense fallback={<LoadingState label="Shipping Services" />}><ShippingServicesPortal /></Suspense>
   // A separate mount prevents legacy state and job polling in a company workspace.
   if (['/orders/tools', '/orders/imports'].includes(window.location.pathname.replace(/\/+$/, ''))) return <App orderTools />
