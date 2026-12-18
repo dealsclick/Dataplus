@@ -84,7 +84,7 @@ body[data-page="v3-confirmation"] footer {
 
 .v3-auth-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 24px; padding: 5px; background: #eef3f5; border-radius: 10px; }
 .v3-auth-tabs button { min-height: 42px; padding: 0 16px; color: #536a78; background: transparent; border: 0; border-radius: 8px; font: inherit; font-weight: 800; cursor: pointer; }
-.v3-auth-tabs button[aria-selected="true"] { color: #173042; background: #fff; box-shadow: 0 2px 8px rgba(16, 48, 67, .1); }
+.v3-auth-tabs button[aria-pressed="true"] { color: #173042; background: #fff; box-shadow: 0 2px 8px rgba(16, 48, 67, .1); }
 
 .v3-field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
 .v3-field { display: grid; align-content: start; gap: 7px; min-width: 0; color: #243d4d; font-size: .875rem; font-weight: 800; }
@@ -224,7 +224,7 @@ body[data-page="v3-confirmation"] footer {
   .v3-review-grid,
   .v3-summary-items,
   .v3-confirmation-grid { grid-template-columns: 1fr; }
-  .v3-auth-tabs { grid-template-columns: 1fr; }
+  .v3-auth-tabs button { padding-inline: 3px; font-size: .84rem; }
   .v3-certificate-panel { padding: 16px; }
   .v3-shipping-calculator { padding: 18px; }
   .v3-shipping-actions { align-items: stretch; flex-direction: column; }
@@ -250,6 +250,44 @@ body[data-page="v3-confirmation"] footer {
 .v3-text-action { color: #005876; font-weight: 750; font-size: .875rem; border: 0; background: transparent; cursor: pointer; padding: 6px 0; }
 .v3-text-action:hover, .v3-text-action:focus-visible { text-decoration: underline; text-underline-offset: 3px; }
 .v3-sample { margin-top: 16px; }
+.v3-checkout-main:has(.v3-access:not([hidden])) .shell { max-width: 975px; }
+.v3-profile:has(.v3-access:not([hidden])) .shell { max-width: 580px; }
+.v3-access { scroll-margin-top: 108px; }
+.v3-access .v3-step-heading { margin-bottom: 18px; }
+.v3-access h2 { font-size: 1.45rem; line-height: 1.25; }
+.v3-access .v3-step-heading p { font-size: .91rem; }
+.v3-access .v3-text-action { min-height: 36px; }
+.v3-access [data-access-back], .v3-alt-login button, .v3-inbox > div, .v3-access [data-recipient] {
+  display: flex; align-items: center; gap: 8px;
+}
+.v3-access [data-access-back] { margin-bottom: 12px; }
+.v3-access [data-password-row] > span { align-items: center; margin: -6px 0; }
+.v3-access [data-password-row] label { font: inherit; margin: 0; }
+.v3-access [data-auth-mode="reset"] { font-size: .8125rem; }
+.v3-access svg { flex: 0 0 17px; width: 17px; height: 17px; }
+.v3-access [data-access-submit] { width: 100%; min-height: 46px; margin-top: 20px; }
+.v3-access [data-recipient] { flex-wrap: wrap; justify-content: space-between; font-size: .9rem; color: #173042; margin: -9px 0 14px; overflow-wrap: anywhere; }
+.v3-inbox { border: 1px solid #bed8e6; border-radius: 10px; background: #f3f9fc; color: #123c54; font-size: .88rem; padding: 16px; margin: 0 0 18px; }
+.v3-inbox small { margin-left: auto; font-size: .75rem; color: #445e6c; }
+.v3-inbox p { font-size: .85rem; margin: 12px 0 6px; }
+.v3-inbox [data-inbox-pin] { justify-content: space-between; }
+.v3-inbox output { font-size: 1.4rem; letter-spacing: .15em; font-weight: 750; font-variant-numeric: tabular-nums; }
+.v3-inbox [data-mail-link] { width: 100%; margin-top: 10px; }
+.v3-access [name="emailPin"] { font-size: 1.125rem; letter-spacing: .2em; font-variant-numeric: tabular-nums; }
+.v3-access [data-resend] { margin: 4px 0 -8px; }
+.v3-or { display: flex; align-items: center; gap: 12px; margin: 22px 0 14px; color: #506774; font-size: .8125rem; }
+.v3-or::before, .v3-or::after { content: ""; flex: 1; height: 1px; background: #d8e4eb; }
+.v3-alt-login { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.v3-alt-login button { justify-content: center; padding: 8px; border-radius: 8px; background: white; cursor: pointer; min-height: 44px; border: 1px solid #b8c7d0; font-weight: 700; font-size: .85rem; color: #173042; }
+.v3-alt-login button:hover, .v3-alt-login button:focus-visible { background: #f3f9fc; border-color: #005876; }
+.v3-access .v3-sample { display: block; margin: 12px auto 0; color: #536a78; font-size: .8125rem; }
+@media (max-width: 700px) {
+  .v3-access .v3-field input { font-size: 1rem; }
+  .v3-access .v3-field-grid { gap: 14px; }
+  .v3-alt-login { grid-template-columns: 1fr; gap: 8px; }
+  .v3-access .v3-auth-tabs { margin-bottom: 18px; }
+  .v3-inbox { padding: 12px; }
+}
 .v3-short .v3-checkout-card { padding: 24px; }
 .v3-short .v3-step-heading { margin-bottom: 6px; }
 .v3-short .v3-step-heading h2, [data-my-orders] h2 { margin: 0; font-size: 1.25rem; }
