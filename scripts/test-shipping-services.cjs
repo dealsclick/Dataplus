@@ -86,6 +86,7 @@ test('PostgreSQL shipping customers, logins, own/shared accounts, API keys, quot
  const schema='shipping_test_'+process.pid+'_'+Date.now(),admin=new Pool({connectionString});await admin.query('CREATE SCHEMA '+schema);
  const pool=new Pool({connectionString,options:'-c search_path='+schema}),env={DATAPLUS_CREDENTIALS_ENCRYPTION_KEY:'a1'.repeat(32),NODE_ENV:'test'},store=createShippingServiceStore({getPool:()=>pool,env});
  t.after(async()=>{await pool.end();await admin.query('DROP SCHEMA '+schema+' CASCADE');await admin.end();});
+ await Promise.all([store.init(),createShippingServiceStore({getPool:()=>pool,env}).init()]);
  const a=await store.createCustomer({name:'BuySupply fixture',slug:'buysupply-fixture',sharedProviders:['ups','usps']},'operator'),b=await store.createCustomer({name:'Other fixture',slug:'other-fixture',sharedProviders:[]},'operator');
  const inviteA=await store.invite(a.id,{username:'same@example.invalid',role:'admin'},'operator'),inviteB=await store.invite(b.id,{username:'same@example.invalid',role:'admin'},'operator');
  const passwords=['Fixture-password-a-123','Fixture-password-b-123'];
