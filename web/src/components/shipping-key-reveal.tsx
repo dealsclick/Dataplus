@@ -1,0 +1,17 @@
+import { useEffect, useRef, useState, type FormEvent } from "react"
+import { Copy } from "lucide-react"
+import { toast } from "sonner"
+import { Alert, AlertDescription } from "@/components/ui/alert"
+import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { Input } from "@/components/ui/input"
+import { Busy, Field, errorText, req } from "./shipping-services-ui"
+
+export function ShippingKeyReveal({ apiKey, csrf, onClose }: { apiKey: { id: string; name: string; revealAvailable?: boolean } | null; csrf: string; onClose: () => void }) {
+ const [password, setPassword] = useState(""), [secret, setSecret] = useState(""), [busy, setBusy] = useState(false), [error, setError] = useState("")
+ const currentKey=useRef(apiKey?.id),close=useRef(onClose);currentKey.current=apiKey?.id;close.current=onClose
+ useEffect(() => { setPassword(""); setSecret(""); setError("") }, [apiKey?.id])
+ useEffect(() => { if (!secret) return; const timer = window.setTimeout(() => { setSecret(""); close.current() }, 60000); return () => window.clearTimeout(timer) }, [secret])
+ async function reveal(event: FormEvent) { event.preventDefault(); if (!apiKey) return; const requested=apiKey.id; setBusy(true); setError(""); try { const value = await req<{ secret: string }>("/portal/keys/" + apiKey.id + "/reveal", "POST", { password }, csrf); if(currentKey.current===requested){setPassword("");setSecret(value.secret)} } catch (value) { if(currentKey.current===requested){setError(errorText(value));setPassword("")} } finally { setBusy(false) } }
+ return <Dialog open={Boolean(apiKey)} onOpenChange={open => { if (!open) { setSecret(""); setPassword(""); onClose() } }}><DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-xl"><DialogHeader><DialogTitle>View API key · {apiKey?.name}</DialogTitle><DialogDescription>{secret ? "Copy this key to your private backend or MCP secret store. It hides automatically after one minute." : "Confirm your Shipping Services password. Only company administrators can view active keys."}</DialogDescription></DialogHeader>{error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}{!apiKey?.revealAvailable ? <p className="text-sm text-muted-foreground">This older key was saved as a hash and cannot be recovered. Create a replacement key, update its integrations, then revoke the old key.</p> : secret ? <><div className="min-w-0 rounded-lg border bg-muted/30 p-3"><code className="break-all text-xs">{secret}</code></div><DialogFooter><Button onClick={() => void navigator.clipboard.writeText(secret).then(() => toast.success("API key copied."))}><Copy className="size-4" />Copy key</Button><Button variant="outline" onClick={() => { setSecret(""); onClose() }}>Done</Button></DialogFooter></> : <form onSubmit={event => void reveal(event)} className="grid gap-4"><Field title="Current password" id="shipping-key-password"><Input id="shipping-key-password" type="password" autoComplete="current-password" required maxLength={200} value={password} onChange={event => setPassword(event.target.value)} /></Field><DialogFooter><Button type="button" variant="outline" onClick={onClose}>Cancel</Button><Button type="submit" disabled={busy || !password}><Busy active={busy} />View API key</Button></DialogFooter></form>}</DialogContent></Dialog>
+}

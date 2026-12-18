@@ -3,7 +3,7 @@
 1. Copy DataPlusShipping into a private backend integrations module; adjust import.
 2. Move ShippingCalculation into checkout/models.py; create/apply its migration.
 3. Set DATAPLUS_CART_SHIPPING_RESOLVER to your dotted function. It must enforce
-   customer approval/cart ownership and return {cart_revision, from, packages}.
+   customer approval/cart ownership and return {cart_revision, from, packages}, plus freight for an LTL group.
 4. Route ShippingQuotesView and ShippingSelectionView under the storefront API.
 5. Keep the project's existing storefront token authentication on these views.
 """
@@ -45,9 +45,32 @@ class DestinationSerializer(serializers.Serializer):
     country = serializers.ChoiceField(choices=["US"], default="US")
 
 
+class ZipDestinationSerializer(serializers.Serializer):
+    postalCode = serializers.RegexField(r"^\d{5}(?:-\d{4})?$")
+    country = serializers.ChoiceField(choices=["US"], default="US")
+
+
 class QuoteRequestSerializer(serializers.Serializer):
     cart_id = serializers.CharField(max_length=200)
-    destination = DestinationSerializer()
+    destination_mode = serializers.ChoiceField(choices=["zip", "address"], default="address")
+    destination = serializers.JSONField(help_text="ZIP mode: postalCode and country. Address mode: line1, city, state, postalCode and country.")
+
+    def validate(self, values):
+        validator = ZipDestinationSerializer if values["destination_mode"] == "zip" else DestinationSerializer
+        destination = validator(data=values["destination"])
+        destination.is_valid(raise_exception=True)
+        values["destination"] = destination.validated_data
+        return values
+
+
+class AddressRequestSerializer(serializers.Serializer):
+    mode = serializers.ChoiceField(choices=["address", "zip"], default="address")
+    line1 = serializers.CharField(max_length=160, allow_blank=True, required=False)
+    line2 = serializers.CharField(max_length=160, allow_blank=True, required=False)
+    city = serializers.CharField(max_length=160, allow_blank=True, required=False)
+    state = serializers.CharField(max_length=2, allow_blank=True, required=False)
+    postalCode = serializers.RegexField(r"^\d{5}(?:-\d{4})?$")
+    country = serializers.ChoiceField(choices=["US"], default="US")
 
 
 class SelectionSerializer(serializers.Serializer):
@@ -63,14 +86,18 @@ def resolve_cart(request, cart_id, destination):
     It must reject unapproved customers and carts not owned by request.user.
     cart_revision must change with items, quantities, origins or packed cartons.
     Multiple origins require a separate calculation for each shipment group.
+    ZIP estimates have no street address: do not infer tax or finalize an order.
+    LTL groups must return authoritative freight class/pallets/accessorials;
+    never guess their class from parcel weight or accept browser-supplied prices.
     """
     resolver = import_string(settings.DATAPLUS_CART_SHIPPING_RESOLVER)
     return resolver(request.user, cart_id, destination)
 
 
 def shipping_error(error):
-    code = error.status if error.status in {400, 409, 410, 429} else 503
-    return Response({"error": str(error), "request_id": error.request_id}, status=code)
+    code = error.status if error.status in {400, 409, 410, 422, 429} else 503
+    return Response({"error": str(error), "request_id": error.request_id,
+                     "code": error.code, "fullAddressRequired": error.code == "full_address_required"}, status=code)
 
 
 class ShippingQuotesView(APIView):
@@ -86,7 +113,9 @@ class ShippingQuotesView(APIView):
             quote = DataPlusShipping().rates({
                 "from": cart["from"], "to": values["destination"],
                 "packages": cart["packages"], "reference": values["cart_id"][:80],
-                **({"freight": cart["freight"]} if cart.get("freight") else {}),
+                "destinationMode": values["destination_mode"],
+                **({"freight": cart["freight"], "providers": ["echosync"],
+                    "residential": cart["freight"].get("residential", False)} if cart.get("freight") else {}),
             })
         except ShippingApiError as error:
             return shipping_error(error)
@@ -120,6 +149,8 @@ class ShippingSelectionView(APIView):
             current = DataPlusShipping().quote(str(saved.quote_id))
         except ShippingApiError as error:
             return shipping_error(error)
+        if current.get("estimateOnly") or current.get("destinationMode") == "zip":
+            return Response({"error": "Enter the full address and recalculate shipping."}, status=409)
         selected = next((rate for rate in current["rates"]
                          if rate["id"] == str(values["rate_id"]) and rate["eligibleForCheckout"]), None)
         if not selected:
@@ -134,8 +165,26 @@ class ShippingSelectionView(APIView):
         return Response({"quote_id": str(saved.quote_id), "rate_id": str(saved.selected_rate_id),
                          "amount_minor": saved.amount_minor, "currency": "USD"})
 
+class ShippingAddressView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(request=AddressRequestSerializer, responses={200: OpenApiTypes.OBJECT})
+    def post(self, request):
+        serializer = AddressRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            result = DataPlusShipping().verify_address(serializer.validated_data)
+        except ShippingApiError as error:
+            return shipping_error(error)
+        # Display candidates for explicit shopper selection. Retain their unit,
+        # name and phone. ZIP lookup is not street/deliverability verification.
+        return Response(result)
+
+
 # urls.py:
 # path("api/v1/checkout/shipping-quotes/", ShippingQuotesView.as_view()),
 # path("api/v1/checkout/shipping-selection/", ShippingSelectionView.as_view()),
+# path("api/v1/checkout/shipping-address/", ShippingAddressView.as_view()),
+# Apply your storefront customer-approval permission and per-user throttles.
 # Configure Django's existing storefront CORS allowlist for Nuxt's domain.
 # The service credential remains on Django; no DataPlus browser CORS is needed.

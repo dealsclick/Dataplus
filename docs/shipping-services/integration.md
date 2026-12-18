@@ -16,7 +16,7 @@ The customer administrator selects shared or own credentials independently for U
 
 Direct FedEx needs its Rates and Transit Times API client ID, client secret and account number. UPS needs client ID, client secret and account number. USPS needs its consumer key/client ID and secret for Addresses and Prices API access; EPS payment enrollment is not needed for calculation. Veeqo needs an API key or supported access token. Echo needs its Shipper username and API key. Save the matching production/test environment for direct UPS, USPS and FedEx connections. Authentication alone does not establish that every rate/address scope is approved.
 
-API keys are shown once and can be revoked. Checkout keys have only rates:read and addresses:verify scopes. Customer administrators may deliberately create a separate fulfillment key with labels:read and labels:purchase scopes; existing checkout keys never gain purchase permissions. Store a key in Django's private deployment environment as DATAPLUS_SHIPPING_API_KEY. Never place it in Nuxt public runtime configuration, browser localStorage, a URL, MongoDB product documents, or a search index. The API uses server-to-server HTTPS and deliberately does not enable browser CORS access.
+New API keys are encrypted for later viewing by a company administrator after current-password confirmation. Older hash-only keys cannot be recovered; replace them deliberately when necessary. Keys can be revoked. Checkout keys have only rates:read and addresses:verify scopes. Customer administrators may deliberately create a separate fulfillment key with labels:read and labels:purchase scopes; existing checkout keys never gain purchase permissions. Store a key in Django's private deployment environment as DATAPLUS_SHIPPING_API_KEY. Never place it in Nuxt public runtime configuration, browser localStorage, a URL, MongoDB product documents, or a search index. The API uses server-to-server HTTPS and deliberately does not enable browser CORS access.
 
 ## Recommended Django / Nuxt flow
 
@@ -146,3 +146,63 @@ Label history/status/reprints use labelApiKey. The purchase example is skipped b
 ## MCP connection for AI assistants
 
 Shipping Services > MCP connection provides the authenticated Streamable HTTP endpoint at /api/shipping-services/mcp. It exposes address verification, rates, saved quotes, discovered services and documentation through the same company-scoped checkout key permissions. No MCP tools buy labels, charge money or modify settings. Download /api/shipping-services/docs/mcp for client setup, protocol versions and limits. Clients that require OAuth need a separate OAuth adapter; this release supports bearer API keys.
+
+
+## Website checkout: ZIP estimate or full address (release 1.3.0)
+
+Offer two choices in the cart/checkout shipping area: “Destination ZIP — estimate” and “Full shipping address — compare carriers.” The complete ship-from address and actual packed shipment always come from Django's cart resolver or the company's saved default origin. A destination ZIP alone cannot establish deliverability, residential status or every accessorial charge.
+
+For a cart-page estimate, Nuxt sends this to BuySupply's Django endpoint, using its existing storefront customer token:
+
+```json
+{"cart_id":"cart-123","destination_mode":"zip","destination":{"postalCode":"10118","country":"US"}}
+```
+
+Django resolves the authorized cart, then POSTs /rates with destinationMode:"zip", to:{postalCode:"10118",country:"US"}, the full origin, and packed packages. The browser never sends DataPlus credentials or authoritative parcel prices/measurements. A configured company UPS/USPS ZIP lookup checks city/state and US coverage first; no street address is invented. If lookup cannot confirm a supported destination, the API returns HTTP 422 with code:"full_address_required" and fullAddressRequired:true. Show the full-address form and ask the shopper to calculate again.
+
+ZIP rating is enabled for USPS Domestic Prices and Echo LTL. UPS, Veeqo and direct FedEx currently require full-address mode in this integration; their provider result is address_required rather than a zero price. BuySupply's live USPS and Echo connections returned rates without a destination street during release verification. Carrier availability, coverage, service filters and credentials still apply. Echo also needs the LTL data described below. A customer without an enabled UPS/USPS address lookup must use a full address.
+
+A ZIP quote includes destinationMode:"zip", estimateOnly:true and fullAddressRequired:true. Display only rates with eligibleForEstimate:true, clearly labeled “Estimate.” Every ZIP rate has eligibleForCheckout:false and purchasable:false. Do not save it as the final delivery charge or buy a label from it. Rates can change after adding a street, unit, residential indicator, packed-cart changes or accessorials.
+
+At checkout, collect the recipient's full street address, apartment/unit, city, state and ZIP. Call Django's shipping-address endpoint for UPS suggestions, or mode:"zip" to fill city/state. Display candidates for shopper selection; preserve unit, name and phone. A city/state lookup does not verify a street. If validation is unavailable, allow manual address entry and show its actual verification status.
+
+Then send destination_mode:"address" (or omit it for existing integrations) to Django. It calls DataPlus with destinationMode:"address" and the full destination. Compare all enabled connected accounts, present rates with eligibleForCheckout:true, and save only the shopper-selected quoteId/rateId. Django reads the saved quote again, checks customer/cart ownership, destination, packed-cart revision, expiry and settings before accepting the selection. Final order confirmation must atomically check the same cart revision and saved shipping price; the example shipping-selection endpoint alone does not freeze a cart. Recalculate after any destination, cart, account, service or pricing change. Missing/failed rates are never free shipping. Show manual-quote/contact support when no valid option exists.
+
+Use the updated downloads /api/shipping-services/docs/examples/python, /django and /nuxt. The DRF example includes ShippingQuotesView, ShippingSelectionView and ShippingAddressView, request serializers, a PostgreSQL calculation model and drf-spectacular annotations. Wire the three URL examples under BuySupply /api/v1/checkout/, retain its separate storefront authentication, add its approved-customer permission and per-user throttles, migrate the model, and implement DATAPLUS_CART_SHIPPING_RESOLVER. Nuxt's CheckoutShipping.vue provides both destination modes, estimate labels, stale-response protection and an addressRequired event for opening the surrounding address form. Its djangoBaseUrl points to BuySupply's storefront API; its only browser credential is the existing storefront token. Configure django-cors-headers for the Nuxt origin. Do not expose the DataPlus key through Nuxt public runtime config or call DataPlus directly from shoppers' browsers.
+
+## Echo LTL freight in BuySupply
+
+In the customer portal's Calculate rates tab choose “LTL freight · Echo.” Echo appears as not_applicable for a parcel-only calculation because freight class and pallets are required. Select an enabled Echo account under Carrier accounts and use its Shipping services tab to control which freight carriers/services may be offered.
+
+For an LTL shipment group, Django obtains the actual freight class, pallet count, total handling weight, handling dimensions and pickup/delivery accessorials from approved shipping data. Never infer a freight class or accept browser-supplied carrier prices. Quote different origins/handling groups separately. Use providers:["echosync"] so parcel carriers do not quote pallet freight as an ordinary box. The current Echo rating request uses ZIPs, total pounds, class, pallets, pickup date and the selected residential/liftgate accessorials; dimensions remain part of the validated shipment record. Freight costs can change after carrier review, dimensions, class verification or additional accessorials.
+
+```json
+{
+  "destinationMode":"zip",
+  "from":{"line1":"388 South Ave","city":"Staten Island","state":"NY","postalCode":"10303","country":"US"},
+  "to":{"postalCode":"10118","country":"US"},
+  "providers":["echosync"],
+  "packages":[{"weight":150,"weightUnit":"lb","length":48,"width":40,"height":36,"dimensionUnit":"in"}],
+  "freight":{"class":"70","pallets":1,"originResidential":false,"residential":false,"originLiftgate":false,"deliveryLiftgate":false}
+}
+```
+
+These example values must be replaced with actual shipment data. For final checkout use the full destination and destinationMode:"address". The API calculates freight costs only; it does not book a truck, schedule a pickup or print a bill of lading.
+
+## Carrier service controls, recent requests and expense reports
+
+Customer administrators open /shipping?tab=accounts, choose Carrier settings, then Shipping services. Each carrier's discovered services have individual enable/disable switches, search, enable/disable shown and a “Disable special-purpose” draft preset. Save services applies the changes to this company only. The preset covers Media/Library Mail, marketing/nonprofit/printed matter, presort and destination-entry services such as DDU/DSCF/DNDC. Enabling these services never bypasses content, branded-packaging, carrier-contract or mailing-arrangement checks. Run representative parcel/freight calculations to discover additional services; the API does not promise an exhaustive static service list independent of shipment/account eligibility. The Account connection tab chooses DataPlus versus customer-owned credentials and the carrier account switch. Existing global selected-services mode is preserved; explicitly disabled services always stay excluded. Old quotes become stale after a settings change.
+
+DataPlus master staff manage the same company preferences at /settings?tab=shipping-services&section=carriers. Recent requests and Expenses have dedicated staff sections and customer tabs (/shipping?tab=requests and /shipping?tab=expenses). Staff select a company; portal reports always use the signed-in company. Checkout API keys and MCP tools do not grant access to financial reports, user management or API key recovery.
+
+Recent requests retains up to 90 days of rate/address/quote/label and business MCP tool summaries: request ID, time, source, operation, status, duration, rate count and safe provider statuses. Filter by date, source, operation and result. Pagination is 50 rows. Address payloads, passwords, API keys, raw carrier replies and private pricing are excluded. MCP initialization/discovery and report viewing do not clutter business request history. Metadata recording is best-effort after response completion; billing records remain transactional.
+
+Expenses reports posted DataPlus label charges, software fees and signed adjustments over the selected period (up to 366 days), with daily charges/refunds and carrier/service breakdowns. It excludes rate estimates, purchase reservations and payments that fund the account. Customer-owned carrier postage is billed by that carrier; only any actual DataPlus fees appear in this ledger. Historical refunds lacking a saved purchase link remain in Other charges / adjustments. Totals cover the complete date range even when the entry table shows only its latest 100 rows. CSV exports include up to 10,000 entries; choose a shorter range above that limit. Dates use America/New_York with inclusive start/end days. Refunds are negative expenses. Pilot DataPlus fees stay waived and customer purchases stay disabled until deliberately approved; no card processor is activated by this release.
+
+## View a previously created API key
+
+Company administrators use /shipping?tab=keys, Actions > View API key, then confirm their current Shipping Services password. New keys have encrypted recovery storage, are audited when revealed, are never returned in workspace/list responses, and hide after one minute in the reveal dialog. Revocation deletes the encrypted recovery copy and immediately blocks authentication. Passwords are not logged. Existing hash-only keys cannot be reconstructed: create a replacement, update Django/MCP privately, verify the new key, then revoke the old key. Deployment never rotates keys automatically.
+
+## Claude clients
+
+The MCP connection tab contains Claude Code, Claude Desktop and Codex setup. Claude Code uses authenticated Streamable HTTP and a private environment-variable header. Claude Desktop can use the downloadable dependency-free Node.js 20+ stdio bridge at /api/shipping-services/docs/examples/claude. Configure its absolute file path and inherit DATAPLUS_SHIPPING_API_KEY from the desktop application's private environment, then restart the application. See /api/shipping-services/docs/mcp for the exact configuration, protocol support and five calculation-only tools. OAuth-only web connectors need a separate OAuth adapter; this release does not advertise that adapter.

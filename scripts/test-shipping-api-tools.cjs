@@ -40,5 +40,5 @@ test('public downloads require no user/key lookup and never accept credentials f
   const response=await fetch('http://127.0.0.1:'+server.address().port+'/api/shipping-services/docs/'+path+'?apiKey=DO-NOT-EXPORT');assert.equal(response.status,200);assert.ok(response.headers.get('content-disposition').includes(filename));
   const text=await response.text();assert.ok(!text.includes('DO-NOT-EXPORT'));assert.ok(text.includes(base));
  }
- const document=createShippingDocuments(store).openapi(base);assert.ok(document.paths['/rates'].post.requestBody.content['application/json'].example.packages.length);assert.equal(Object.keys(document.paths).length,3);
+ const document=createShippingDocuments(store).openapi(base);assert.ok(document.paths['/rates'].post.requestBody.content['application/json'].examples.fullAddress.value.packages.length);assert.equal(Object.keys(document.paths).length,3);
 });

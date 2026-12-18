@@ -8,10 +8,11 @@ from uuid import UUID
 
 
 class ShippingApiError(Exception):
-    def __init__(self, message, status=None, request_id=None):
+    def __init__(self, message, status=None, request_id=None, code=None):
         super().__init__(message)
         self.status = status
         self.request_id = request_id
+        self.code = code
 
 
 class NoCredentialRedirects(HTTPRedirectHandler):
@@ -55,7 +56,7 @@ class DataPlusShipping:
             except (ValueError, OSError):
                 body = {}
             raise ShippingApiError(body.get("error", "Shipping service request failed."),
-                                   exc.code, body.get("requestId")) from None
+                                   exc.code, body.get("requestId"), body.get("code")) from None
         except (URLError, TimeoutError, ValueError, OSError):
             raise ShippingApiError("Shipping calculation is temporarily unavailable.") from None
         if not isinstance(data, dict) or data.get("calculationOnly") is not True:

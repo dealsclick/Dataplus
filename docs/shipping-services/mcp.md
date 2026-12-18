@@ -66,3 +66,51 @@ The public Swagger explorer remains at /shipping/api-docs and Postman downloads 
 MCP shares the API’s per-customer 60 HTTP requests/minute across all keys, including discovery and initialization. Address calls also share the address-check limit. HTTP 429 includes Retry-After. Requests are limited to 200 KB and rate inputs to 10 packed parcels; JSON-RPC batches are unsupported. A request may call only the registered read-only tools. Cross-origin browser requests are rejected; use a trusted MCP client/server. No browser CORS access is enabled.
 
 Expired quotes or changed customer/settings/account configuration require recalculation. Carrier failures remain visible per provider. Never interpret unavailable or empty rates as free shipping. Tool failures return isError:true; HTTP-level authentication, origin, body-size and rate-limit failures use the corresponding HTTP status. Tool audit records contain the tool name, actor and customer, not API keys or input addresses.
+
+## Claude Code
+
+Set DATAPLUS_SHIPPING_API_KEY privately in the environment that starts Claude Code. Merge this entry into .mcp.json, preserving other configured servers:
+
+```json
+{
+  "mcpServers": {
+    "dataplus_shipping": {
+      "type": "http",
+      "url": "https://dataplusapp.duckdns.org/api/shipping-services/mcp",
+      "headers": {"Authorization": "Bearer ${DATAPLUS_SHIPPING_API_KEY}"}
+    }
+  }
+}
+```
+
+Claude Code supports environment-variable expansion in HTTP headers. See its [MCP configuration documentation](https://code.claude.com/docs/en/mcp). The configuration above contains a variable reference, never an actual key.
+
+## Claude Desktop
+
+Download /api/shipping-services/docs/examples/claude and save dataplus_shipping_mcp.cjs locally. It uses Node.js 20+ with no external dependencies, communicates with Claude over stdio, and forwards requests only to the trusted DataPlus HTTPS endpoint. It does not automatically retry requests or log keys/payloads. Set DATAPLUS_SHIPPING_API_KEY in the private environment inherited by Claude Desktop; do not put it in chat or a shared config file.
+
+In Claude Desktop, open Developer > Edit Config. Merge this entry into the existing mcpServers object, preserving other servers, and replace the path with the actual absolute path to the downloaded script:
+
+```json
+{
+  "mcpServers": {
+    "dataplus_shipping": {
+      "command": "node",
+      "args": ["C:\\DataPlus\\dataplus_shipping_mcp.cjs"]
+    }
+  }
+}
+```
+
+On macOS/Linux, use the script’s absolute local path in args and the absolute Node executable path if Node is not on the application’s PATH. Fully quit and reopen Claude Desktop after changing its config or environment. If it cannot start the bridge, confirm Node and the private environment setting; diagnostics never print the key. Do not add the script’s parent directory as a filesystem tool: the bridge exposes shipping calculations only. See [local MCP configuration](https://modelcontextprotocol.io/docs/develop/connect-local-servers).
+
+This bridge is for the Desktop stdio configuration. OAuth-only claude.ai web connectors still require an OAuth authorization adapter; API-key authentication is not an OAuth login.
+
+## Viewing a company API key again
+
+Company administrators can open Shipping Services > API keys > Actions > View API key and confirm their current Shipping Services password. Newly created keys are encrypted on the server for recovery, and each reveal is scoped, rate-limited and audited. The reveal is held in page memory only and automatically hides after one minute. Revoked keys cannot be viewed. Older keys that were stored only as hashes cannot be recovered; create a replacement, update its integrations, then revoke the old key. No keys are automatically rotated or revoked by deployment.
+
+
+## ZIP estimates and Echo LTL
+
+shipping_calculate_rates accepts destinationMode:"zip" with to:{postalCode:"10118",country:"US"}. These preliminary estimates use connected USPS or Echo LTL; other providers return address_required. ZIP lookup must verify a supported US destination. A full_address_required tool error means the shopper must enter the full address. ZIP quotes are estimateOnly and never eligibleForCheckout or purchasable. Use full destination addresses for final checkout comparison. Echo additionally requires providers:["echosync"], freight class, pallets, actual total handling weight/dimensions and residential/liftgate choices. These tools never book freight. See the integration guide for the Django/Nuxt website flow.
