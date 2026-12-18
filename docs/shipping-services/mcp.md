@@ -28,6 +28,10 @@ Clients with a custom-header setting can send Authorization: Bearer <your local 
 | shipping_verify_address | UPS street suggestions or ZIP city/state lookup with USPS fallback | addresses:verify |
 | shipping_calculate_rates | Compare estimates for packed parcels or an Echo freight handling group | rates:read |
 | shipping_get_quote | Read a current quote owned by this company | rates:read |
+| shipping_calculate_checkout_totals | Recalculate TaxJar for the selected rate in a saved quote | rates:read |
+| shipping_get_tax_categories | Search current TaxJar category codes and descriptions | rates:read |
+| shipping_get_tax_mappings | Read only this company's reviewed UNSPSC mappings / SKU overrides | rates:read |
+| shipping_resolve_tax_items | Preview per-line tax classification without calling the Taxes API | rates:read |
 | shipping_get_documentation | Integration, OpenAPI, MCP or section freight for class meanings and prerequisites | rates:read |
 
 All tools are declared read-only and return calculationOnly:true. Carrier calculations contact enabled upstream services and save short-lived quotes/audit metadata. Monetary values are integer USD cents. Internal carrier costs, pricing rules, account credentials and upstream booking identities are omitted. Tools are not available without their required key scope. Documentation resources are available to authenticated calculation/address keys.
@@ -123,3 +127,19 @@ Call shipping_get_documentation with {"section":"freight"}, or read dataplus-shi
 Never guess an NMFC class from a category, product name or merchandise weight. Confirm the item, packaging and applicable contract; density is relevant only when that item follows the scale. Use approved product profiles before category suggestions. Split mixed-class handling groups instead of averaging classes. The published Echo workflow establishes no universal minimum dimensions or 150 lb minimum. The current adapter sends weight/class/pallets/accessorials, not dimensions. A successful quote is not physical carrier acceptance.
 
 shipping_get_services omits disabled carriers and services. Rates apply the same preferences across direct accounts and aggregators. Changing preferences invalidates saved quotes; obtain a new quote rather than reuse a disabled selection.
+
+## UNSPSC product tax classification
+
+Read `shipping_get_documentation` with `{"section":"taxjar"}` for the complete Django/Nuxt checkout contract. `shipping_calculate_rates` accepts `tax.items` containing exact case-sensitive `sku` strings and eight-digit `unspsc` strings, in addition to unique line IDs, quantities and integer-cent prices. Do not put UNSPSC into `productTaxCode`: TaxJar uses a separate taxonomy.
+
+Use `shipping_get_tax_mappings` with optional `kind:"unspsc"` or `kind:"sku"`, `search`, `limit` (1–100) and `offset` to inspect reviewed company rules. `shipping_get_tax_categories` uses the same pagination except `kind`; it reads the connected TaxJar account's category reference, never a guessed UNSPSC crosswalk. These tools cannot save rules. Administrators manage **Product tax mapping** in their own TaxJar settings. A managed TaxJar connection shares credentials only; provider mappings are not inherited by customers.
+
+Preview a cart using `shipping_resolve_tax_items`:
+
+```json
+{"items":[{"id":"cart-line-1","sku":"PAPER-A4","unspsc":"14111500","quantity":2,"unitAmountMinor":1500}]}
+```
+
+The response contains `revision`, `resolved`, `unmappedCount` and `decisions`. Rule order is saved company SKU override, explicit request `productTaxCode`, then exact company UNSPSC mapping. A standard-treatment rule omits a special TaxJar category and does not grant an exemption. No rules are seeded automatically. Cart lines without any classification identifiers keep the legacy TaxJar default. Do not strip supplied identifiers to bypass an unmapped result.
+
+Unmapped supplied identifiers produce `resolved:false`. Combined shipping/tax quotes then retain shipping rates but return `checkout.status:"review_required"`, `tax_mapping_required`, null tax/total and `checkoutReady:false`. Never substitute zero tax or claim a final checkout total. Ask the administrator to review the classification. Mapping changes invalidate cached totals; use `shipping_calculate_checkout_totals` for a fresh selected-rate calculation. Per-line source and mapping revision belong in backend diagnostics; the storefront only needs the prices and a concise review state. These tools remain read-only on both the HTTP MCP endpoint and the Claude Desktop bridge.

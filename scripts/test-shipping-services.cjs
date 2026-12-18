@@ -16,7 +16,7 @@ test('calculation schema rejects company/price/purchase injection and incomplete
  assert.throws(()=>normalizeQuote({...input(),packages:[{weight:1}]}),/positive package/);
  assert.throws(()=>normalizeQuote({...input(),to:{...destination,country:'CA'}}),/domestic US/);
  assert.equal(normalizeQuote(input()).packages.length,1);
- const schema=openapi('https://example.test');assert.deepEqual(Object.keys(schema.paths),['/rates','/addresses/verify','/quotes/{quoteId}','/quotes/{quoteId}/tax']);
+ const schema=openapi('https://example.test');assert.deepEqual(Object.keys(schema.paths),['/rates','/addresses/verify','/quotes/{quoteId}','/tax/categories','/tax/mappings','/tax/resolve','/quotes/{quoteId}/tax']);
  assert.ok(!JSON.stringify(schema.paths).includes('purchase'));
 });
 test('FedEx uses only OAuth and rate endpoints with all cartons, no label/pickup API',async()=>{

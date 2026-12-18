@@ -1,3 +1,4 @@
+import { TaxJarMappings, TaxClassificationDetails, type TaxClassification } from "./taxjar-mappings"
 import { api } from "@/lib/client-api"
 import { useEffect, useId, useState } from "react"
 import { CheckCircle2, Loader2, Plus, RefreshCw, Save, Trash2 } from "lucide-react"
@@ -10,7 +11,7 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 
-export type CheckoutTotals = { status: string; checkoutReady: boolean; estimateOnly: boolean; rateId?: string; subtotalMinor?: number; shippingAmountMinor?: number; taxAmountMinor: number | null; totalAmountMinor: number | null; currency?: string; expiresAt?: string; tax?: { sandbox: boolean; hasNexus: boolean; freightTaxable: boolean; environment: string }; error?: { message: string } }
+export type CheckoutTotals = { status: string; checkoutReady: boolean; estimateOnly: boolean; rateId?: string; subtotalMinor?: number; shippingAmountMinor?: number; taxAmountMinor: number | null; totalAmountMinor: number | null; currency?: string; expiresAt?: string; tax?: { sandbox: boolean; hasNexus: boolean; freightTaxable: boolean; environment: string }; error?: { message: string }; classification?: TaxClassification }
 type Nexus = { country: string; state: string; postalCode: string; city: string; line1: string }
 type Config = { revision: number; enabled: boolean; source: string; environment: string; nexusAddresses: Nexus[]; tokenConfigured: boolean; canManage: boolean; encryptionConfigured: boolean; verifiedAt?: string | null }
 type Request = <T>(path: string, method?: string, data?: unknown) => Promise<T>
@@ -31,6 +32,7 @@ export function CheckoutTaxSummary({ value }: { value?: CheckoutTotals | null })
     {value.tax?.sandbox && <p className="text-xs text-muted-foreground">Sandbox validates the integration. Use a production connection and full address for final checkout tax.</p>}
     {value.estimateOnly && !value.tax?.sandbox && <p className="text-xs text-muted-foreground">Enter complete origin and destination addresses for final checkout tax.</p>}
     {value.tax && <p className="text-xs text-muted-foreground">TaxJar: {value.tax.hasNexus ? "nexus applies" : "no nexus returned"} · {value.tax.freightTaxable ? "shipping is taxable" : "shipping is not taxable"}</p>}
+    <TaxClassificationDetails key={`${value.classification?.revision}:${value.classification?.resolved}`} value={value.classification} />
   </div>
 }
 
@@ -40,6 +42,7 @@ export function TaxJarSettings({ endpoint, request, title = "TaxJar", company = 
   const [action, setAction] = useState<Action | null>(null), [error, setError] = useState(""), [notice, setNotice] = useState("")
   const [fromZip, setFromZip] = useState(""), [fromState, setFromState] = useState(""), [toZip, setToZip] = useState(""), [toState, setToState] = useState("")
   const [street, setStreet] = useState(""), [city, setCity] = useState(""), [subtotal, setSubtotal] = useState(""), [shipping, setShipping] = useState("0"), [taxCode, setTaxCode] = useState("")
+  const [sku, setSku] = useState(""), [unspsc, setUnspsc] = useState("")
   const [totals, setTotals] = useState<CheckoutTotals | null>(null)
   const busy = action !== null
   const dirty = Boolean(saved && draft && (JSON.stringify(saved) !== JSON.stringify(draft) || token.trim()))
@@ -54,7 +57,7 @@ export function TaxJarSettings({ endpoint, request, title = "TaxJar", company = 
     void request<Config>(endpoint).then(result => { if (active) accept(result) }).catch(value => { if (active) setError(value instanceof Error ? value.message : "TaxJar settings could not be loaded.") })
     return () => { active = false }
   }, [endpoint])
-  useEffect(() => { setTotals(null) }, [endpoint, saved?.revision, fromZip, fromState, toZip, toState, street, city, subtotal, shipping, taxCode])
+  useEffect(() => { setTotals(null) }, [endpoint, saved?.revision, fromZip, fromState, toZip, toState, street, city, subtotal, shipping, taxCode, sku, unspsc])
 
   async function perform(next: Action, work: () => Promise<void>) {
     setAction(next); setError(""); setNotice("")
@@ -106,10 +109,11 @@ export function TaxJarSettings({ endpoint, request, title = "TaxJar", company = 
         </section>
       </CardContent>}
     </Card>
+    <TaxJarMappings endpoint={endpoint} request={request} onChanged={() => setTotals(null)} />
     <Card className="min-w-0"><CardHeader><CardTitle>Test tax calculation</CardTitle><CardDescription>Calculate a merchandise subtotal with a selected shipping charge. Checkout integrations can send individual cart items and product tax codes.</CardDescription></CardHeader><CardContent className="grid min-w-0 gap-4"><div className="grid min-w-0 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-      {([["From ZIP", fromZip, setFromZip], ["From state", fromState, setFromState], ["Destination ZIP", toZip, setToZip], ["Destination state", toState, setToState], ["Destination street (optional)", street, setStreet], ["Destination city (optional)", city, setCity], ["Merchandise subtotal ($)", subtotal, setSubtotal], ["Selected shipping ($)", shipping, setShipping], ["Product tax code (optional)", taxCode, setTaxCode]] as const).map(([label, value, set], index) => <div key={label} className="grid min-w-0 gap-1"><Label htmlFor={`${id}-test-${index}`}>{label}</Label><Input id={`${id}-test-${index}`} value={value} disabled={busy} onChange={event => set(label.toLowerCase().includes("state") ? event.target.value.toUpperCase() : event.target.value)} /></div>)}
+      {([["From ZIP", fromZip, setFromZip], ["From state", fromState, setFromState], ["Destination ZIP", toZip, setToZip], ["Destination state", toState, setToState], ["Destination street (optional)", street, setStreet], ["Destination city (optional)", city, setCity], ["Merchandise subtotal ($)", subtotal, setSubtotal], ["Selected shipping ($)", shipping, setShipping], ["TaxJar product tax code (optional)", taxCode, setTaxCode], ["SKU (optional)", sku, setSku], ["UNSPSC (optional)", unspsc, setUnspsc]] as const).map(([label, value, set], index) => <div key={label} className="grid min-w-0 gap-1"><Label htmlFor={`${id}-test-${index}`}>{label}</Label><Input id={`${id}-test-${index}`} value={value} disabled={busy} onChange={event => set(label.toLowerCase().includes("state") ? event.target.value.toUpperCase() : event.target.value)} /></div>)}
     </div><Button type="button" className="justify-self-start" disabled={busy || !saved?.enabled || dirty || !/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/.test(subtotal) || !/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/.test(shipping)} onClick={() => void perform("calculate", async () => {
-      setTotals(await request<CheckoutTotals>(endpoint + "/calculate", "POST", { cart: { items: [{ id: "test-item", quantity: 1, unitAmountMinor: Math.round(Number(subtotal) * 100), ...(taxCode ? { productTaxCode: taxCode } : {}) }] }, from: { country: "US", state: fromState, postalCode: fromZip }, to: { country: "US", state: toState, postalCode: toZip, line1: street, city }, shippingAmountMinor: Math.round(Number(shipping) * 100) }))
+      setTotals(await request<CheckoutTotals>(endpoint + "/calculate", "POST", { cart: { items: [{ id: "test-item", quantity: 1, unitAmountMinor: Math.round(Number(subtotal) * 100), ...(sku.trim() ? { sku: sku.trim() } : {}), ...(unspsc.trim() ? { unspsc: unspsc.trim() } : {}), ...(taxCode ? { productTaxCode: taxCode } : {}) }] }, from: { country: "US", state: fromState, postalCode: fromZip }, to: { country: "US", state: toState, postalCode: toZip, line1: street, city }, shippingAmountMinor: Math.round(Number(shipping) * 100) }))
     })}>{action === "calculate" && <Loader2 className="size-4 animate-spin" />}Calculate tax</Button><CheckoutTaxSummary value={totals} /></CardContent></Card>
   </div>
 }

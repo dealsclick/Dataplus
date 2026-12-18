@@ -40,5 +40,8 @@ test('public downloads require no user/key lookup and never accept credentials f
   const response=await fetch('http://127.0.0.1:'+server.address().port+'/api/shipping-services/docs/'+path+'?apiKey=DO-NOT-EXPORT');assert.equal(response.status,200);assert.ok(response.headers.get('content-disposition').includes(filename));
   const text=await response.text();assert.ok(!text.includes('DO-NOT-EXPORT'));assert.ok(text.includes(base));
  }
- const document=createShippingDocuments(store).openapi(base);assert.ok(document.paths['/rates'].post.requestBody.content['application/json'].examples.fullAddress.value.packages.length);assert.equal(Object.keys(document.paths).length,4);
+ const document=createShippingDocuments(store).openapi(base);assert.ok(document.paths['/rates'].post.requestBody.content['application/json'].examples.fullAddress.value.packages.length);assert.equal(Object.keys(document.paths).length,7);
+ for(const path of ['/tax/categories','/tax/mappings','/tax/resolve']){const operation=document.paths[path][path.endsWith('resolve')?'post':'get'];assert.deepEqual(operation.security,[{ShippingApiKey:[]}]);assert.ok(!document.paths[path].put);}
+ assert.equal(document.components.schemas.TaxCart.properties.items.items.properties.unspsc.pattern,'^\\d{8}$');assert.ok(document.components.schemas.CheckoutTotals.properties.status.enum.includes('review_required'));
+ const calls=collection().item[0].item;assert.ok(calls.some(row=>row.request.url.endsWith('/tax/resolve')));assert.equal(JSON.parse(calls.find(row=>row.name==='Shipping and tax with catalog UNSPSC').request.body.raw).tax.items[0].unspsc,'14111500');
 });

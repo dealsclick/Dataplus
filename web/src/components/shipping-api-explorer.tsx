@@ -16,10 +16,12 @@ export function shippingExplorerRequest(request: SwaggerRequest): SwaggerRequest
  const url = new URL(request.url, window.location.origin)
  const method = (request.method || "GET").toUpperCase()
  const base = "/api/shipping-services/"
- const safeGet = [base + "docs/openapi.json", base + "docs/labels-openapi.json", base + "v1/labels"].includes(url.pathname)
+ const taxReference = [base + "v1/tax/categories", base + "v1/tax/mappings"].includes(url.pathname)
+ const safeGet = taxReference || [base + "docs/openapi.json", base + "docs/labels-openapi.json", base + "v1/labels"].includes(url.pathname)
   || /^\/api\/shipping-services\/v1\/(?:quotes\/[a-f0-9-]{36}|labels\/[a-f0-9-]{36}(?:\/file)?)$/i.test(url.pathname)
- const safePost = [base + "v1/rates", base + "v1/addresses/verify"].includes(url.pathname) || /^\/api\/shipping-services\/v1\/quotes\/[a-f0-9-]{36}\/tax$/i.test(url.pathname)
- if (url.origin !== window.location.origin || url.username || url.password || url.search || !(method === "GET" && safeGet || method === "POST" && safePost)) {
+ const safePost = [base + "v1/rates", base + "v1/addresses/verify", base + "v1/tax/resolve"].includes(url.pathname) || /^\/api\/shipping-services\/v1\/quotes\/[a-f0-9-]{36}\/tax$/i.test(url.pathname)
+ const safeQuery = !url.search || (method === "GET" && taxReference && [...url.searchParams.keys()].every(key => ["search", "limit", "offset", ...(url.pathname.endsWith("/mappings") ? ["kind"] : [])].includes(key)))
+ if (url.origin !== window.location.origin || url.username || url.password || !safeQuery || !(method === "GET" && safeGet || method === "POST" && safePost)) {
   throw new Error("Use the DataPlus calculation or saved-label endpoints shown here. Buy labels through the portal’s purchase review.")
  }
  return { ...request, url: url.toString(), credentials: "omit", redirect: "error" }

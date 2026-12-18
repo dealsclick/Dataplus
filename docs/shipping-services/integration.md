@@ -211,7 +211,7 @@ Company administrators use /shipping?tab=keys, Actions > View API key, then conf
 
 ## Claude clients
 
-The MCP connection tab contains Claude Code, Claude Desktop and Codex setup. Claude Code uses authenticated Streamable HTTP and a private environment-variable header. Claude Desktop can use the downloadable dependency-free Node.js 20+ stdio bridge at /api/shipping-services/docs/examples/claude. Configure its absolute file path and inherit DATAPLUS_SHIPPING_API_KEY from the desktop application's private environment, then restart the application. See /api/shipping-services/docs/mcp for the exact configuration, protocol support and five calculation-only tools. OAuth-only web connectors need a separate OAuth adapter; this release does not advertise that adapter.
+The MCP connection tab contains Claude Code, Claude Desktop and Codex setup. Claude Code uses authenticated Streamable HTTP and a private environment-variable header. Claude Desktop can use the downloadable dependency-free Node.js 20+ stdio bridge at /api/shipping-services/docs/examples/claude. Configure its absolute file path and inherit DATAPLUS_SHIPPING_API_KEY from the desktop application's private environment, then restart the application. See /api/shipping-services/docs/mcp for the exact configuration, protocol support and nine calculation/reference tools. OAuth-only web connectors need a separate OAuth adapter; this release does not advertise that adapter.
 
 
 ## Services mapped to their carrier (release 1.3.1)
@@ -227,3 +227,9 @@ The direct USPS Prices API exposes detailed rate/packaging variants, including c
 Service switches remain source-specific: disabling one direct-USPS variant does not disable the Veeqo offering. Disable the USPS carrier to exclude USPS across all connected accounts. Discovered lists accumulate from actual quote results; their counts do not represent the complete carrier catalog or a count of unique mail classes. Keep packaging/content eligibility checks in place even for enabled options. Soft-pack rates require packaging measurements that a generic carton does not establish and remain review-only.
 
 References: [Veeqo rate API and its filtering rules](https://developers.veeqo.com/rate-shopping-api/operations/get-rates/), [USPS Domestic Prices API](https://developers.usps.com/domesticpricesv3), and [USPS Ground Advantage pricing and packaging standards](https://pe.usps.com/text/dmm300/283.htm).
+
+## Shipping and tax with catalog UNSPSC
+
+Include `tax.items` in `/v1/rates` to calculate tax using the selected shipping price. BuySupply's Django backend can pass the trusted category's eight-digit `unspsc` string and merchant `sku` on each tax cart line. Administrators configure company-specific rules under TaxJar > Product tax mapping in DataPlus or the Shipping Console. SKU overrides take precedence over explicit TaxJar codes, then exact UNSPSC mappings. Managed tax accounts share credentials only; company mappings stay independent.
+
+Unmapped supplied identifiers retain shipping rates but return null tax/total with `checkoutReady:false` and `tax_mapping_required`. Do not turn that into zero tax. Mapping revisions and per-line decisions explain the calculation in the response and Recent requests. The storefront may show only the prices and a concise pending/review state. See the [TaxJar checkout guide](/api/shipping-services/docs/taxjar), the downloadable Django/Nuxt tax examples, and the read-only `/v1/tax/categories`, `/v1/tax/mappings` and `/v1/tax/resolve` endpoints. MCP and Claude expose the same read-only references and classification preview.
