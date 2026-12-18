@@ -353,7 +353,8 @@ const shippingServicesHttp = require('./lib/shipping-services-http').createShipp
   store: shippingServiceStore, service: shippingService, carriers: shippingServiceCarriers, documents: shippingServiceDocuments, commerce: shippingCommerceStore, labels: shippingCustomerLabels,
   async getStaffUser(req) { const settings = await readRuntimeSystemSettings(dbCache.data?.systemSettings || {}); return currentAuthUser(req, settings); }
 });
-const buySupplyPublicHttp = require('./lib/buysupply-public-http').createBuySupplyPublicHttp({
+const buySupplyPublicModule = require('./lib/buysupply-public-http');
+const buySupplyPublicHttp = buySupplyPublicModule.createBuySupplyPublicHttp({
   store: shippingServiceStore,
   service: shippingService
 });
@@ -22326,8 +22327,9 @@ function csvRecordsToText(records = []) {
 
 function serveStatic(req, res) {
   const url = new URL(req.url, `http://${req.headers.host}`);
-  if (url.pathname === "/BS") {
-    res.writeHead(308, { Location: `/BS/${url.search}`, "Cache-Control": "no-store, max-age=0" });
+  const buySupplyLocation = buySupplyPublicModule.canonicalBuySupplyLocation(url.pathname, url.search);
+  if (buySupplyLocation) {
+    res.writeHead(308, { Location: buySupplyLocation, "Cache-Control": "no-store, max-age=0" });
     return res.end();
   }
   const legacyRequest = url.pathname === "/legacy" || url.pathname.startsWith("/legacy/");

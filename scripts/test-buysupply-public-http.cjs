@@ -3,6 +3,7 @@
 const assert = require("node:assert/strict");
 const { PassThrough } = require("node:stream");
 const {
+  canonicalBuySupplyLocation,
   createBuySupplyPublicHttp,
   normalizePublicQuote,
   sameOrigin
@@ -41,6 +42,10 @@ async function request(handler, body, headers = {}) {
 }
 
 async function run() {
+  assert.equal(canonicalBuySupplyLocation("/BS", ""), "/BS/");
+  assert.equal(canonicalBuySupplyLocation("/bs", "?demo=1"), "/BS/?demo=1");
+  assert.equal(canonicalBuySupplyLocation("/bs/checkout.html", "?demo=1"), "/BS/checkout.html?demo=1");
+  assert.equal(canonicalBuySupplyLocation("/BS/checkout.html", ""), "");
   assert.equal(sameOrigin({ headers: { host: "dataplusapp.duckdns.org", origin: "https://dataplusapp.duckdns.org" } }), true);
   assert.equal(sameOrigin({ headers: { host: "dataplusapp.duckdns.org", origin: "https://example.com" } }), false);
 
