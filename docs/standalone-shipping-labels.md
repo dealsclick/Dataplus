@@ -57,3 +57,8 @@ Address suggestions follow the [UPS Address Validation v2 specification](https:/
 Direct purchases follow USPS [Payments](https://developers.usps.com/paymentsv3), [Domestic Labels and reprint](https://developers.usps.com/domesticlabelsv3), and Echo [Shipper API](https://echo-api.redocly.app/shipper-api/introduction) contracts. Carrier purchases/bookings in automated tests are fixtures; no paid production label or freight shipment is created for verification.
 
 Address assistance: POST `/api/shipping-labels/address/suggestions` with street/location fields, or POST `/api/shipping-labels/address/city-state` with `postalCode`. Both return selectable candidates and their source without returning raw carrier payloads. Run `node --test scripts/test-label-addresses.cjs` for API and fallback verification.
+
+
+## Voids and refunds
+
+Open Void / refund details from label history or the purchased-label dialog. Confirm unused labels before cancellation. Request/void status and verified refund status stay separate. The original purchase and tracking remain in history; pending/uncertain/voided labels cannot be reprinted. Authorized staff can record verified partial/full refunds with unique payment references. See [label voids and refund tracking](shipping-services/label-voids.md). No live label is voided automatically by deployment or verification.

@@ -334,6 +334,9 @@ const standaloneLabelsHttp = createStandaloneLabelsHttp({
   }
 });
 const carrierCredentials = createCarrierCredentials({ directory: DATA_DIR });
+const taxJarStore = require('./lib/taxjar-store').createTaxJarStore({getPool:()=>postgres.getPool()});
+const taxJarService = require('./lib/taxjar-service').createTaxJarService({store:taxJarStore});
+const nativeTaxJarHttp = require('./lib/taxjar-http').createNativeTaxJarHttp({store:taxJarStore,service:taxJarService,parseBody,sendJson,can:userCan});
 const shippingServiceStore = require('./lib/shipping-services-store').createShippingServiceStore({ getPool: () => postgres.getPool() });
 const shippingServiceCarriers = require('./lib/shipping-services-carriers').createShippingCarriers({
   store: shippingServiceStore,
@@ -347,13 +350,13 @@ const shippingServiceCarriers = require('./lib/shipping-services-carriers').crea
 });
 const shippingCommerceStore = require('./lib/shipping-service-commerce-store').createShippingCommerceStore({ getPool: () => postgres.getPool(), store: shippingServiceStore });
 const shippingLabelCarriers = require('./lib/shipping-service-labels').createShippingLabelCarriers();
-const shippingService = require('./lib/shipping-services').createShippingService({ store: shippingServiceStore, carriers: shippingServiceCarriers, commerce: shippingCommerceStore, labelCarriers: shippingLabelCarriers });
+const shippingService = require('./lib/shipping-services').createShippingService({ store: shippingServiceStore, carriers: shippingServiceCarriers, commerce: shippingCommerceStore, labelCarriers: shippingLabelCarriers, taxJar: taxJarService });
 const shippingCustomerLabels = require('./lib/shipping-service-labels').createShippingLabels({ store: shippingServiceStore, commerce: shippingCommerceStore, service: shippingService, carriers: shippingServiceCarriers, labelCarriers: shippingLabelCarriers,
  async beforePurchase() { const gate = await postgres.readStateField('fulfillmentDeploymentGate'); if (gate?.paused) throw Object.assign(new Error('Label purchases are briefly paused for deployment.'), { statusCode: 503 }); }
 });
 const shippingServiceDocuments = require('./lib/shipping-services-docs').createShippingDocuments(shippingServiceStore);
 const shippingServicesHttp = require('./lib/shipping-services-http').createShippingServicesHttp({
-  store: shippingServiceStore, service: shippingService, carriers: shippingServiceCarriers, documents: shippingServiceDocuments, commerce: shippingCommerceStore, labels: shippingCustomerLabels,
+  store: shippingServiceStore, service: shippingService, carriers: shippingServiceCarriers, documents: shippingServiceDocuments, commerce: shippingCommerceStore, labels: shippingCustomerLabels, taxJarStore, taxJar: taxJarService,
   async getStaffUser(req) { const settings = await readRuntimeSystemSettings(dbCache.data?.systemSettings || {}); return currentAuthUser(req, settings); }
 });
 const buySupplyAccountStore = require('./lib/buysupply-account-store').createBuySupplyAccountStore(() => postgres.getPool());
@@ -7114,6 +7117,7 @@ function warehouseApkMetadata() {
 }
 
 function authAreaForPath(pathname = "") {
+  if (/^\/api\/taxjar(?:\/|$)/.test(pathname)) return "settings.integrations";
   if (pathname === "/api/quote-terms") return "settings";
   if (/^\/api\/shipping-providers(?:\/|$)/.test(pathname)) return "settings";
   if (pathname.startsWith("/api/auth")) return "";
@@ -7138,7 +7142,9 @@ function authAreaForPath(pathname = "") {
 function authRequirementForRequest(req, url, parts = []) {
   const pathname = url.pathname || "";
   const method = req.method || "GET";
+  if (/^\/api\/taxjar(?:\/|$)/.test(pathname)) return {area:"settings.integrations",action:method==="GET" || pathname.endsWith("/calculate")?"view":"credentials"};
   if (pathname === "/api/shipping-labels/carriers" && method === "PUT") return { area: "fulfillment", action: "edit" };
+  if (/^\/api\/shipping-labels\/[\da-f-]{36}\/refund$/i.test(pathname) && method === "POST") return { area: "fulfillment", action: "edit" };
   if (/^\/api\/shipping-labels(?:\/|$)/.test(pathname)) return { area: "fulfillment.shipping", action: method === "GET" ? "view" : "labels" };
   if (pathname.startsWith("/api/brands/aliases")) return { area: "brands.profiles", action: method === "GET" ? "view" : "edit" };
   if (/^\/api\/export-mappings\/(?:custom-export|[^/]+\/export)$/.test(pathname)
@@ -61769,6 +61775,7 @@ async function handleApi(req, res) {
 
   // Standalone labels retain the LINQ company and operation permission guards above.
   if (!changingOwnPassword && await standaloneLabelsHttp(req, res, url, authUser)) return;
+  if (!changingOwnPassword && await nativeTaxJarHttp(req,res,url,authUser)) return;
 
   if (!changingOwnPassword && req.method === "GET" && parts[0] === "api" && parts[1] === "inventory" && parts[3] === "channel-sync" && parts.length === 4 && postgres.isPostgresEnabled()) {
     if (!userCan(authUser, "catalog.products", "view")) return sendJson(res, 403, { error: "Catalog product view permission is required." });

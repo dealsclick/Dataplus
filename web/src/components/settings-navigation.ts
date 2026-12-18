@@ -9,6 +9,7 @@ export const settingsTabItems = [
     { id: "fulfillment", label: "Fulfillment" },
     { id: "shipping", label: "Shipping providers" },
     { id: "shipping-services", label: "Shipping Services" },
+    { id: "taxjar", label: "TaxJar (DataPlus)" },
     { id: "performance", label: "Performance" },
     { id: "notifications", label: "Notifications" },
     { id: "security", label: "Security" },
