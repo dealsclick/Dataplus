@@ -27,9 +27,12 @@ const money = (value?: number | null) => value == null ? "Pending" :
       <div class="flex justify-between"><span>Tax</span><span>{{ money(totals.taxAmountMinor) }}</span></div>
       <div class="flex justify-between font-semibold"><span>Total</span><span>{{ money(totals.totalAmountMinor) }}</span></div>
       <UAlert v-if="totals.error" color="error" :description="totals.error.message" />
+      <UAlert v-else-if="totals.status === 'review_required'" color="warning" description="Product tax classification needs review before checkout." />
       <UAlert v-else-if="totals.tax?.sandbox" color="warning" description="Sandbox estimate. Production tax is required before checkout." />
     </div>
-    <!-- The checkout's payment/order button must also require a fresh production
+    <!-- Django sends trusted SKU/UNSPSC on tax items; mapping decisions stay in
+         backend diagnostics. Null tax/total is pending, never zero tax.
+         The checkout's payment/order button must also require a fresh production
          totals.checkoutReady value and an unchanged cart/address/rate. -->
   </section>
 </template>

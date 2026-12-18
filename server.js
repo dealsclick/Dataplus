@@ -7142,7 +7142,7 @@ function authAreaForPath(pathname = "") {
 function authRequirementForRequest(req, url, parts = []) {
   const pathname = url.pathname || "";
   const method = req.method || "GET";
-  if (/^\/api\/taxjar(?:\/|$)/.test(pathname)) return {area:"settings.integrations",action:method==="GET" || pathname.endsWith("/calculate")?"view":"credentials"};
+  if (/^\/api\/taxjar(?:\/|$)/.test(pathname)) return {area:"settings.integrations",action:method==="GET" || /\/(calculate|resolve)$/.test(pathname)?"view":"credentials"};
   if (pathname === "/api/shipping-labels/carriers" && method === "PUT") return { area: "fulfillment", action: "edit" };
   if (/^\/api\/shipping-labels\/[\da-f-]{36}\/refund$/i.test(pathname) && method === "POST") return { area: "fulfillment", action: "edit" };
   if (/^\/api\/shipping-labels(?:\/|$)/.test(pathname)) return { area: "fulfillment.shipping", action: method === "GET" ? "view" : "labels" };

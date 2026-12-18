@@ -1,0 +1,91 @@
+import { useEffect, useId, useRef, useState } from "react"
+import { ChevronDown, ChevronsUpDown, Loader2, MoreHorizontal, Plus, RefreshCw } from "lucide-react"
+import { Alert, AlertDescription } from "@/components/ui/alert"
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { Command, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
+
+type Request = <T>(path: string, method?: string, data?: unknown) => Promise<T>
+type Kind = "unspsc" | "sku"
+type Rule = { kind: Kind; key: string; treatment: "category" | "standard" | ""; productTaxCode: string | null; label: string; updatedAt?: string }
+type Page = { revision: number; items: Rule[]; total: number; hasMore: boolean; canManage: boolean }
+type Category = { code: string; name: string; description: string }
+export type TaxClassification = { revision: number; resolved: boolean; stale?: boolean; unmappedCount: number; decisions: { lineId: string; sku?: string; unspsc?: string; source: string; treatment: string | null; productTaxCode: string | null; mappingKey?: string; label?: string }[] }
+const sources: Record<string, string> = { sku_override: "SKU override", request: "Request TaxJar code", unspsc_mapping: "UNSPSC mapping", taxjar_default: "TaxJar default", unmapped: "Needs mapping" }
+const message = (value: unknown) => value instanceof Error ? value.message : "Tax mappings could not be loaded."
+const treatment = (value: { treatment: string | null; productTaxCode: string | null }) => value.treatment === "standard" ? "Standard taxability" : value.productTaxCode ? `TaxJar ${value.productTaxCode}` : "Review required"
+
+export function TaxClassificationDetails({ value }: { value?: TaxClassification }) {
+  if (!value) return null
+  return <Collapsible defaultOpen={!value.resolved} className="min-w-0 rounded-lg border p-3">
+    <CollapsibleTrigger asChild><Button type="button" variant="ghost" size="sm" className="h-auto w-full justify-between gap-2 whitespace-normal p-0 text-left"><span>Product tax classification · {value.decisions.length} items</span><ChevronDown className="size-4 shrink-0" /></Button></CollapsibleTrigger>
+    <CollapsibleContent className="grid min-w-0 gap-2 pt-3"><p className="text-xs text-muted-foreground">Mapping revision {value.revision}{value.stale ? " · Mappings changed; recalculate tax." : " · SKU overrides, request codes, then exact UNSPSC mappings."}</p>{value.decisions.map(row => <div key={row.lineId} className="grid min-w-0 gap-1 rounded-md border p-2 text-xs"><p className="break-all font-medium">{row.sku || row.lineId}{row.unspsc ? ` · UNSPSC ${row.unspsc}` : ""}</p><p className="break-words">{sources[row.source] || row.source} · {treatment(row)}</p>{row.label && <p className="break-words text-muted-foreground">{row.label}</p>}</div>)}</CollapsibleContent>
+  </Collapsible>
+}
+
+function TaxCategoryPicker({ value, onChange, endpoint, request, disabled }: { value: Rule; onChange: (value: Pick<Rule, "treatment" | "productTaxCode">) => void; endpoint: string; request: Request; disabled: boolean }) {
+  const [open, setOpen] = useState(false), [search, setSearch] = useState(""), [items, setItems] = useState<Category[]>([]), [busy, setBusy] = useState(false), [error, setError] = useState(""), [selected, setSelected] = useState("")
+  useEffect(() => {
+    if (!open) return
+    let active = true
+    const timer = setTimeout(() => { setBusy(true); setError(""); void request<{ items: Category[] }>(endpoint + "/categories?limit=50&search=" + encodeURIComponent(search)).then(result => { if (active) setItems(result.items) }).catch(value => { if (active) { setItems([]); setError(message(value)) } }).finally(() => { if (active) setBusy(false) }) }, 200)
+    return () => { active = false; clearTimeout(timer) }
+  }, [open, search, endpoint])
+  return <Popover open={open} onOpenChange={setOpen}><PopoverTrigger asChild><Button type="button" variant="outline" role="combobox" aria-label="Tax treatment" aria-expanded={open} disabled={disabled} className="h-auto min-h-8 w-full justify-between gap-2 whitespace-normal text-left"><span className="min-w-0 break-words">{value.treatment ? value.treatment === "standard" ? "Standard taxability" : selected || `TaxJar category (${value.productTaxCode})` : "Choose reviewed tax treatment"}</span><ChevronsUpDown className="size-4 shrink-0" /></Button></PopoverTrigger><PopoverContent className="w-[min(28rem,calc(100vw-2rem))] p-0" align="start"><Command shouldFilter={false}><CommandInput placeholder="Search TaxJar category or code…" value={search} onValueChange={setSearch} maxLength={100} /><CommandList><CommandGroup heading="Standard treatment"><CommandItem value="standard" onSelect={() => { onChange({ treatment: "standard", productTaxCode: null }); setSelected(""); setOpen(false) }}>Standard taxability · no special TaxJar code</CommandItem></CommandGroup><CommandGroup heading="TaxJar categories">{busy && <p className="flex items-center gap-2 p-3 text-xs"><Loader2 className="size-3 animate-spin" />Loading TaxJar categories…</p>}{error && <p className="p-3 text-xs text-destructive">{error}</p>}{!busy && !error && !items.length && <p className="p-3 text-xs text-muted-foreground">No matching categories.</p>}{items.map(item => <CommandItem key={item.code} value={item.code} onSelect={() => { onChange({ treatment: "category", productTaxCode: item.code }); setSelected(`${item.name} (${item.code})`); setOpen(false) }}><span className="grid min-w-0 gap-1"><span className="break-words">{item.name} ({item.code})</span><span className="line-clamp-2 text-xs text-muted-foreground">{item.description}</span></span></CommandItem>)}</CommandGroup></CommandList></Command></PopoverContent></Popover>
+}
+
+export function TaxJarMappings({ endpoint, request, onChanged }: { endpoint: string; request: Request; onChanged?: () => void }) {
+  const id = useId(), generation = useRef(0), previewGeneration = useRef(0)
+  const [kind, setKind] = useState<Kind>("unspsc"), [search, setSearch] = useState(""), [query, setQuery] = useState(""), [offset, setOffset] = useState(0), [reload, setReload] = useState(0)
+  const [page, setPage] = useState<Page | null>(null), [loading, setLoading] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState("")
+  const [draft, setDraft] = useState<Rule | null>(null), [existing, setExisting] = useState(false), [remove, setRemove] = useState<Rule | null>(null), [saveError, setSaveError] = useState("")
+  const [sku, setSku] = useState(""), [unspsc, setUnspsc] = useState(""), [preview, setPreview] = useState<TaxClassification | undefined>()
+  useEffect(() => { const timer = setTimeout(() => { setQuery(search); setOffset(0) }, 200); return () => clearTimeout(timer) }, [search])
+  useEffect(() => { previewGeneration.current++; setPreview(undefined) }, [sku, unspsc, reload, endpoint])
+  useEffect(() => { setPage(null); setDraft(null); setRemove(null); setOffset(0); setSearch(""); setQuery("") }, [endpoint])
+  useEffect(() => {
+    const version = ++generation.current; setLoading(true); setError("")
+    const params = new URLSearchParams({ kind, search: query, limit: "20", offset: String(offset) })
+    void request<Page>(endpoint + "/mappings?" + params).then(result => { if (version === generation.current) setPage(result) }).catch(value => { if (version === generation.current) setError(message(value)) }).finally(() => { if (version === generation.current) setLoading(false) })
+    return () => { if (generation.current === version) generation.current++ }
+  }, [endpoint, kind, query, offset, reload])
+  function edit(row?: Rule) { setSaveError(""); setExisting(Boolean(row)); setDraft(row ? { ...row } : { kind, key: "", treatment: "", productTaxCode: null, label: "" }) }
+  async function save() {
+    if (!draft || !page) return
+    setBusy(true); setSaveError("")
+    try { await request(endpoint + "/mappings", "PUT", { revision: page.revision, upserts: [{ kind: draft.kind, key: draft.key.trim(), treatment: draft.treatment, productTaxCode: draft.productTaxCode, label: draft.label }] }); setDraft(null); onChanged?.(); setReload(value => value + 1) } catch (value) { setSaveError(message(value)) } finally { setBusy(false) }
+  }
+  async function removeRule() {
+    if (!remove || !page) return
+    setBusy(true); setError("")
+    try { await request(endpoint + "/mappings", "PUT", { revision: page.revision, deletes: [{ kind: remove.kind, key: remove.key }] }); setRemove(null); onChanged?.(); setOffset(0); setReload(value => value + 1) } catch (value) { setError(message(value)); setRemove(null) } finally { setBusy(false) }
+  }
+  async function resolve() {
+    const version = ++previewGeneration.current
+    setBusy(true); setError("")
+    try { const result = await request<TaxClassification>(endpoint + "/resolve", "POST", { items: [{ id: "mapping-preview", quantity: 1, unitAmountMinor: 0, ...(sku.trim() ? { sku: sku.trim() } : {}), ...(unspsc.trim() ? { unspsc: unspsc.trim() } : {}) }] }); if (version === previewGeneration.current) setPreview(result) } catch (value) { if (version === previewGeneration.current) setError(message(value)) } finally { setBusy(false) }
+  }
+  function actions(row: Rule) { return <DropdownMenu><DropdownMenuTrigger asChild><Button type="button" variant="ghost" size="icon" aria-label={"Actions for " + row.key}><MoreHorizontal className="size-4" /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onClick={() => edit(row)}>Edit mapping</DropdownMenuItem><DropdownMenuItem onClick={() => setRemove(row)}>Remove mapping</DropdownMenuItem></DropdownMenuContent></DropdownMenu> }
+  return <Card role="region" aria-labelledby={id + "-title"} className="min-w-0"><CardHeader><div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><CardTitle id={id + "-title"}>Product tax mapping</CardTitle><CardDescription className="mt-1">Reviewed UNSPSC mappings and SKU overrides for this workspace only. Unmapped supplied classifications require review before checkout.</CardDescription></div><div className="flex flex-wrap gap-2"><Button type="button" variant="outline" size="sm" disabled={!page?.canManage || busy || loading} onClick={() => edit()}><Plus className="size-4" />{kind === "sku" ? "Add SKU override" : "Add UNSPSC mapping"}</Button><Button type="button" variant="ghost" size="icon" disabled={loading || busy} aria-label="Refresh tax mappings" onClick={() => setReload(value => value + 1)}><RefreshCw className="size-4" /></Button></div></div></CardHeader><CardContent className="grid min-w-0 gap-4">
+    {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
+    <div className="flex min-w-0 flex-wrap items-center gap-3"><Tabs value={kind} onValueChange={value => { setKind(value as Kind); setOffset(0) }}><TabsList><TabsTrigger value="unspsc">UNSPSC mappings</TabsTrigger><TabsTrigger value="sku">SKU overrides</TabsTrigger></TabsList></Tabs><Input aria-label="Search tax mappings" placeholder="Search code, SKU or description…" value={search} maxLength={100} onChange={event => setSearch(event.target.value)} className="min-w-0 sm:max-w-sm" /></div>
+    <p className="text-xs text-muted-foreground">{loading ? "Loading mappings…" : `${page?.total ?? 0} matching mappings · revision ${page?.revision ?? 0}`}. SKU keys are case-sensitive. UNSPSC matches the complete eight-digit code.</p>
+    <div className="hidden min-w-0 sm:block"><Table><TableHeader><TableRow><TableHead>{kind === "sku" ? "SKU" : "UNSPSC"}</TableHead><TableHead>Tax treatment</TableHead><TableHead>Description</TableHead><TableHead className="w-12">Actions</TableHead></TableRow></TableHeader><TableBody>{page?.items.map(row => <TableRow key={row.kind + row.key}><TableCell className="max-w-48 break-all font-medium">{row.key}</TableCell><TableCell className="whitespace-normal">{treatment(row)}</TableCell><TableCell className="max-w-72 whitespace-normal break-words text-muted-foreground">{row.label || "—"}</TableCell><TableCell>{page.canManage && actions(row)}</TableCell></TableRow>)}</TableBody></Table></div>
+    <div className="grid gap-2 sm:hidden">{page?.items.map(row => <div key={row.kind + row.key} className="flex min-w-0 items-start justify-between gap-2 rounded-lg border p-3"><div className="grid min-w-0 gap-1 text-sm"><p className="break-all font-medium">{row.key}</p><p>{treatment(row)}</p>{row.label && <p className="break-words text-xs text-muted-foreground">{row.label}</p>}</div>{page.canManage && actions(row)}</div>)}</div>
+    {!loading && !page?.items.length && <p className="text-sm text-muted-foreground">No saved {kind === "sku" ? "SKU overrides" : "UNSPSC mappings"} match this filter.</p>}
+    <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs text-muted-foreground">Page {Math.floor(offset / 20) + 1}</p><div className="flex gap-2"><Button type="button" size="sm" variant="outline" disabled={!offset || loading} onClick={() => setOffset(value => Math.max(0, value - 20))}>Previous</Button><Button type="button" size="sm" variant="outline" disabled={!page?.hasMore || loading} onClick={() => setOffset(value => value + 20)}>Next</Button></div></div>
+    <div className="grid min-w-0 gap-3 border-t pt-4"><p className="text-sm font-medium">Preview which mapping applies</p><div className="grid min-w-0 items-end gap-3 sm:grid-cols-3"><div className="grid min-w-0 gap-1"><Label htmlFor={id + "-sku"}>SKU (optional)</Label><Input id={id + "-sku"} value={sku} maxLength={80} onChange={event => setSku(event.target.value)} /></div><div className="grid min-w-0 gap-1"><Label htmlFor={id + "-unspsc"}>UNSPSC (optional)</Label><Input id={id + "-unspsc"} value={unspsc} inputMode="numeric" maxLength={8} onChange={event => setUnspsc(event.target.value)} /></div><Button type="button" variant="outline" className="justify-self-start" disabled={busy || (!sku.trim() && !unspsc.trim())} onClick={() => void resolve()}>{busy && <Loader2 className="size-4 animate-spin" />}Preview mapping</Button></div>{preview && <><Badge className="w-fit" variant={preview.resolved ? "success" : "warning"}>{preview.resolved ? "Classification resolved" : "Mapping required"}</Badge><TaxClassificationDetails key={JSON.stringify(preview)} value={preview} /></>}</div>
+    <Dialog open={Boolean(draft)} onOpenChange={open => { if (!open && !busy) setDraft(null) }}><DialogContent className="grid max-h-[calc(100dvh-1rem)] w-[calc(100%-1rem)] grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden sm:max-w-lg"><DialogHeader><DialogTitle>{existing ? "Edit" : "Add"} {draft?.kind === "sku" ? "SKU override" : "UNSPSC mapping"}</DialogTitle><DialogDescription>Choose the reviewed product tax treatment. Standard treatment omits a special TaxJar category; it does not create an exemption.</DialogDescription></DialogHeader>{draft && <div className="grid min-h-0 gap-4 overflow-y-auto pr-1">{saveError && <Alert variant="destructive"><AlertDescription>{saveError}</AlertDescription></Alert>}<div className="grid gap-2"><Label htmlFor={id + "-key"}>{draft.kind === "sku" ? "Exact SKU" : "Eight-digit UNSPSC"}</Label><Input id={id + "-key"} value={draft.key} disabled={busy || existing} maxLength={draft.kind === "unspsc" ? 8 : 80} inputMode={draft.kind === "unspsc" ? "numeric" : "text"} onChange={event => setDraft({ ...draft, key: event.target.value })} /></div><div className="grid min-w-0 gap-2"><Label>Tax treatment</Label><TaxCategoryPicker key={draft.kind + draft.key + String(existing)} value={draft} onChange={value => setDraft({ ...draft, ...value })} endpoint={endpoint} request={request} disabled={busy} /></div><div className="grid gap-2"><Label htmlFor={id + "-label"}>Description (optional)</Label><Input id={id + "-label"} value={draft.label} maxLength={160} disabled={busy} onChange={event => setDraft({ ...draft, label: event.target.value })} /></div></div>}<DialogFooter className="flex-wrap border-t pt-3 pb-[env(safe-area-inset-bottom)]">{saveError && <Button type="button" variant="outline" disabled={busy} onClick={() => { setDraft(null); setReload(value => value + 1) }}>Reload saved mappings</Button>}<Button type="button" variant="outline" disabled={busy} onClick={() => setDraft(null)}>Cancel</Button><Button type="button" disabled={busy || !draft?.treatment || !draft.key.trim() || (draft.kind === "unspsc" && !/^\d{8}$/.test(draft.key.trim()))} onClick={() => void save()}>{busy && <Loader2 className="size-4 animate-spin" />}Save mapping</Button></DialogFooter></DialogContent></Dialog>
+    <AlertDialog open={Boolean(remove)} onOpenChange={open => { if (!open && !busy) setRemove(null) }}><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>Remove this tax mapping?</AlertDialogTitle><AlertDialogDescription>{remove?.key}. Future calculations will use the next applicable rule or require mapping review. Historical calculations are retained.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel><AlertDialogAction disabled={busy} onClick={event => { event.preventDefault(); void removeRule() }}>Remove mapping</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
+  </CardContent></Card>
+}
