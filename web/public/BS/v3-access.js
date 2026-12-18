@@ -1,5 +1,5 @@
-// The demo inbox cannot establish ownership of an address. Only password
-// sign-in and a new registration may load a saved BuySupply account.
+// Hosted access uses the server's approved test addresses. Only the standalone
+// preview offers a simulated inbox, which can never authenticate a saved user.
 window.createBuySupplyAccess = function ({ form, customer, run, clearAlert, showAlert, loadAccount, openSample }) {
   const pane = form.querySelector(".v3-access");
   const el = selector => pane.querySelector(selector);
@@ -14,6 +14,9 @@ window.createBuySupplyAccess = function ({ form, customer, run, clearAlert, show
   const recipient = el("[data-recipient]");
   const link = el("[data-mail-link]");
   const resend = el("[data-resend]");
+  const hosted = () => customer.emailTesting !== false;
+  let incoming = /^#bs-(link|reset)=([a-f0-9]{64})$/.exec(location.hash);
+  if (incoming) history.replaceState(null, "", location.pathname + location.search);
   const actions = {
     signin: ["Welcome back", "", "Sign in"],
     register: ["Create your account", "Start with your email address. Next, confirm a six-digit PIN in the demo inbox.", "Next"],
@@ -21,7 +24,14 @@ window.createBuySupplyAccess = function ({ form, customer, run, clearAlert, show
     link: ["Email a sign-in link", "Try a one-click sign-in with a sample profile. Your saved account stays private.", "Send sign-in link"],
     reset: ["Forgot your password?", "Preview a password reset. Your saved demo password will stay the same.", "Send reset link"]
   };
-  let mode, step, message, signupToken, address;
+  const hints = {
+    register: "Enter an approved test email to get a six-digit PIN.",
+    pin: "We'll send a six-digit PIN to your approved test email.",
+    link: "We'll email a sign-in link to your approved test address.",
+    reset: "Enter the approved email on your account to request a reset link."
+  };
+  let mode, step, message, signupToken, address, linkToken;
+  let timer;
 
   async function signup(path, data) {
     const response = await fetch("/api/bs/account/" + path, {
@@ -34,6 +44,7 @@ window.createBuySupplyAccess = function ({ form, customer, run, clearAlert, show
   }
 
   function render(next, focus = true) {
+    clearInterval(timer);
     clearAlert();
     step = next;
     const start = step === "email";
@@ -43,18 +54,34 @@ window.createBuySupplyAccess = function ({ form, customer, run, clearAlert, show
     const waiting = step === "inbox";
     const setup = step === "details";
     const done = step === "done";
+    const receiving = step === "confirm";
     let [title, hint, label] = actions[mode];
+    if (hosted() && hints[mode]) hint = hints[mode];
     if (waiting) {
       title = code ? "Enter your PIN" : "Check your email";
       hint = code ? "Use the latest PIN within 10 minutes." : "Open the one-time link in the demo inbox below.";
+      if (hosted()) {
+        const eligible = register ? "If this address is approved and new" : "If this address is approved and registered";
+        hint = eligible + ", check your inbox for a " + (code ? "six-digit PIN" : "one-time link") +
+          ". It expires in " + (mode === "reset" ? "30" : "10") + " minutes.";
+      }
       label = register ? "Verify PIN" : "Sign in with PIN";
+    } else if (receiving) {
+      title = "Confirm sign-in";
+      hint = "Continue only if you requested this sign-in link.";
+      label = "Sign in to BuySupply";
     } else if (setup) {
       title = register ? "Finish creating your account" : "Choose a new password";
       hint = register ? "Demo PIN confirmed." : "Practice with a sample password. Nothing will be saved.";
+      if (hosted()) hint = register ? "Email verified." : "Your other sessions will be signed out.";
       label = register ? "Create account" : "Reset password";
     } else if (done) {
       title = "Password reset preview complete";
       hint = "Your saved password hasn't changed. Use it to sign in or try a sample profile.";
+      if (hosted()) {
+        title = "Password updated";
+        hint = "Sign in with your new password to continue.";
+      }
       label = "Back to sign in";
     }
     heading.textContent = title;
@@ -65,7 +92,8 @@ window.createBuySupplyAccess = function ({ form, customer, run, clearAlert, show
     for (const button of pane.querySelectorAll(".v3-auth-tabs button")) {
       button.setAttribute("aria-pressed", String(button.dataset.authMode === mode));
     }
-    recipient.hidden = !waiting && !setup;
+    recipient.hidden = !waiting && !setup && !receiving;
+    el("[data-edit-email]").hidden = Boolean(linkToken);
     recipient.querySelector("strong").textContent = address || "";
     email.closest("label").hidden = !start;
     email.readOnly = !start;
@@ -81,7 +109,8 @@ window.createBuySupplyAccess = function ({ form, customer, run, clearAlert, show
       input.disabled = input.closest(".v3-field").hidden;
       input.required = !input.disabled;
     }
-    inbox.hidden = resend.hidden = !waiting;
+    inbox.hidden = hosted() || !waiting;
+    resend.hidden = !waiting;
     el("[data-inbox-pin]").hidden = !code;
     link.hidden = code;
     link.textContent = mode === "reset" ? "Reset my password" : "Sign in to BuySupply";
@@ -89,6 +118,16 @@ window.createBuySupplyAccess = function ({ form, customer, run, clearAlert, show
       : mode === "reset" ? "Reset link valid for 30 minutes." : "Sign-in link valid for 10 minutes.";
     el("output").textContent = message?.pin || "";
     resend.textContent = code ? "Resend PIN" : "Resend link";
+    if (hosted() && waiting) {
+      const text = resend.textContent;
+      const end = Date.now() + 30000;
+      timer = setInterval(() => {
+        const seconds = Math.ceil((end - Date.now()) / 1000);
+        resend.textContent = seconds > 0 ? text + " in " + seconds + "s" : text;
+        resend.disabled = seconds > 0;
+        if (seconds <= 0) clearInterval(timer);
+      }, 250);
+    }
     submit.hidden = waiting && !code;
     submit.textContent = label;
     el("[data-other-access]").hidden = !(start && (signin || mode === "reset")) && !done;
@@ -103,7 +142,8 @@ window.createBuySupplyAccess = function ({ form, customer, run, clearAlert, show
 
   function start(nextMode, focus = true) {
     mode = Object.hasOwn(actions, nextMode) ? nextMode : "signin";
-    message = signupToken = address = null;
+    message = signupToken = address = linkToken = null;
+    resend.disabled = false;
     password.value = confirm.value = pin.value = fullName.value = "";
     render("email", focus);
   }
@@ -119,19 +159,22 @@ window.createBuySupplyAccess = function ({ form, customer, run, clearAlert, show
     if (!destination || !email.checkValidity() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(destination)) {
       return invalid(email, "Enter a valid email address.");
     }
-    const result = mode === "register" ? await signup("signup-pin", { email: destination }) : null;
+    const result = mode === "register" || hosted() ? await signup(mode === "register" ? "signup-pin" : "email", {
+      email: destination, purpose: mode, accountPage: new URLSearchParams(location.search).has("account") || document.querySelector(".v3-profile") !== null
+    }) : null;
     address = destination;
     email.value = address;
     pin.value = "";
     message = {
       challenge: result?.challenge,
-      pin: result?.demoPin || (mode === "pin" ? String(100000 + crypto.getRandomValues(new Uint32Array(1))[0] % 900000) : ""),
+      pin: hosted() ? "" : result?.demoPin || (mode === "pin" ? String(100000 + crypto.getRandomValues(new Uint32Array(1))[0] % 900000) : ""),
       expires: Date.now() + (mode === "reset" ? 30 : 10) * 60000, tries: 5
     };
     render("inbox");
   }
 
   function openLink() {
+    if (hosted()) return;
     if (step !== "inbox" || !["reset", "link"].includes(mode)) return;
     if (!message || message.expires <= Date.now()) return showAlert("This link has expired. Request a new link.");
     message = null;
@@ -139,9 +182,29 @@ window.createBuySupplyAccess = function ({ form, customer, run, clearAlert, show
     else openSample();
   }
 
+  async function receive() {
+    const [, purpose, token] = incoming;
+    incoming = null;
+    start(purpose, false);
+    const info = await signup("inspect-link", { purpose, token });
+    linkToken = token;
+    address = email.value = info.email;
+    render(purpose === "reset" ? "details" : "confirm");
+  }
+
+  async function login(path, data) {
+    const result = await customer.request(path, data);
+    clearInterval(timer);
+    linkToken = message = null;
+    pin.value = "";
+    loadAccount(result);
+    window.scrollTo(0, 0);
+  }
+
   async function proceed() {
     clearAlert();
     if (step === "done") return start("signin");
+    if (step === "confirm" && linkToken) return login("/email-link", { token: linkToken });
     if (step === "email" && mode !== "signin") return send();
     if (step === "inbox") {
       if (!["pin", "register"].includes(mode)) return;
@@ -150,12 +213,16 @@ window.createBuySupplyAccess = function ({ form, customer, run, clearAlert, show
       if (mode === "register") {
         const result = await signup("verify-signup-pin", { email: address, challenge: message.challenge, pin: pin.value });
         signupToken = result.signupToken;
+      } else if (hosted()) {
+        return login("/email-pin", { email: address, challenge: message.challenge, pin: pin.value });
       } else if (pin.value !== message.pin) {
         message.tries--;
         pin.select();
         return invalid(pin, message.tries ? "That PIN doesn't match. Check the latest demo email." : "Too many attempts. Request a new PIN.");
       }
       message = null;
+      clearInterval(timer);
+      resend.disabled = false;
       pin.value = "";
       el("output").textContent = "";
       if (mode === "pin") return openSample();
@@ -167,22 +234,23 @@ window.createBuySupplyAccess = function ({ form, customer, run, clearAlert, show
     if (mode !== "signin" && password.value.length < 8) return invalid(password, "Use at least 8 characters.");
     if (mode === "reset") {
       if (password.value !== confirm.value) return invalid(confirm, "The passwords must match.");
+      if (hosted()) {
+        await signup("reset", { token: linkToken, password: password.value });
+        linkToken = null;
+      }
       password.value = confirm.value = "";
       return render("done");
     }
     const register = mode === "register";
     const data = { email: register ? address : email.value.trim(), password: password.value };
     if (register) Object.assign(data, { fullName: fullName.value.trim(), signupToken });
-    let result;
     try {
-      result = await customer.request(register ? "/register" : "/signin", data);
+      await login(register ? "/register" : "/signin", data);
     } catch (error) {
       if (register) start(/already registered/i.test(error.message) ? "signin" : "register");
       throw error;
     }
     signupToken = null;
-    loadAccount(result);
-    window.scrollTo(0, 0);
   }
 
   pane.addEventListener("click", event => {
@@ -200,5 +268,5 @@ window.createBuySupplyAccess = function ({ form, customer, run, clearAlert, show
   };
   pin.oninput = () => { pin.value = pin.value.replace(/\D/g, "").slice(0, 6); };
   submit.onclick = () => run(proceed);
-  return { start, proceed };
+  return { start, proceed, hasLink: () => Boolean(incoming) && hosted(), receive };
 };

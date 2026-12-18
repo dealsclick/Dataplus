@@ -5912,6 +5912,7 @@ window.BuySupplyCustomer = (() => {
       if (!response.ok || !result || !("account" in result)) {
         throw new Error(result?.error || "Saved accounts are unavailable. Try again shortly.");
       }
+      api.emailTesting = result.emailTesting;
       api.current = result.account;
       api.header();
       return api.current;

@@ -358,11 +358,17 @@ const shippingServicesHttp = require('./lib/shipping-services-http').createShipp
 });
 const buySupplyAccountStore = require('./lib/buysupply-account-store').createBuySupplyAccountStore(() => postgres.getPool());
 const buySupplyAccounts = require('./lib/buysupply-accounts');
+const buySupplyEmail = require('./lib/buysupply-email').createBuySupplyEmail({
+  getPool: () => postgres.getPool(),
+  store: buySupplyAccountStore,
+  settings: async () => await postgres.readStateField("systemSettings") || {}
+});
 const buySupplyAccountHttp = buySupplyAccounts.createBuySupplyAccounts({
+  emailAccess: buySupplyEmail,
   store: buySupplyAccountStore,
   secure: process.env.NODE_ENV === "production"
 });
-const buySupplyReview = buySupplyAccounts.createBuySupplyReview(buySupplyAccountStore);
+const buySupplyReview = buySupplyAccounts.createBuySupplyReview(buySupplyAccountStore, buySupplyEmail);
 const buySupplyPublicModule = require('./lib/buysupply-public-http');
 const buySupplyPublicHttp = buySupplyPublicModule.createBuySupplyPublicHttp({
   store: shippingServiceStore,

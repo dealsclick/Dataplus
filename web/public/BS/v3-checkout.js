@@ -783,7 +783,13 @@
       setStep(1, false);
       if (params.get("returning") === "1") sample();
     };
-    customer.ready.then(result => result ? loadAccount(result) : start()).catch(error => {
+    customer.ready.then(result => {
+      if (access.hasLink()) {
+        setStep(1, false);
+        return run(access.receive);
+      }
+      return result ? loadAccount(result) : start();
+    }).catch(error => {
       start();
       if (!preview) showAlert(error.message);
     });

@@ -145,6 +145,10 @@ function SettingsPage({
   const settingsTabs = new Set(visibleSettingsTabItems.map((item) => item.id))
   const [activeTab, setActiveTab] = useState(settingsTabs.has(requestedTab || "") ? String(requestedTab) : "operations")
   const selectSettingsTab = (tab: string) => {
+    if (tab === "buysupply-approvals") {
+      window.location.assign("/settings?tab=buysupply-approvals")
+      return
+    }
     if (tab === "companies") {
       window.location.assign("/settings?tab=companies")
       return
@@ -156,6 +160,7 @@ function SettingsPage({
     window.scrollTo({ top: 0, behavior: "smooth" })
   }
   const settingsSearchIndex = [
+    ...(authUser.isMasterAdmin ? [{ tab: "buysupply-approvals", label: "BuySupply approvals", description: "Approved test emails, accounts and orders", keywords: "buysupply resend test email PIN sign in" }] : []),
     ...visibleSettingsTabItems.map((item) => ({ tab: item.id, label: item.label, description: `Open ${item.label} settings`, keywords: item.label })),
     { tab: "shipping", label: "Shipping providers", description: "Carrier accounts, credentials, rates, and company access", keywords: "shipping carrier providers accounts credentials rates labels" },
     { tab: "shipping", label: "EchoSync Freight", description: "EchoSync credentials, status, LTL rates, and company access", keywords: "echo echosync freight ltl shipper api" },
@@ -1114,6 +1119,7 @@ function SettingsPage({
         {activeTab === "email" && <Card className="mt-4 border-primary/30">
           <CardHeader>
             <CardTitle className="text-base">Shared email provider</CardTitle>
+            {authUser.isMasterAdmin && <a className="text-sm font-medium underline" href="/settings?tab=buysupply-approvals">Manage BuySupply approved test emails</a>}
             <CardDescription>DataPlus uses this provider for operational email. BookStack sends its invitations and password resets through DataPlus's private relay, so there is only one credential to maintain.</CardDescription>
           </CardHeader>
           <CardContent className="grid gap-4 md:grid-cols-2">
