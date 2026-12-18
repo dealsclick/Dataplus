@@ -47,7 +47,13 @@ async function test() {
   const saved = await call("/profile", "PUT", body, registration.cookie);
   assert.equal(saved.account.profile.company, "Example");
   await call("/profile", "PUT", body, registration.cookie, 409);
-  const order = { ...body, revision: saved.account.revision, requestId: randomUUID(), items: [{ sku: "ABC", qty: 2 }], totalCents: 3000, shipping: "Sample" };
+  const order = { ...body, revision: saved.account.revision, requestId: randomUUID(), items: [{ sku: "ABC", qty: 2 }], totalCents: 3000, shipping: "Sample",
+    testPayment: "test_visa", termsAccepted: true, termsVersion: "2026-12-18" };
+  await call("/orders", "POST", { ...order, termsAccepted: false }, registration.cookie, 400);
+  await call("/orders", "POST", { ...order, termsVersion: "old" }, registration.cookie, 400);
+  await call("/orders", "POST", { ...order, testPayment: "test_decline" }, registration.cookie, 422);
+  await call("/orders", "POST", { ...order, testPayment: "invalid" }, registration.cookie, 400);
+  await call("/orders", "POST", { ...order, testPayment: "terms" }, registration.cookie, 400);
   const submitted = await call("/orders", "POST", order, registration.cookie);
   const replay = await call("/orders", "POST", order, registration.cookie);
   assert.equal(replay.account.orders.length, 1);
@@ -58,6 +64,9 @@ async function test() {
   const admin = { test: "admin" };
   const queue = (await call("/review", "GET", null, "", 200, admin)).accounts;
   const target = queue.find(customer => customer.id === id);
+  assert.equal(target.orders[0].testPayment, "test_visa");
+  assert.equal(target.orders[0].termsVersion, order.termsVersion);
+  assert.equal(target.orders[0].termsAcceptedAt, new Date(now).toISOString());
   const approval = { id, revision: target.revision, orderId: target.orders[0].id, action: "approveOrder" };
   await call("/review", "POST", approval, "", 409, admin);
   await call("/review", "POST", { ...approval, action: "approveAccount" }, "", 200, admin);
@@ -70,6 +79,13 @@ async function test() {
   const login = await call("/signin", "POST", { ...user, email: user.email.toUpperCase() });
   assert.equal(login.account.orders[0].status, "approved");
   assert.equal(login.account.profile.shippingStreet, "100 Main");
+  const secondOrder = { ...order, requestId: randomUUID(), revision: login.account.revision, testPayment: "test_mastercard" };
+  const repeat = await call("/orders", "POST", secondOrder, login.cookie);
+  assert.deepEqual(repeat.account.orders.map(item => item.status), ["pending", "approved"]);
+  assert.equal(repeat.account.status, "approved");
+  const terms = { ...order, requestId: randomUUID(), revision: repeat.account.revision, testPayment: "terms", profile: { ...profile, payment: "terms" } };
+  const termsResponse = await call("/orders", "POST", terms, login.cookie);
+  assert.equal(termsResponse.account.orders.length, 3);
   const raw = JSON.stringify(await store.read(await store.keyForId(id)));
   assert.ok(!raw.includes(user.password) && !raw.includes("secret-test"));
   now += 8 * 86400000;

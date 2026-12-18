@@ -9,7 +9,8 @@ type Details = {
 }
 type Order = {
   id: string, fullName: string, delivery: Details, totalCents: number, shipping: string,
-  items: { sku: string, qty: number }[], submittedAt: string
+  items: { sku: string, qty: number }[], submittedAt: string,
+  testPayment?: string, termsVersion?: string, termsAcceptedAt?: string
 }
 type Customer = {
   id: string, email: string, fullName: string, status: string, profile: Details | null,
@@ -73,7 +74,8 @@ export default function BuySupplyReview({ canManage }: { canManage: boolean }) {
             <strong>{order.id} · ${(order.totalCents / 100).toFixed(2)}</strong>
             <div>{new Date(order.submittedAt).toLocaleString()} · {order.shipping}</div>
             <div>{order.fullName} · {order.delivery.company || "Individual"} · {order.delivery.shippingStreet}, {order.delivery.shippingCity}, {order.delivery.shippingState} {order.delivery.shippingZip}</div>
-            <div>{order.delivery.payment === "terms" ? "Net terms requested" : "Card"} · Tax included</div>
+            <div>{order.delivery.payment === "terms" ? "Net terms requested" : order.testPayment === "test_visa" ? "Visa test payment" : order.testPayment === "test_mastercard" ? "Mastercard test payment" : "Demo card"} · Tax included</div>
+            {order.termsVersion && order.termsAcceptedAt && <div>Terms <a className="underline" href="/BS/checkout-terms.html" target="_blank" rel="noopener">{order.termsVersion}</a> accepted {new Date(order.termsAcceptedAt).toLocaleString()}</div>}
             <details className="mt-1"><summary className="cursor-pointer">Items ({order.items.length})</summary>
               {order.items.map((line, index) => <p key={index}>{line.sku} × {line.qty}</p>)}
             </details>

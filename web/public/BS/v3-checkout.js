@@ -120,6 +120,7 @@
       businessPanel.hidden = !isBusiness;
       certificatePanel.hidden = !isBusiness || field("taxChoice")?.value !== "upload" || hasPendingCertificate();
       billingPanel.hidden = field("sameAddress")?.checked !== false;
+      root.querySelector("[data-card-panel]").hidden = profileMode || field("payment").value !== "card";
       renderSummary();
     }
 
@@ -140,35 +141,64 @@
       else shippingStatus.removeAttribute("data-state");
     }
 
+    const paymentError = root.querySelector("[data-payment-error]");
+    function paymentLabel() {
+      if (field("payment").value === "terms") return "Net terms requested";
+      return field("testCard").selectedOptions[0].text + " (test)";
+    }
+
     function shippingRateLabel(rate) {
       const carrier = rate.provider || "Carrier";
-      const service = rate.serviceName || rate.serviceCode || "service";
+      const service = (rate.serviceName || rate.serviceCode || "service").replace(/\s*\(Tender to UPS only\)$/i, "");
       return service.toLowerCase().startsWith(carrier.toLowerCase()) ? service : carrier + " " + service;
+    }
+
+    function deliveryText(rate) {
+      if (rate.deliveryDate) {
+        const date = String(rate.deliveryDate).match(/^\d{4}-\d{2}-\d{2}/)?.[0];
+        if (date) return "Est. " + new Date(date + "T12:00:00").toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+        return "Est. " + rate.deliveryDate;
+      }
+      if (Number.isFinite(rate.transitDays)) return rate.transitDays + " business day" + (rate.transitDays === 1 ? "" : "s");
+      return "";
     }
 
     function renderShippingRates() {
       const rates = shippingQuote?.rates || [];
       const selectedId = shippingQuote?.selectedRate?.id || "";
       moreRates.hidden = rates.length <= 3;
-      moreRates.textContent = expanded ? "Show fewer services" : "Show all " + rates.length + " services";
+      moreRates.setAttribute("aria-expanded", String(expanded));
+      moreRates.textContent = expanded ? "Show fewer services" : "View all " + rates.length + " services by carrier";
       if (!rates.length) {
         shippingResults.hidden = true;
-        shippingRates.innerHTML = '<legend>Select a shipping service</legend>';
+        shippingRates.innerHTML = "<legend>Choose a delivery service</legend>";
         shippingMeta.textContent = "";
         renderSummary();
         return;
       }
-      shippingRates.innerHTML = `<legend>Select a shipping service</legend>${rates.filter((rate, i) => expanded || i < 3 || rate.id === selectedId).map((rate) => {
-        const details = [];
-        if (rate.deliveryDate) details.push("Estimated delivery " + String(rate.deliveryDate).split("T")[0]);
-        else if (Number.isFinite(rate.transitDays)) details.push(`${rate.transitDays} business day${rate.transitDays === 1 ? "" : "s"}`);
-        if (rate.guaranteed) details.push("Guaranteed service");
-        return `<label class="v3-rate-card">
-          <input type="radio" name="shippingRate" value="${escapeHtml(rate.id)}" ${rate.id === selectedId ? "checked" : ""}>
-          <span class="v3-rate-copy"><strong>${escapeHtml(shippingRateLabel(rate))}</strong><small>${escapeHtml(details.join(" | ") || "Carrier estimate")}</small></span>
-          <span class="v3-rate-price">${money(rate.amountCents / 100)}</span>
-        </label>`;
-      }).join("")}`;
+      function option(rate) {
+        const details = [rate === rates[0] ? "Lowest price" : "", deliveryText(rate), rate.guaranteed ? "Guaranteed" : ""].filter(Boolean);
+        return '<label class="v3-rate-card"><input type="radio" name="shippingRate" value="' + escapeHtml(rate.id) + '"' +
+          (rate.id === selectedId ? " checked" : "") + '><span class="v3-rate-copy"><strong>' + escapeHtml(shippingRateLabel(rate)) + '</strong>' +
+          (details.length ? '<small>' + escapeHtml(details.join(" · ")) + '</small>' : "") +
+          '</span><span class="v3-rate-price">' + money(rate.amountCents / 100) + '</span></label>';
+      }
+      let html = '<legend class="v3-sr-only">Choose a delivery service</legend>';
+      if (expanded) {
+        const groups = new Map();
+        for (const rate of rates) {
+          if (!groups.has(rate.provider)) groups.set(rate.provider, []);
+          groups.get(rate.provider).push(rate);
+        }
+        for (const [provider, entries] of groups) {
+          html += '<div class="v3-carrier-group">' + escapeHtml(provider) + '</div>' + entries.map(option).join("");
+        }
+      } else {
+        const shortlist = rates.slice(0, 3);
+        if (selectedId && !shortlist.includes(shippingQuote.selectedRate)) shortlist[2] = shippingQuote.selectedRate;
+        html += shortlist.map(option).join("");
+      }
+      shippingRates.innerHTML = html;
       const expiration = shippingQuote.expiresAt ? new Date(shippingQuote.expiresAt) : null;
       shippingMeta.textContent = expiration && !Number.isNaN(expiration.getTime())
         ? "Rates valid until " + expiration.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
@@ -371,7 +401,7 @@
         <article class="v3-review-card"><h3>Account</h3><p><strong>${escapeHtml(value("contactName"))}</strong></p><p>${escapeHtml(account.email || "")}</p></article>
         <article class="v3-review-card"><h3>Purchaser and tax</h3><p><strong>${escapeHtml(purchaserLabel)}</strong></p><p>${escapeHtml(status.label)}. ${escapeHtml(status.message)}</p></article>
         <article class="v3-review-card"><h3>Delivery</h3><p><strong>${escapeHtml(draft.shippingStreet)}</strong></p><p>${escapeHtml(`${draft.shippingCity}, ${draft.shippingState} ${draft.shippingZip}`)}</p><p>${escapeHtml(draft.deliveryPhone)}</p><p><strong>${escapeHtml(shippingLabel)}</strong></p></article>
-        <article class="v3-review-card"><h3>Billing and payment</h3><p><strong>${escapeHtml(billing)}</strong></p><p>${draft.payment === "terms" ? "Net terms request" : "Credit or purchasing card"}</p></article>`;
+        <article class="v3-review-card"><h3>Billing and payment</h3><p><strong>${escapeHtml(billing)}</strong></p><p>${escapeHtml(paymentLabel())}</p></article>`;
     }
 
     function showSavedDetails() {
@@ -388,7 +418,7 @@
       const purchaser = draft.purchaserType === "business" ? draft.company + " · " + value("contactName") : value("contactName");
       savedPanel.innerHTML = row("Purchaser", purchaser, account.email + " · " + taxSelection(form).label, "purchaser")
         + row("Ship to", address("shipping"), draft.deliveryPhone + (draft.residential ? " · Residential" : ""), "delivery")
-        + row("Bill to", bill, draft.payment === "terms" ? "Request net terms" : "Credit or purchasing card", "payment");
+        + row("Bill to", bill, profileMode ? (draft.payment === "terms" ? "Request net terms" : "Credit card") : "", "billing");
       if (profileMode) {
         savedPanel.insertAdjacentHTML("beforeend", '<a class="button primary" href="' + (cart.length ? "checkout.html" : "index.html") + '">' +
           (cart.length ? "Continue to checkout" : "Continue shopping") + '</a>');
@@ -436,7 +466,8 @@
       logout.textContent = preview ? "Exit sample" : "Sign out";
       savedPanel.hidden = !summary;
       editor.hidden = summary;
-      root.querySelector(".v3-payment-choices").hidden = summary;
+      root.querySelector(".v3-payment-choices").hidden = overview;
+      paymentError.hidden = true;
       root.querySelector("[data-shipping-calculator]").hidden = profileMode;
       root.querySelector("#step-delivery-title").textContent = overview ? "Saved checkout details" : summary ? "Your details" : "Delivery and payment";
       if (summary) showSavedDetails();
@@ -451,8 +482,11 @@
       root.querySelector(".v3-checkout-actions").hidden = overview;
       root.querySelector("[data-toggle-summary]").setAttribute("aria-expanded", String(step === 4));
       if (step === 4) {
+        root.querySelector(".v3-confirm-row").after(paymentError);
         requestId = crypto.randomUUID();
         field("confirmOrder").checked = false;
+        placeButton.textContent = field("payment").value === "card"
+          ? "Pay " + money(summaryAmounts().total) + " (demo)" : "Submit demo order";
         renderReview();
       }
       syncConditionalPanels();
@@ -564,14 +598,19 @@
       editing = true;
       compact = false;
       setStep(action === "purchaser" ? 2 : 3);
-      if (action === "payment") root.querySelector(".v3-payment-choices").scrollIntoView({ block: "center" });
+      if (action === "billing") field("sameAddress").scrollIntoView({ block: "center" });
     });
     logout.onclick = () => preview ? location.replace("checkout.html?mode=signin") : customer.logout();
     root.querySelector("[data-toggle-summary]").onclick = event => {
       const button = event.currentTarget;
       button.setAttribute("aria-expanded", String(button.getAttribute("aria-expanded") !== "true"));
     };
-    moreRates.onclick = () => { expanded = !expanded; renderShippingRates(); };
+    moreRates.onclick = () => {
+      expanded = !expanded;
+      renderShippingRates();
+      shippingRates.querySelector("input:checked")?.focus({ preventScroll: true });
+      shippingRates.scrollIntoView({ block: "start" });
+    };
 
     form.addEventListener("input", event => {
       if (["shippingStreet", "shippingCity", "shippingState", "shippingZip", "residential"].includes(event.target.name)) clearShippingQuote();
@@ -580,6 +619,11 @@
 
     form.addEventListener("change", event => {
       if (["purchaserType", "taxChoice", "sameAddress"].includes(event.target.name)) syncConditionalPanels();
+      if (["testCard", "payment", "confirmOrder"].includes(event.target.name)) paymentError.hidden = true;
+      if (event.target.name === "payment") {
+        syncConditionalPanels();
+        if (compact && !preview) remember.hidden = false;
+      }
       if (event.target.name === "shippingRate" && shippingQuote) {
         shippingQuote.selectedRate = shippingQuote.rates.find(rate => rate.id === event.target.value) || null;
         renderSummary();
@@ -607,7 +651,14 @@
       if (currentStep !== 4) return run(proceed);
       run(async () => {
         clearAlert();
-        if (!field("confirmOrder").checked) return showAlert("Confirm the order information first.");
+        if (!field("confirmOrder").checked) {
+          field("confirmOrder").focus();
+          paymentError.hidden = false;
+          paymentError.textContent = "Please review and accept the checkout terms to continue.";
+          paymentError.scrollIntoView({ block: "center" });
+          return;
+        }
+        paymentError.hidden = true;
         if (cartChanged()) return showAlert("Your cart changed. Reload to review your updated items.");
         if (!shippingQuote?.selectedRate || shippingQuote.fingerprint !== shippingFingerprint() ||
             (shippingQuote.expiresAt && Date.parse(shippingQuote.expiresAt) <= Date.now())) {
@@ -617,16 +668,27 @@
         }
         const totalCents = Math.round(summaryAmounts().total * 100);
         const shipping = shippingRateLabel(shippingQuote.selectedRate);
+        const testPayment = field("payment").value === "card" ? value("testCard") : "terms";
+        if (testPayment === "test_decline") {
+          setStep(3, false);
+          field("testCard").focus();
+          paymentError.hidden = false;
+          paymentError.textContent = "Test payment declined. Choose another card to continue. No order was placed.";
+          root.querySelector("[data-card-panel]").after(paymentError);
+          paymentError.scrollIntoView({ block: "center" });
+          return;
+        }
         let id = "Sample order";
         if (!preview) {
           account = await customer.request("/orders", {
             id: account.id, revision: account.revision, requestId, fullName: value("contactName"), profile: details(),
+            testPayment, termsVersion: field("confirmOrder").value, termsAccepted: field("confirmOrder").checked,
             shipping, totalCents, items: cart.map(item => ({ sku: item.id, qty: item.qty }))
           });
           id = account.orders.find(order => order.requestId === requestId).id;
         }
         sessionStorage.setItem(LAST_ORDER_KEY, JSON.stringify({
-          id, accountId: account.id, preview, totalCents, shipping, count: cart.reduce((n, item) => n + item.qty, 0)
+          id, accountId: account.id, preview, totalCents, shipping, payment: paymentLabel(), count: cart.reduce((n, item) => n + item.qty, 0)
         }));
         writeJson(CART_KEY, []);
         location.href = "order-confirmation.html";
@@ -665,7 +727,7 @@
       ' No payment or shipment was created.</p><div class="v3-confirmation-grid"><div><span>Reference</span><strong>' + escapeHtml(order.id) +
       '</strong></div><div><span>Order total</span><strong>' + money(order.totalCents / 100) + '</strong></div><div><span>Items</span><strong>' +
       escapeHtml(order.count) + '</strong></div><div><span>Shipping</span><strong>' + escapeHtml(order.shipping) +
-      '</strong></div></div><div class="v3-confirmation-actions"><a class="button primary" href="index.html">Continue shopping</a>' +
+      '</strong></div><div><span>Payment</span><strong>' + escapeHtml(order.payment || "Demo") + '</strong></div></div><div class="v3-confirmation-actions"><a class="button primary" href="index.html">Continue shopping</a>' +
       '<a class="button outline" href="checkout.html?mode=profile">My account</a></div></div>';
     iconRefresh();
   }

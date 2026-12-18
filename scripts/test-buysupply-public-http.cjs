@@ -70,6 +70,23 @@ async function run() {
     guaranteed: false
   }]);
 
+  const ups = { carrier: "UPS", service: "UPS Ground", id: "direct", amountMinor: 12735, eligibleForCheckout: true };
+  const other = { ...ups, id: "via", carrier: "ups", service: "UPS® Ground", amountMinor: 11747, deliveryEstimate: "2026-12-20" };
+  const unique = normalizePublicQuote({ rates: [
+    ups, other,
+    { ...ups, id: "ineligible", eligibleForCheckout: false, amountMinor: 100 },
+    { ...ups, id: "saver", service: "UPS Ground Saver (Tender to UPS only)", amountMinor: 11254 },
+    { ...ups, id: "fedex", carrier: "FedEx", service: "Ground" },
+    { ...ups, id: "saturday", service: "UPS Next Day Air® (Saturday)" },
+    { ...ups, id: "normal", service: "Next Day Air" },
+    { ...ups, id: "tm", service: "UPS Next Day Air™" }
+  ] });
+  assert.deepEqual(unique.rates.map(rate => rate.id), ["saver", "via", "fedex", "saturday", "normal"]);
+  assert.equal(unique.rates[1].serviceName, "UPS Ground");
+  const cheapest = normalizePublicQuote({ rates: [other, { ...ups, amountMinor: 9900 }] }).rates;
+  assert.equal(cheapest.length, 1);
+  assert.equal(cheapest[0].id, "direct");
+  assert.equal(cheapest[0].deliveryDate, "");
   const parcelPlan = await planBuySupplyShipment({
     to: { line1: "350 5th Ave", city: "New York", state: "NY", postalCode: "10118", country: "US" },
     items: [{ sku: "BUS103645TRV", qty: 2 }, { sku: "BUSB3224574GEC", qty: 1 }]

@@ -9,10 +9,10 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="buysupply-mockup.css?v=mockup-v3">
-  <link rel="stylesheet" href="v3-checkout.css?v=3">
+  <link rel="stylesheet" href="v3-checkout.css?v=4">
   <script src="vendor/lucide.min.js" defer></script>
   <script src="buysupply-mockup.js?v=accounts-1" defer></script>
-  <script src="v3-checkout.js?v=3" defer></script>
+  <script src="v3-checkout.js?v=4" defer></script>
 </head>
 <body data-page="v3-checkout">
   <a class="skip-link" href="#checkout-main">Skip to checkout</a>
@@ -154,15 +154,25 @@
                 <span class="v3-shipping-status" data-shipping-status aria-live="polite">Complete the address, then calculate rates.</span>
               </div>
               <div class="v3-shipping-results" data-shipping-results hidden>
-                <fieldset class="v3-shipping-rates" data-shipping-rates><legend>Select a shipping service</legend></fieldset>
-                <button type="button" class="v3-text-action" data-more-rates hidden></button>
+                <fieldset class="v3-shipping-rates" id="shipping-services" data-shipping-rates><legend>Choose a delivery service</legend></fieldset>
+                <button type="button" class="v3-text-action" data-more-rates aria-controls="shipping-services" aria-expanded="false" hidden></button>
                 <p class="v3-shipping-meta" data-shipping-meta></p>
               </div>
             </section>
             <fieldset class="v3-choice-group v3-payment-choices">
-              <legend>Payment method</legend>
-              <label class="v3-choice-card"><input type="radio" name="payment" value="card" checked><span><strong>Credit or purchasing card</strong><small>No card details needed for this demo.</small></span></label>
-              <label class="v3-choice-card"><input type="radio" name="payment" value="terms"><span><strong>Request net terms</strong><small>Available after business credit approval.</small></span></label>
+              <legend><i data-lucide="credit-card"></i>Payment method</legend>
+              <label class="v3-choice-card"><input type="radio" name="payment" value="card" checked><span><strong>Pay by credit card</strong><small>Credit or purchasing card</small></span></label>
+              <label class="v3-choice-card"><input type="radio" name="payment" value="terms"><span><strong>Request net terms</strong><small>Subject to credit approval</small></span></label>
+              <div class="v3-card-test" data-card-panel>
+                <label class="v3-field"><span>Choose a test card</span>
+                  <select name="testCard" aria-describedby="card-help">
+                    <option value="test_visa">Visa ending in 4242</option>
+                    <option value="test_mastercard">Mastercard ending in 4444</option>
+                    <option value="test_decline">Simulate a card decline</option>
+                  </select>
+                </label>
+                <p id="card-help">Demo payment only. No real card details are collected or charged.</p>
+              </div>
             </fieldset>
           </section>
 
@@ -170,7 +180,13 @@
           <section class="v3-step" data-step="4" aria-labelledby="step-review-title" hidden>
             <div class="v3-step-heading"><h2 id="step-review-title">Review your order</h2><p>This is a demo. No payment will be taken or order sent.</p></div>
             <div class="v3-review-grid" data-review-grid></div>
-            <label class="v3-check-row v3-confirm-row"><input type="checkbox" name="confirmOrder"><span>I confirm the order information is accurate and agree to the checkout terms.</span></label>
+            <section class="v3-sale-notice" aria-labelledby="order-terms">
+              <h3 id="order-terms">Order review and cancellations</h3>
+              <p>BuySupply may decline or cancel all or part of an order for pricing errors, stock shortages, supplier problems or other reasons described in the terms, subject to applicable law. We’ll ask before charging a higher price.</p>
+              <a href="checkout-terms.html" target="_blank" rel="noopener">Read checkout terms <i data-lucide="external-link"></i><span class="v3-sr-only"> (opens in a new tab)</span></a>
+            </section>
+            <label class="v3-check-row v3-confirm-row"><input type="checkbox" name="confirmOrder" value="2026-12-18" required><span>I confirm the order details and agree to the checkout terms for this demo.</span></label>
+            <div role="alert" class="v3-form-alert v3-payment-error" data-payment-error hidden></div>
           </section>
 
           <div class="v3-checkout-actions">

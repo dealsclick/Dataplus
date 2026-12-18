@@ -315,3 +315,34 @@ body[data-page="v3-checkout"] .skip-link:not(:focus) { position: absolute; left:
   .v3-session-tools { width: 100%; justify-content: space-between; }
   .v3-short .v3-saved-row { padding: 6px 0; }
 }
+.v3-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.v3-checkout-main .v3-shipping-rates { scroll-margin-top: 150px; min-width: 0; }
+.v3-carrier-group { padding: 10px 0 5px; border-bottom: 1px solid #d6e1e7; color: #07546f; font-size: .8rem; font-weight: 800; }
+.v3-rate-card .v3-rate-copy:has(> strong:only-child) { align-content: center; }
+.v3-shipping-meta { font-size: .8rem; line-height: 1.4; }
+.v3-checkout-card .v3-payment-choices { min-width: 0; margin: 24px 0 0; grid-template-columns: repeat(2,minmax(0,1fr)); }
+.v3-checkout-card .v3-payment-choices legend { font-size: 1.1rem; }
+.v3-payment-choices legend svg { width: 21px; height: 21px; margin-right: 8px; vertical-align: middle; color: #007859; }
+.v3-checkout-card .v3-payment-choices > label { margin: 0; padding: 14px; }
+.v3-card-test { grid-column: 1/-1; background: #f4f8fa; border: 1px solid #d6e1e7; padding: 14px; border-radius: 10px; min-width: 0; }
+.v3-checkout-card .v3-card-test label { margin: 0; }
+.v3-card-test select { background-color: white; width: 100%; }
+.v3-card-test p { font-size: .8rem; line-height: 1.45; color: #425d6c; margin: 8px 0 0; }
+.v3-sale-notice { border-top: 1px solid #d6e1e7; margin: 20px 0 0; padding: 18px 0 0; line-height: 1.5; }
+.v3-step .v3-sale-notice h3 { font-size: 1rem; margin: 0 0 6px; }
+.v3-sale-notice p { font-size: .875rem; color: #425969; margin: 0 0 6px; }
+.v3-sale-notice a { font-size: .875rem; color: #005b83; font-weight: 750; text-decoration: underline; text-underline-offset: 3px; }
+.v3-sale-notice a svg { width: 14px; height: 14px; vertical-align: middle; }
+.v3-checkout-card .v3-confirm-row { margin: 14px 0 0; gap: 12px; line-height: 1.5; }
+.v3-confirm-row input { flex-shrink: 0; }
+.v3-payment-error { grid-column: 1/-1; margin: 12px 0 0; }
+@media (max-width: 700px) {
+  .v3-checkout-card .v3-payment-choices { grid-template-columns: minmax(0,1fr); }
+  .v3-checkout-main .v3-shipping-rates { scroll-margin-top: 88px; }
+  .v3-checkout-main .v3-rate-card { grid-template-columns: 18px minmax(0,1fr) auto; align-items: center; gap: 9px; padding: 11px 9px; }
+  .v3-checkout-main .v3-rate-price { grid-column: 3; font-size: .9rem; }
+  .v3-checkout-main .v3-rate-copy strong { font-size: .875rem; }
+  .v3-checkout-main .v3-shipping-calculator { margin-top: 20px; padding: 0; background: transparent; border: none; }
+  .v3-checkout-actions [data-place-order] { white-space: normal; height: auto; overflow-wrap: anywhere; }
+  .v3-card-test select { font-size: 16px; }
+}
