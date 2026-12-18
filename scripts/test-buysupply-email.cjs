@@ -70,6 +70,7 @@ async function test() {
   await waitForStatus("Check Resend settings");
   config.smtpPassword = "re_test_only";
   assert.equal((await getAdmin()).configured, true);
+  assert.equal((await getAdmin()).sender, "noreply@notify.dealsclick.com");
   const blocked = await call("/signup-pin", {email: other});
   await call("/verify-signup-pin",{email: other, challenge:blocked.challenge, pin:"123456"},400);
   for (const purpose of ["link","pin","reset"]) await call("/email", {email:other,purpose});
@@ -83,6 +84,8 @@ async function test() {
     await waitForStatus(reject ? "Check Resend key and domain" : "Accepted by Resend");
     assert.equal(sent.length,count+1);
     const mail = sent.at(-1);
+    assert.equal(mail.from, "BuySupply <noreply@notify.dealsclick.com>");
+    assert.equal(config.smtpFromEmail, "demo@buysupply.com");
     assert.deepEqual(mail.to, [email]);
     const pin = mail.text.match(/^\d{6}$/m)?.[0];
     const token = mail.text.match(/#bs-(?:reset|link)=([0-9a-f]{64})/)?.[1];
@@ -143,6 +146,6 @@ async function test() {
   await call("/signin",user,401);
   await check(await call("/signin",{email,password}));
   await call("/review",remove,200,admin);
-  console.log("BuySupply email: allowlist, simulated Resend, PINs, link replay, revocation, failure, saved account access and reset passed.");
+  console.log("BuySupply email: dedicated test sender, allowlist, simulated Resend, PINs, link replay, revocation, failure, saved account access and reset passed.");
 }
 test().catch(err=>{console.error(err);process.exitCode=1;}).finally(async()=>{server.close();await pool.end();});

@@ -22,6 +22,7 @@ const endpoint = "/api/bs/review"
 
 type EmailTesting = {
   configured: boolean
+  sender: string
   addresses: { email: string, result: string | null, lastRequest: string | null }[]
 }
 
@@ -87,8 +88,9 @@ export default function BuySupplyReview({ canManage }: { canManage: boolean }) {
           <CardTitle>Approved test emails</CardTitle>
           <Badge variant="outline">{testing.configured ? "Resend configured" : "Resend setup required"}</Badge>
         </div>
-        <p className="text-sm text-muted-foreground">Only these addresses can receive BuySupply signup PINs, sign-in links, login PINs and password resets. Adding an address sends nothing and does not approve an account or order.</p>
-        <a className="w-fit text-sm font-medium underline underline-offset-4" href="/settings?tab=email">Manage Resend settings</a>
+        <p className="text-sm">BuySupply sends test emails from <strong className="break-all">{testing.sender}</strong>.</p>
+        <p className="text-sm text-muted-foreground">Only approved addresses can receive PINs, sign-in links and password resets. Adding an address sends nothing and keeps account and order approval separate.</p>
+        <a className="w-fit text-sm font-medium underline underline-offset-4" href="/settings?tab=email">Manage shared Resend credentials</a>
       </CardHeader>
       <CardContent className="space-y-3">
         <form className="flex flex-col gap-2 sm:flex-row" onSubmit={event => { event.preventDefault(); void changeEmail("addEmail", email) }}>
