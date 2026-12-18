@@ -46,7 +46,7 @@ test('connected accounts return only enabled services while ignoring automatic c
   assert.ok(!quote.rates.some(r => r.service === 'Media Mail')); assert.ok(quote.rates.some(r => r.service === 'UPS Next Day Air'));
   assert.equal(new Set(quote.rates.map(r => r.id)).size, quote.rates.length, 'provider rate ids cannot collide');
   assert.equal(quote.providers.find(p => p.id === 'echosync').status, 'skipped');
-  assert.equal(quote.unavailableRates.length, 0); // Unconfigured services stay hidden, including unavailable rows.
+  assert.equal(quote.unavailableRates.length, 1); // Newly returned standard services remain available for one-off labels.
   const body = calls.find(c => c.provider === 'veeqo').options.body;
   assert.equal(body.include_amazon_rates, true); assert.equal(body.include_unavailable_quotes, true); assert.equal(body.shipping_configuration_ids, undefined);
   const direct = calls.find(c => c.provider === 'ups').input;
@@ -172,7 +172,7 @@ test('Labels maps USPS variants to enabled families and excludes unconfigured ma
  const preferences=createLabelPreferences({});
  for(const service of ['USPS Ground Advantage (1 - 70 lb)','USPS Ground Advantage Machinable Cubic Soft Pack Tier 1','USPS Priority Mail Cubic®','USPS Priority Mail Express Flat Rate Envelope'])assert.equal(preferences.rateAllowed('usps',{carrier:'USPS',service}),true,service);
  for(const service of ['USPS Marketing Mail Heavy Printed Matter Commercial Machinable Nonpresorted','USPS Library Mail','USPS Media Mail'])assert.equal(preferences.rateAllowed('usps',{carrier:'USPS',service}),false,service);
- assert.equal(preferences.rateAllowed('veeqo',{carrier:'Unconfigured Carrier',service:'Ground'}),false);
+ assert.equal(preferences.rateAllowed('veeqo',{carrier:'New connected carrier',service:'Ground'}),true);
  const limited=createLabelPreferences({carriers:[{id:'usps',services:[{name:'USPS Ground Advantage',enabled:false},{name:'USPS Priority Mail',enabled:false}]}]});
  assert.equal(limited.rateAllowed('veeqo',{carrier:'usps',service:'USPS Ground Advantage (1 - 70 lb)'}),false);
  assert.equal(limited.rateAllowed('usps',{carrier:'USPS',service:'USPS Priority Mail Cubic'}),false);

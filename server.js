@@ -281,6 +281,7 @@ const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, "public");
 const WEB_DIST_DIR = path.join(ROOT, "web", "dist");
 const DATA_DIR = path.join(ROOT, "data");
+const standaloneLabelSettings = require("./lib/standalone-label-settings").createLabelSettings({ getPool: () => postgres.getPool(), tenantId: LEGACY_TENANT, companyId: LEGACY_COMPANY });
 const standaloneLabelStore = createLabelStore({ getPool: () => postgres.getPool(), directory: path.join(DATA_DIR, "shipping-labels", LEGACY_TENANT, LEGACY_COMPANY) });
 const { createStandaloneLabelProviders, publicProviders: publicStandaloneLabelProviders } = require("./lib/standalone-label-providers");
 function standaloneVeeqoConfig(settings) {
@@ -291,9 +292,7 @@ async function standaloneLabelContext(user) {
   const settings = postgres.isPostgresEnabled()
     ? normalizeSystemSettings(await postgres.readStateField("systemSettings") || {})
     : readSystemSettingsStore(dbCache.data?.systemSettings || {});
-  const carrierSettings = postgres.isPostgresEnabled()
-    ? await postgres.readStateField("fulfillmentOperationsSettings") || {}
-    : dbCache.data?.fulfillmentOperationsSettings || {};
+  const carrierSettings = await standaloneLabelSettings.read();
   const config = standaloneVeeqoConfig(settings);
   let echoEnabled = true;
   if (postgres.isPostgresEnabled()) {
@@ -305,6 +304,7 @@ async function standaloneLabelContext(user) {
 }
 const standaloneLabels = createStandaloneLabels({
   store: standaloneLabelStore, context: standaloneLabelContext,
+  discoverServices: (provider, rates) => standaloneLabelSettings.discover(provider, rates),
   async beforePurchase() {
     const gate = postgres.isPostgresEnabled() ? await postgres.readStateField("fulfillmentDeploymentGate") : null;
     if (gate?.paused === true) throw Object.assign(new Error("Label purchases are briefly paused for a deployment. Please try again shortly."), { statusCode: 503 });
@@ -316,7 +316,7 @@ const standaloneLabels = createStandaloneLabels({
 const { createLabelAddressAssist } = require("./lib/standalone-label-addresses");
 const standaloneLabelsHttp = createStandaloneLabelsHttp({
   addressAssist: createLabelAddressAssist({ upsRuntime: () => carrierCredentials.getUps(), uspsRuntime: () => carrierCredentials.getUsps() }),
-  service: standaloneLabels, store: standaloneLabelStore, parseBody, sendJson, can: userCan,
+  service: standaloneLabels, store: standaloneLabelStore, parseBody, sendJson, can: userCan, carrierSettings: standaloneLabelSettings,
   async defaults(user) {
     const { settings, providers } = await standaloneLabelContext(user);
     const warehouses = postgres.isPostgresEnabled() ? await postgres.readStateField("warehouses") || [] : readDbLiteFast().warehouses || [];
@@ -7138,6 +7138,7 @@ function authAreaForPath(pathname = "") {
 function authRequirementForRequest(req, url, parts = []) {
   const pathname = url.pathname || "";
   const method = req.method || "GET";
+  if (pathname === "/api/shipping-labels/carriers" && method === "PUT") return { area: "fulfillment", action: "edit" };
   if (/^\/api\/shipping-labels(?:\/|$)/.test(pathname)) return { area: "fulfillment.shipping", action: method === "GET" ? "view" : "labels" };
   if (pathname.startsWith("/api/brands/aliases")) return { area: "brands.profiles", action: method === "GET" ? "view" : "edit" };
   if (/^\/api\/export-mappings\/(?:custom-export|[^/]+\/export)$/.test(pathname)
