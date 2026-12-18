@@ -17,7 +17,7 @@ test('TaxJar uses fixed official hosts, actual shipping and the Taxes endpoint o
  const calls=[],client=createTaxJarClient({fetchImpl:async(url,options)=>{calls.push({url,options});return new Response(JSON.stringify(taxResponse));}});
  const result=await client.calculate({environment:'sandbox',token},{...input(),cart:normalizeTaxCart(cart())});assert.equal(result.amountMinor,240);assert.equal(result.shippingTaxMinor,48);assert.equal(result.sandbox,true);assert.equal(calls[0].url,'https://api.sandbox.taxjar.com/v2/taxes');assert.equal(calls[0].options.redirect,'error');assert.equal(calls[0].options.method,'POST');assert.equal(JSON.parse(calls[0].options.body).shipping,8);assert.ok(!JSON.stringify(result).includes(token));
  await assert.rejects(client.calculate({environment:'https://foreign.invalid',token},{...input(),cart:normalizeTaxCart(cart())}),/Configure/);assert.equal(calls.length,1);
- const failed=createTaxJarClient({fetchImpl:async()=>new Response('private failure body',{status:401})});await assert.rejects(failed.calculate({environment:'sandbox',token},{...input(),cart:normalizeTaxCart(cart())}),error=>error.code==='tax_unavailable' && !error.message.includes('private failure'));
+ const failed=createTaxJarClient({fetchImpl:async()=>new Response('private failure body',{status:401})});await assert.rejects(failed.calculate({environment:'sandbox',token},{...input(),cart:normalizeTaxCart(cart())}),error=>error.code==='tax_authentication_failed' && !error.message.includes('private failure'));
  const oversized=createTaxJarClient({fetchImpl:async()=>new Response('x'.repeat(1000001))});await assert.rejects(oversized.verify({environment:'sandbox',token}),/unreadable/);
 });
 test('tax cache is scoped by merchant, environment, settings and selected shipping price; sandbox and ZIP totals cannot finalize checkout',async()=>{
@@ -47,6 +47,24 @@ test('native TaxJar HTTP requires separate integration credentials permission an
  async function call(method,route,user,headers={}){const res={};await handler({method,headers:{origin:'https://local.test','content-type':'application/json',...headers}},res,new URL('https://local.test/api/taxjar'+route),user);return res;}
  assert.equal((await call('GET','',{view:true})).status,200);assert.equal((await call('PUT','',{view:true})).status,403);assert.equal(saved,0);assert.equal((await call('PUT','',{credentials:true},{origin:'https://foreign.invalid'})).status,403);assert.equal((await call('POST','/calculate',{view:true})).status,200);assert.equal(calculated,1);
 });
+test('TaxJar connection failures keep specific provider guidance across native, staff and customer routes without leaking upstream bodies',async t=>{
+ const {publicTaxError}=require('../lib/taxjar-client');
+ for(const [status,code] of [[401,'tax_authentication_failed'],[403,'tax_access_denied'],[429,'tax_rate_limited'],[422,'tax_request_rejected'],[500,'tax_unavailable']]){
+  const client=createTaxJarClient({fetchImpl:async()=>new Response('PRIVATE upstream token detail',{status})});
+  await assert.rejects(client.verify({environment:'production',token}),error=>error.code===code && publicTaxError(error).message.startsWith('TaxJar') && !JSON.stringify(publicTaxError(error)).includes('PRIVATE'));
+ }
+ let failure=Object.assign(Error('PRIVATE upstream token detail'),{statusCode:503,code:'tax_authentication_failed'});
+ const http=require('node:http'),store={session:async()=>({customer:{id:'customer-fixture'},user:{id:'fixture-user',role:'admin'},csrfToken:'fixture-csrf'})};
+ const handler=require('../lib/shipping-services-http').createShippingServicesHttp({store,taxJarStore:{},taxJar:{verify:async()=>{throw failure;}},getStaffUser:async()=>({id:'staff',isMasterAdmin:true}),env:{NODE_ENV:'test'}});
+ const server=http.createServer((req,res)=>void handler(req,res,new URL(req.url,'http://'+req.headers.host)));await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>server.close(resolve)));const origin='http://127.0.0.1:'+server.address().port;
+ for(const path of ['/admin/taxjar/test','/portal/taxjar/test']){
+  const response=await fetch(origin+'/api/shipping-services'+path,{method:'POST',headers:{origin,'content-type':'application/json','x-shipping-csrf':'fixture-csrf'},body:'{}'}),value=await response.json();
+  assert.equal(response.status,503);assert.equal(value.code,'tax_authentication_failed');assert.match(value.error,/TaxJar rejected the saved API token/);assert.doesNotMatch(JSON.stringify(value),/Shipping Services is temporarily unavailable|PRIVATE/);
+ }
+ failure=Error('PRIVATE database details');const response=await fetch(origin+'/api/shipping-services/admin/taxjar/test',{method:'POST',headers:{origin,'content-type':'application/json'},body:'{}'}),value=await response.json();assert.equal(value.code,'tax_unavailable');assert.match(value.error,/^TaxJar/);assert.doesNotMatch(JSON.stringify(value),/PRIVATE/);
+ const native=createNativeTaxJarHttp({store:{},service:{verify:async()=>{throw Object.assign(Error('PRIVATE'),{statusCode:503,code:'tax_access_denied'});}},can:()=>true,parseBody:async()=>({}),sendJson:(res,status,data)=>Object.assign(res,{status,data}),originFor:()=>origin}),res={};
+ await native({method:'POST',headers:{origin,'content-type':'application/json'}},res,new URL(origin+'/api/taxjar/test'),{id:'staff'});assert.equal(res.status,503);assert.equal(res.data.code,'tax_access_denied');assert.match(res.data.error,/TaxJar denied API access/);assert.doesNotMatch(JSON.stringify(res.data),/PRIVATE/);
+});
 const connectionString=process.env.COMPANY_TEST_DATABASE_URL;
 test('PostgreSQL TaxJar scopes encrypt and bind tokens, keep native/provider/customers independent and reject stale or unsafe managed settings',{skip:!connectionString},async t=>{
  const url=new URL(connectionString);assert.ok(['localhost','127.0.0.1'].includes(url.hostname) && url.pathname.endsWith('_company_test'),'Use an isolated local _company_test database.');
@@ -54,6 +72,8 @@ test('PostgreSQL TaxJar scopes encrypt and bind tokens, keep native/provider/cus
  const store=createTaxJarStore({getPool:()=>pool,env:{DATAPLUS_CREDENTIALS_ENCRYPTION_KEY:'22'.repeat(32)}}),settings={revision:0,source:'own',enabled:true,environment:'sandbox',nexusAddresses:[],token};
  assert.equal((await store.read('native','linq')).revision,0);await store.save('native','linq',settings,'staff');await store.save('provider','platform',{...settings,token:'separate_platform_test_key'},'staff');await store.save('customer','company-a',{...settings,token:'separate_company_test_key'},'admin');
  assert.equal((await store.runtime('native','linq')).token,token);assert.equal((await store.runtime('provider','platform')).token,'separate_platform_test_key');assert.equal((await store.runtime('customer','company-a')).token,'separate_company_test_key');assert.equal((await store.read('customer','company-b')).tokenConfigured,false);
+ await store.save('customer','rotation-check',{...settings,environment:'production',token:'first_production_fixture_token'},'admin');await store.verified('customer','rotation-check',1);assert.ok((await store.read('customer','rotation-check')).verifiedAt);
+ await store.save('customer','rotation-check',{...settings,revision:1,environment:'production',token:'replacement_production_fixture_token'},'admin');assert.equal((await store.runtime('customer','rotation-check')).token,'replacement_production_fixture_token');assert.equal((await store.read('customer','rotation-check')).verifiedAt,null);await store.verified('customer','rotation-check',2);assert.ok((await store.read('customer','rotation-check')).verifiedAt);
  const rows=(await pool.query('SELECT * FROM dataplus_taxjar_connections')).rows;assert.ok(!JSON.stringify(rows).includes(token));assert.ok(!JSON.stringify(await store.read('native','linq')).includes(token));
  await assert.rejects(store.save('native','linq',settings,'staff'),error=>error.statusCode===409);await assert.rejects(store.save('native','linq',{...settings,revision:1,token:undefined,environment:'production'},'staff'),/token/);
  await assert.rejects(store.save('customer','managed',{...settings,source:'managed',token:undefined},'admin'),/nexus/);
