@@ -43,6 +43,30 @@ test('UPS rates include every packed carton and preserve the account-specific to
  const request=calls.find(call=>call.url.includes('/api/rating/'));const packages=JSON.parse(request.options.body).RateRequest.Shipment.Package;
  assert.equal(packages.length,2);assert.equal(packages[1].PackageWeight.Weight,'2');assert.equal(packages[1].Dimensions.Length,'12');assert.equal(result.rates[0].amount,11.25);
 });
+
+test('Veeqo totals complete per-parcel services without mixing carrier account types or options',async()=>{
+ const calls=[],expiry=['2027-01-01T12:15:00Z','2027-01-01T12:10:00Z'];
+ const row=(service,amount,own=false,options=[])=>({rate_id:service+'-'+calls.length,remote_shipment_id:'private-'+calls.length,service_carrier:'ups',service_name:service,total_charge:{value:amount,unit:'USD'},own_account:own,shipping_service_options:options});
+ const fetchImpl=async(url,options)=>{
+  const body=JSON.parse(options.body);calls.push({url,body,redirect:options.redirect});const first=calls.length===1;
+  const quotes=first?[row('UPS Ground',4.11),row('First parcel only',5),row('Own account only',6,true),row('Changed option',4,false,[{key:'signature',type:'select',values:[{value:'yes'}]}])]:[row('UPS Ground',6.07),row('Second parcel only',5),row('Own account only',6,false),row('Changed option',4,false,[{key:'signature',type:'select',values:[{value:'no'}]}])];
+  return new Response(JSON.stringify({quotes,expires_at:expiry[first?0:1],unavailable_quotes:[{}]}));
+ };
+ const carriers=createShippingCarriers({store:{accounts:async()=>[]},sharedCredentials:async()=>({}),fetchImpl});
+ const account={provider:'veeqo',allowed:true,configured:true,enabled:true,credentials:{apiKey:'fixture-private-key'}};
+ const shipment=normalizeQuote({...input(),packages:[input().packages[0],{weight:2,length:12,width:8,height:4}]});
+ const result=await carriers.quote(account,shipment);assert.equal(calls.length,2);assert.ok(calls.every(call=>call.url==='https://api.veeqo.com/shipping/api/v1/rates' && call.body.parcels.length===1 && call.redirect==='error'));
+ assert.equal(calls[1].body.parcels[0].weight,2);assert.equal(result.rates.length,1);assert.equal(result.rates[0].service,'UPS Ground');assert.equal(result.rates[0].amount,10.18);assert.match(result.rates[0].warning,/independently rated/);assert.equal(result.expiresAt,new Date(expiry[1]).toISOString());assert.equal(result.unavailableCount,2);
+});
+
+test('Veeqo returns no partial total when a carton has no matching service or fails',async()=>{
+ let count=0,fail=false;
+ const fetchImpl=async()=>{const first=count++%2===0;if(!first && fail)return new Response('{}',{status:400});return new Response(JSON.stringify({quotes:first?[{rate_id:'fixture',remote_shipment_id:'private',service_carrier:'ups',service_name:'Ground',total_charge:5}]:[]}));};
+ const carriers=createShippingCarriers({store:{accounts:async()=>[]},sharedCredentials:async()=>({}),fetchImpl});
+ const account={provider:'veeqo',allowed:true,configured:true,enabled:true,credentials:{apiKey:'fixture-private-key'}},shipment=normalizeQuote({...input(),packages:[input().packages[0],input().packages[0]]});
+ assert.deepEqual((await carriers.quote(account,shipment)).rates,[]);fail=true;await assert.rejects(carriers.quote(account,shipment),/HTTP 400/);
+});
+
 test('Echo quote includes residential pickup and liftgate charges without booking',async()=>{
  let payload;
  const carriers=createShippingCarriers({store:{accounts:async()=>[]},sharedCredentials:async()=>({}),echo:{quoteLtl:async input=>{payload=input;return{Rates:[]};}}});
