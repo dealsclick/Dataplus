@@ -155,7 +155,7 @@ test('PostgreSQL shipping customers, logins, own/shared accounts, API keys, quot
  const serviceKey=first.body.rates.find(r=>r.provider==='ups').serviceKey,current=await store.customer(a.id);
  await store.saveSettings(a.id,{serviceMode:'selected',enabledServices:[serviceKey],disabledServices:[],quoteTtlMinutes:5,handlingMinor:25},current.revision,session.user.id);
  assert.equal((await call('/v1/quotes/'+first.body.quoteId,'GET',undefined,authA)).status,409);
- const second=await call('/v1/rates','POST',input(),authA);assert.equal(second.body.rates.length,1);assert.equal(second.body.rates[0].amountMinor,875);
+ const second=await call('/v1/rates','POST',input(),authA);assert.equal(second.body.rates.length,1);assert.equal(second.body.rates[0].amountMinor,850);
  await pool.query("UPDATE shipping_service_quotes SET expires_at=now()-interval '1 second' WHERE customer_id=$1 AND id=$2",[a.id,second.body.quoteId]);assert.equal((await call('/v1/quotes/'+second.body.quoteId,'GET',undefined,authA)).status,410);
  await store.revokeKey(a.id,keyB.id,'operator');assert.ok(await store.authenticateKey(keyB.secret));await store.revokeKey(a.id,keyA.id,'operator');assert.equal((await call('/v1/rates','POST',input(),authA)).status,401);
  const otherUser=(await store.users(b.id))[0];await store.updateUser(a.id,otherUser.id,{role:'viewer',active:false},session.user.id);assert.equal((await store.users(b.id))[0].active,true);

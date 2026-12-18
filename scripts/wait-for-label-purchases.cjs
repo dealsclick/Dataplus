@@ -14,6 +14,7 @@ async function writeGate(paused, details = {}) {
   const client = await postgres.getPool().connect();
   try {
     await client.query("begin");
+    await client.query("SELECT pg_advisory_xact_lock(34019812)");
     await client.query("set local statement_timeout = '20s'");
     await client.query("set local lock_timeout = '5s'");
     await client.query(`
@@ -75,7 +76,10 @@ async function main() {
   const deadline = Date.now() + timeoutSeconds * 1000;
   while (Date.now() < deadline) {
     const active = activeLabelPurchaseJobs(await readActiveLabelPurchaseJobs());
-    if (!active.length) {
+    const table = await postgres.getPool().query("SELECT to_regclass('shipping_service_label_purchases') AS name");
+    const customerLabels = table.rows[0].name ? (await postgres.getPool().query("SELECT id FROM shipping_service_label_purchases WHERE status='submitting'")).rows : [];
+    if (customerLabels.length) console.log('Waiting for ' + customerLabels.length + ' submitted customer label purchase(s).');
+    if (!active.length && !customerLabels.length) {
       console.log("Label-purchase drain complete; no queued or running purchase jobs remain.");
       return;
     }

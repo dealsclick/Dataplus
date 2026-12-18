@@ -3,6 +3,8 @@
 const http=require('node:http'),fs=require('node:fs'),path=require('node:path');
 const {Pool}=require('pg');
 const {createShippingServiceStore}=require('../lib/shipping-services-store');
+const {createShippingCommerceStore}=require('../lib/shipping-service-commerce-store');
+const {createShippingLabels}=require('../lib/shipping-service-labels');
 const {createShippingCarriers}=require('../lib/shipping-services-carriers');
 const {createShippingService,normalizeSettings}=require('../lib/shipping-services');
 const {createShippingDocuments}=require('../lib/shipping-services-docs');
@@ -13,7 +15,7 @@ async function main(){
  const schema='shipping_preview_'+Date.now(),admin=new Pool({connectionString:url.toString()});await admin.query('CREATE SCHEMA '+schema);
  const pool=new Pool({connectionString:url.toString(),options:'-c search_path='+schema});
  const store=createShippingServiceStore({getPool:()=>pool,env:{DATAPLUS_CREDENTIALS_ENCRYPTION_KEY:'22'.repeat(32)}});
- const from={name:'Preview shipping desk',line1:'388 South Ave',line2:'',city:'Staten Island',state:'NY',postalCode:'10303',country:'US'};
+ const from={name:'Preview shipping desk',line1:'388 South Ave',line2:'',city:'Staten Island',state:'NY',postalCode:'10303',country:'US',phone:'7185550100'};
  const customer=await store.createCustomer({name:'BuySupply preview',slug:'buysupply',sharedProviders:['ups','usps','veeqo','echosync','fedex']},'fixture-operator');
  await store.createCustomer({name:'Other company preview',slug:'other-company',sharedProviders:[]},'fixture-operator');
  await store.saveSettings(customer.id,normalizeSettings({defaultFrom:from}),customer.revision,'fixture-operator');
@@ -24,8 +26,11 @@ async function main(){
  const usps={config:(_env,runtime)=>({configured:Boolean(runtime.clientId && runtime.clientSecret)}),shopRates:async()=>({rates:[{carrier:'USPS',service:'USPS Ground Advantage',amount:6.1,currency:'USD'},{carrier:'USPS',service:'USPS Media Mail',amount:4,currency:'USD'},...Array.from({length:12},(_,i)=>({carrier:'USPS',service:'USPS Priority Mail sample '+(i+1),amount:9+i/2,currency:'USD'}))]})};
  const fetchImpl=async url=>{if(url!=='https://api.veeqo.com/shipping/api/v1/rates')throw new Error('Fixture refuses unexpected endpoint.');return new Response(JSON.stringify({quotes:[{rate_id:'fixture-vq',remote_shipment_id:'fixture',carrier:'FedEx',service_name:'FedEx Ground via Veeqo',total_charge:{value:7.5,unit:'USD'}}]}),{headers:{'content-type':'application/json'}});};
  const carriers=createShippingCarriers({store,sharedCredentials:async()=>shared,ups,usps,fetchImpl,echo:{quoteLtl:async()=>({Rates:[{CarrierName:'Preview freight',CarrierSCAC:'PREV',TotalCharge:150,CarrierTransitDays:2}]})},fedex:{quote:async()=>({rates:[{carrier:'FedEx',service:'FedEx Ground',serviceCode:'FEDEX_GROUND',amount:9.11,currency:'USD'}]})}});
- const service=createShippingService({store,carriers}),documents=createShippingDocuments(store),operator={id:'fixture-operator',name:'Shipping service preview operator',username:'preview.operator',isMasterAdmin:true,status:'active'};
- const handler=createShippingServicesHttp({store,service,carriers,documents,env:{NODE_ENV:'test'},getStaffUser:async()=>operator});
+ const commerce=createShippingCommerceStore({getPool:()=>pool,store});
+ const initial=await commerce.policy(customer.id);await commerce.savePolicy(customer.id,{revision:initial.revision,policy:{...initial.policy,labelPurchasesEnabled:true,approvedProviders:['ups'],creditLimitMinor:10000,defaultRule:{markupBps:2000,feeMinor:50}},confirmActivation:true},'fixture-operator');
+ const labelCarriers={block:account=>account.provider==='echosync'?'Freight remains calculation-only.':'',prepare:async()=>({}),buy:async()=>({status:'purchased',content:Buffer.from('%PDF-1.4\nLOCAL FAKE LABEL ONLY\n%%EOF'),format:'pdf',data:{trackingNumber:'LOCAL-FAKE-TRACKING',actualCarrierAmountMinor:850,message:'Local fixture only. No carrier was contacted.'}})};
+ const service=createShippingService({store,carriers,commerce,labelCarriers}),labels=createShippingLabels({store,commerce,service,carriers,labelCarriers}),documents=createShippingDocuments(store),operator={id:'fixture-operator',name:'Shipping service preview operator',username:'preview.operator',isMasterAdmin:true,status:'active'};
+ const handler=createShippingServicesHttp({store,service,carriers,commerce,labels,documents,env:{NODE_ENV:'test'},getStaffUser:async()=>operator});
  const root=path.resolve(__dirname,'../web/dist');
  const send=(res,code,value)=>{res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(value));};
  const projection={version:'shipping-preview',versions:{systemSettings:'1'},vendors:[],vendorDetails:[],brands:[],warehouses:[],connections:[],systemSettings:{organizationName:'DataPlus preview',systemUsers:[operator]},connectorState:{}};

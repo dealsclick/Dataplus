@@ -1,6 +1,6 @@
 # DataPlus Shipping Services — checkout integration v1
 
-This service calculates shipping costs and returns selectable address suggestions. It never purchases postage, creates labels, books freight, schedules pickups, creates orders, changes inventory, or notifies marketplaces. A saved quote is an estimate, not a purchased shipment or a carrier price guarantee.
+The checkout API calculates shipping costs and returns selectable address suggestions. Rate and address requests never buy postage. A separate, opt-in customer label API is available only when DataPlus approves the customer, provider and billing limit. A saved quote is an estimate, not a purchased shipment or a carrier price guarantee. Freight bookings, pickups, orders, inventory and marketplace operations remain outside this service.
 
 Customer portal: https://dataplusapp.duckdns.org/shipping
 
@@ -16,7 +16,7 @@ The customer administrator selects shared or own credentials independently for U
 
 Direct FedEx needs its Rates and Transit Times API client ID, client secret and account number. UPS needs client ID, client secret and account number. USPS needs its consumer key/client ID and secret for Addresses and Prices API access; EPS payment enrollment is not needed for calculation. Veeqo needs an API key or supported access token. Echo needs its Shipper username and API key. Save the matching production/test environment for direct UPS, USPS and FedEx connections. Authentication alone does not establish that every rate/address scope is approved.
 
-API keys are shown once and can be revoked. They have only rates:read and addresses:verify scopes. Store a key in Django's private deployment environment as DATAPLUS_SHIPPING_API_KEY. Never place it in Nuxt public runtime configuration, browser localStorage, a URL, MongoDB product documents, or a search index. The API uses server-to-server HTTPS and deliberately does not enable browser CORS access.
+API keys are shown once and can be revoked. Checkout keys have only rates:read and addresses:verify scopes. Customer administrators may deliberately create a separate fulfillment key with labels:read and labels:purchase scopes; existing checkout keys never gain purchase permissions. Store a key in Django's private deployment environment as DATAPLUS_SHIPPING_API_KEY. Never place it in Nuxt public runtime configuration, browser localStorage, a URL, MongoDB product documents, or a search index. The API uses server-to-server HTTPS and deliberately does not enable browser CORS access.
 
 ## Recommended Django / Nuxt flow
 
@@ -26,7 +26,7 @@ Create a Django POST /api/v1/checkout/shipping-quotes/ endpoint for the cart and
 
 ## Authentication and limits
 
-Send Authorization: Bearer dps_live_... and Content-Type: application/json. Never forward DataPlus staff cookies or storefront JWTs to this API. Customer identity comes from the API key; no customerId or tenantId parameter is accepted. Keys cannot access the internal Labels or fulfillment APIs.
+Send Authorization: Bearer dps_live_... and Content-Type: application/json. Never forward DataPlus staff cookies or storefront JWTs to this API. Customer identity comes from the API key; no customerId or tenantId parameter is accepted. Keys cannot access the internal DataPlus Labels or fulfillment APIs. Separate purchase-enabled keys can use only the customer-owned label API documented below.
 
 The API allows 60 requests per minute per customer, shared across keys. Portal rate calculations share a 60-per-minute customer limit; address checks are bounded separately. HTTP 429 includes Retry-After. Use bounded retries with backoff only for transport errors, 429 and 503. Do not retry invalid credentials/input indefinitely. Requests are limited to 200 KB and rate requests to 10 packed parcels.
 
@@ -48,7 +48,7 @@ Omit from to use the company's saved default origin. Names and contact details a
 
 Use actual packed cartons. This service does not infer cartonization from SKU dimensions or inventory, and does not make sourcing/drop-ship decisions. Submit a separate quote per shipping origin. Direct UPS and FedEx receive all packed parcels together. USPS and Veeqo total matching services across independently rated parcels; warnings identify that calculation. Veeqo accepts one parcel per upstream rate request. A partial package result never becomes a complete quote for missing parcels.
 
-Each result includes calculationOnly:true, quoteId, fingerprint, expiresAt, settingsRevision, rates and per-provider statuses. Rate fields include id, serviceKey, provider, carrier, service, accountSource, environment, amountMinor, carrierAmountMinor, handlingMinor, currency, eligibleForCheckout, requirements, warnings and deliveryEstimate. Monetary values are integer US cents; use Decimal in Django and divide by 100 only for display/payment conversion. Handling is added once per returned shipment option, not per parcel.
+Each result includes calculationOnly:true, quoteId, fingerprint, expiresAt, settingsRevision, rates and per-provider statuses. Rate fields include id, serviceKey, provider, carrier, service, accountSource, environment, amountMinor, purchaseAmountMinor, purchasable, purchaseMessage, currency, eligibleForCheckout, requirements, warnings and deliveryEstimate. Monetary values are integer US cents; use Decimal in Django and divide by 100 only for display/payment conversion. Only DataPlus staff set commercial pricing. Pilot mode waives DataPlus service fees even when future markup, fixed-fee or subscription values are saved. Carrier postage remains payable by the customer. Customer responses omit carrier costs, fee rules and upstream booking identities. amountMinor is the checkout shipping estimate; purchaseAmountMinor is the customer debit for an enabled label purchase. For customer-owned accounts, carrier postage is billed by that carrier and only the DataPlus fee is debited from the customer ledger.
 
 Display rates with eligibleForCheckout:true. Restricted content/presort/destination-entry services remain visible for review, with requirements; they are not ordinary checkout choices. Test-account rates are never checkout-eligible. Return the selected carrier/service and shipping price to the customer. An estimate is not a promise of delivery; use the returned delivery information as an estimate.
 
@@ -64,7 +64,7 @@ The API key must belong to the quote's customer. Expired quotes return 410. Chan
 
 Django must also compare its current server-side cart version, destination, origin and packages against the snapshot saved with the quote. DataPlus cannot observe a BuySupply cart change. Choose the rate by its saved id and use the returned amountMinor, never a browser-supplied amount. Recalculate when the cart, address or packaging changes. Before payment/order confirmation, recheck the quote and require customer review if the payable total changes. Read validation checks expiry/settings; it does not contact carriers to guarantee or lock a price.
 
-Save the selected shipping calculation on the BuySupply order after confirmation. Buying a label later remains a separate, authorized operational workflow outside this service.
+Save the selected shipping calculation on the BuySupply order after confirmation. Buying a label later is a separate, explicitly authorized workflow. Do not buy a label while obtaining checkout rates. Keep the checkout key read-only; use a distinct fulfillment key with label permissions only when needed.
 
 ## Address suggestions
 
@@ -110,3 +110,23 @@ FedEx Rates: https://developer.fedex.com/api/en-us/catalog/rate/v1/docs.html
 Echo Shipper: https://echo-api.redocly.app/shipper-api/introduction
 DRF schema integration: https://drf-spectacular.readthedocs.io/en/stable/customization.html
 Nuxt data fetching: https://nuxt.com/docs/4.x/getting-started/data-fetching
+
+
+## Customer label purchases and future pricing (release 1.1.0)
+
+DataPlus Settings > Shipping Services > Pricing & billing holds each customer’s commercial plan. Defaults are pilot mode, waived DataPlus fees, customer-paid postage, disabled label purchases, no approved purchase providers and a zero invoice limit. Staff can prepare percentage markups, per-label/minimum fees, own-account fees, monthly fees and provider/carrier/service overrides. Both market mode and enabled fees are required before any DataPlus fee applies. Saving draft prices does not post a charge.
+
+The separate label schema is /api/shipping-services/docs/labels-openapi.json and the optional Python client is /api/shipping-services/docs/examples/labels (dataplus_labels.py, alongside dataplus_shipping.py). Supported purchases are one packed domestic parcel per quote through approved UPS, USPS, Veeqo or FedEx accounts. USPS needs completed payment enrollment, CRID/Mailer ID and approved labels/payments access. Direct UPS/FedEx require sender and recipient phones. Multiple-parcel and freight quotes remain calculation-only for customer label purchases. Restricted services or services needing additional booking options may be unavailable for purchase.
+
+POST /labels requires quoteId, rateId, a stable idempotencyKey (12–120 letters/numbers/underscore/dot/colon/hyphen) and confirmPurchase:true. Require deliberate user confirmation or an approved server-side fulfillment action. Use a single-parcel rate with purchasable:true and review purchaseAmountMinor. The customer must have sufficient prepaid funds or an approved invoice limit. The backend saves one exclusive intent per quote and reserves its charge before contacting a carrier. Purchase responses include calculationOnly:false, id, status, customerDebitMinor, labelReady, labelUrl and trackingNumber. GET /labels lists recent history; GET /labels/{id} checks status; GET /labels/{id}/file reprints without another purchase. Each endpoint is customer-scoped.
+
+Never automatically retry a carrier-create operation. After an interrupted API request, preserve the same quote/rate/idempotency key and inspect the saved purchase history. A duplicate request returns its original intent instead of buying again. needs_review or a stale submitting record retains its reserved balance. DataPlus staff verify the original carrier account, then recover the existing label or release the hold only after confirming that no purchase occurred. Uploading a verified label completes the original charge once; it does not call a carrier create endpoint.
+
+Billing uses an append-only customer ledger. DataPlus staff record payments already received, confirmed carrier refunds/surcharges, and explicit monthly software fees. These entries do not charge a card or initiate a bank transfer. Monthly fees are rejected while in pilot mode or when fees are disabled, and a billing month can be posted only once. Original label prices remain unchanged after a policy change. Online card collection is not connected by this release; use approved invoicing or verified payments to fund prepaid balances.
+
+Keep three amounts separate: DataPlus carrier cost (private), DataPlus’s price to the shipping customer, and the shipping customer’s own storefront delivery charge. BuySupply may offer free shipping to shoppers while still owing DataPlus for carrier postage.
+
+
+## Company users and passwords
+
+DataPlus master administrators use Settings > Shipping Services > Company users (/settings?tab=shipping-services&section=users). Select the shipping company and choose Add company user. Create a single-use setup link, or choose Set temporary password now. Existing users have Actions > Set temporary password. Resets revoke sessions and unused setup links, preserve the user’s Active status, and give 14 days to choose a permanent password. The customer chooses Actions > Change password inside /shipping; changing a password requires the current password and ends existing sessions. Expired temporary passwords allow only sign-out and password-change actions until resolved. Passwords and hashes are never returned by management APIs.

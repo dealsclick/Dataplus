@@ -342,10 +342,15 @@ const shippingServiceCarriers = require('./lib/shipping-services-carriers').crea
       fedex: Object.keys(savedFedex).length ? savedFedex : { clientId: process.env.FEDEX_CLIENT_ID || '', clientSecret: process.env.FEDEX_CLIENT_SECRET || '', accountNumber: process.env.FEDEX_ACCOUNT_NUMBER || '', environment: process.env.FEDEX_ENVIRONMENT || 'production' } };
   }
 });
-const shippingService = require('./lib/shipping-services').createShippingService({ store: shippingServiceStore, carriers: shippingServiceCarriers });
+const shippingCommerceStore = require('./lib/shipping-service-commerce-store').createShippingCommerceStore({ getPool: () => postgres.getPool(), store: shippingServiceStore });
+const shippingLabelCarriers = require('./lib/shipping-service-labels').createShippingLabelCarriers();
+const shippingService = require('./lib/shipping-services').createShippingService({ store: shippingServiceStore, carriers: shippingServiceCarriers, commerce: shippingCommerceStore, labelCarriers: shippingLabelCarriers });
+const shippingCustomerLabels = require('./lib/shipping-service-labels').createShippingLabels({ store: shippingServiceStore, commerce: shippingCommerceStore, service: shippingService, carriers: shippingServiceCarriers, labelCarriers: shippingLabelCarriers,
+ async beforePurchase() { const gate = await postgres.readStateField('fulfillmentDeploymentGate'); if (gate?.paused) throw Object.assign(new Error('Label purchases are briefly paused for deployment.'), { statusCode: 503 }); }
+});
 const shippingServiceDocuments = require('./lib/shipping-services-docs').createShippingDocuments(shippingServiceStore);
 const shippingServicesHttp = require('./lib/shipping-services-http').createShippingServicesHttp({
-  store: shippingServiceStore, service: shippingService, carriers: shippingServiceCarriers, documents: shippingServiceDocuments,
+  store: shippingServiceStore, service: shippingService, carriers: shippingServiceCarriers, documents: shippingServiceDocuments, commerce: shippingCommerceStore, labels: shippingCustomerLabels,
   async getStaffUser(req) { const settings = await readRuntimeSystemSettings(dbCache.data?.systemSettings || {}); return currentAuthUser(req, settings); }
 });
 const ECHOSYNC_WEBHOOK_FILE = path.join(DATA_DIR, "echosync-webhook-events.ndjson");
