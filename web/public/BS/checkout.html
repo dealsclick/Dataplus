@@ -9,17 +9,16 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="buysupply-mockup.css?v=mockup-v3">
-  <link rel="stylesheet" href="v3-checkout.css?v=4">
+  <link rel="stylesheet" href="v3-checkout.css?v=5">
   <script src="vendor/lucide.min.js" defer></script>
-  <script src="buysupply-mockup.js?v=accounts-1" defer></script>
-  <script src="v3-checkout.js?v=4" defer></script>
+  <script src="buysupply-mockup.js?v=cart-5" defer></script>
+  <script src="v3-checkout.js?v=5" defer></script>
 </head>
 <body data-page="v3-checkout">
   <a class="skip-link" href="#checkout-main">Skip to checkout</a>
   <div class="top-strip">
     <div class="shell strip-inner">
       <span>Welcome to BuySupply.com</span>
-      <span>Secure account checkout</span>
       <nav class="utility-links" aria-label="Checkout links">
         <a href="cart.html">Return to Cart</a>
         <a href="tel:+16462132345">646.213.2345</a>
@@ -40,19 +39,11 @@
         <a class="icon-button cart-trigger" href="cart.html" aria-label="Cart"><i data-lucide="shopping-cart"></i><span class="cart-count">0</span></a>
       </nav>
     </div>
-    <div class="nav-row">
-      <div class="shell nav-inner v3-checkout-nav">
-        <a href="index.html"><i data-lucide="store"></i> Continue shopping</a>
-        <span><i data-lucide="shield-check"></i> Account protected</span>
-        <span><i data-lucide="receipt-text"></i> Tax status shown before ordering</span>
-      </div>
-    </div>
   </header>
 
   <main class="v3-checkout-main" id="checkout-main" data-v3-checkout>
     <section class="shell v3-checkout-intro">
       <div>
-        <p class="eyebrow">Account checkout</p>
         <h1>Complete your order</h1>
         <p data-intro>Use sample details only. This demo does not process payments or send orders.</p>
       </div>
@@ -159,24 +150,41 @@
                 <p class="v3-shipping-meta" data-shipping-meta></p>
               </div>
             </section>
-            <fieldset class="v3-choice-group v3-payment-choices">
-              <legend><i data-lucide="credit-card"></i>Payment method</legend>
-              <label class="v3-choice-card"><input type="radio" name="payment" value="card" checked><span><strong>Pay by credit card</strong><small>Credit or purchasing card</small></span></label>
-              <label class="v3-choice-card"><input type="radio" name="payment" value="terms"><span><strong>Request net terms</strong><small>Subject to credit approval</small></span></label>
-              <div class="v3-card-test" data-card-panel>
-                <label class="v3-field"><span>Choose a test card</span>
-                  <select name="testCard" aria-describedby="card-help">
-                    <option value="test_visa">Visa ending in 4242</option>
-                    <option value="test_mastercard">Mastercard ending in 4444</option>
-                    <option value="test_decline">Simulate a card decline</option>
-                  </select>
-                </label>
-                <p id="card-help">Demo payment only. No real card details are collected or charged.</p>
+            <section class="v3-payment-choices" aria-labelledby="payment-heading">
+              <div class="v3-payment-head">
+                <h3 id="payment-heading"><i data-lucide="credit-card"></i><span>Payment</span></h3>
+                <select name="payment" aria-label="Payment method">
+                  <option value="card">Credit card</option>
+                  <option value="terms">Request net terms</option>
+                </select>
               </div>
-            </fieldset>
+              <p data-terms-payment hidden>Net terms require separate credit approval.</p>
+              <div data-card-panel hidden>
+                <div data-card-entry>
+                  <p id="card-help">Use test cards only. No charges or saved card details.</p>
+                  <div class="v3-card-fields">
+                    <label class="v3-field"><span>Card number</span>
+                      <input data-card-number inputmode="numeric" autocomplete="off" placeholder="1234 5678 9012 3456" aria-describedby="card-help card-error" required>
+                    </label>
+                    <label class="v3-field"><span>Expiration date</span>
+                      <input data-card-expiry inputmode="numeric" autocomplete="off" placeholder="MM/YY" maxlength="7" aria-describedby="card-error" required>
+                    </label>
+                    <label class="v3-field"><span>CVV</span>
+                      <input data-card-cvv type="password" inputmode="numeric" autocomplete="off" maxlength="3" placeholder="3 digits" aria-describedby="card-error" required>
+                    </label>
+                  </div>
+                  <p id="card-error" role="alert" hidden></p>
+                  <details class="v3-test-examples">
+                    <summary>Use a test card</summary>
+                    <div data-test-examples></div>
+                  </details>
+                </div>
+                <div data-card-ready hidden><strong></strong><button type="button" class="v3-text-action" data-change-card>Change card</button></div>
+              </div>
+            </section>
           </section>
 
-          <label class="v3-check-row" data-remember hidden><input type="checkbox" name="remember"><span><strong>Save these details for next time</strong><small>Save contact details, addresses and preferences to this demo account.</small></span></label>
+          <label class="v3-check-row" data-remember hidden><input type="checkbox" name="remember"><span><strong>Save contact details and addresses for next time</strong></span></label>
           <section class="v3-step" data-step="4" aria-labelledby="step-review-title" hidden>
             <div class="v3-step-heading"><h2 id="step-review-title">Review your order</h2><p>This is a demo. No payment will be taken or order sent.</p></div>
             <div class="v3-review-grid" data-review-grid></div>
@@ -208,7 +216,6 @@
           <div><dt>Estimated tax</dt><dd data-summary-tax>$0.00</dd></div>
         </dl>
         <div class="v3-summary-total"><span>Total</span><strong data-summary-total>$0.00</strong></div>
-        <div class="v3-tax-status"><i data-lucide="receipt-text"></i><span><strong data-tax-status>Taxable</strong><small data-tax-message>Applicable sales tax is included.</small></span></div>
         </div>
       </aside>
     </div>
