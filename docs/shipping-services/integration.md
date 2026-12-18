@@ -206,3 +206,10 @@ Company administrators use /shipping?tab=keys, Actions > View API key, then conf
 ## Claude clients
 
 The MCP connection tab contains Claude Code, Claude Desktop and Codex setup. Claude Code uses authenticated Streamable HTTP and a private environment-variable header. Claude Desktop can use the downloadable dependency-free Node.js 20+ stdio bridge at /api/shipping-services/docs/examples/claude. Configure its absolute file path and inherit DATAPLUS_SHIPPING_API_KEY from the desktop application's private environment, then restart the application. See /api/shipping-services/docs/mcp for the exact configuration, protocol support and five calculation-only tools. OAuth-only web connectors need a separate OAuth adapter; this release does not advertise that adapter.
+
+
+## Services mapped to their carrier (release 1.3.1)
+
+Open Services & rules and click any carrier, such as USPS, UPS or FedEx, to open its service popup. Every discovered carrier is included, including freight carriers returned by Echo. Services from Veeqo are mapped to their actual delivery carrier rather than mixed into a flat list. Each service shows its connection and an On/Off switch. Save services applies the preferences to this company only. The carrier-wide switch controls that carrier across connected accounts. Carrier accounts also have clickable names; Veeqo/Echo connections first show their returned carriers, then that carrier's own services. Connection-specific service changes preserve the other accounts' preferences. Existing service identifiers, eligibility rules, pricing and purchase permissions are unchanged.
+
+API keys opens on Active keys. Revoked access contains all previously revoked keys, including temporary verification entries, with creation/last-use metadata. Revoked secrets remain unavailable; this view preserves audit history without cluttering current API access.
