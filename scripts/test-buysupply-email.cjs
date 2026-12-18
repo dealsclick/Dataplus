@@ -111,6 +111,18 @@ async function test() {
     assert.equal(credentials.account.id,registered.account.id);
     assert.equal((await call("",null,200,{cookie:credentials.cookie})).account.fullName,user.fullName);
   };
+  // Returning buyers sometimes choose Create account. Only a verified account-bound
+  // PIN may sign them in, without creating credentials or replacing their saved profile.
+  const earlier = await issue("register");
+  const returningPin = await issue("register");
+  assert.equal(sent.at(-1).subject, "Your BuySupply sign-in PIN");
+  await call("/verify-signup-pin", earlier, 400);
+  await call("/verify-signup-pin", { ...returningPin, email:other }, 400);
+  await call("/email-pin", returningPin, 400);
+  const returning = await call("/verify-signup-pin", returningPin);
+  assert.equal(returning.signupToken, undefined);
+  await check(returning);
+  await call("/verify-signup-pin", returningPin, 400);
   const wrong = await issue("pin");
   for(let i=0;i<5;i++) await call("/email-pin",{...wrong,pin:"000000"},400);
   await call("/email-pin",wrong,400);
@@ -137,15 +149,17 @@ async function test() {
   await call("/email-link",await issue("link"),400);
   reject = false;
   await check(await call("/email-link",await issue("link")));
+  const stalePin = await issue("register");
   const reset = await issue("reset");
   await call("/email-link",reset,400);
   const password = randomUUID();
   await call("/reset",{ ...reset,password });
   await call("/reset",{ ...reset,password },400);
+  await call("/verify-signup-pin",stalePin,400);
   assert.equal((await call("",null,200,{cookie:registered.cookie})).account,null);
   await call("/signin",user,401);
   await check(await call("/signin",{email,password}));
   await call("/review",remove,200,admin);
-  console.log("BuySupply email: dedicated test sender, allowlist, simulated Resend, PINs, link replay, revocation, failure, saved account access and reset passed.");
+  console.log("BuySupply email: dedicated test sender, allowlist, simulated Resend, PINs, link replay, revocation, failure, returning buyer signup PIN, saved account access and reset passed.");
 }
 test().catch(err=>{console.error(err);process.exitCode=1;}).finally(async()=>{server.close();await pool.end();});

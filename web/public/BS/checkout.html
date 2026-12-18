@@ -10,10 +10,10 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="buysupply-mockup.css?v=mockup-v3">
-  <link rel="stylesheet" href="v3-checkout.css?v=6">
+  <link rel="stylesheet" href="v3-checkout.css?v=8">
   <script src="vendor/lucide.min.js" defer></script>
   <script src="buysupply-mockup.js?v=mail-7" defer></script>
-  <script src="v3-access.js?v=7" defer></script>
+  <script src="v3-access.js?v=8" defer></script>
   <script src="v3-checkout.js?v=7" defer></script>
 </head>
 <body data-page="v3-checkout">
@@ -97,6 +97,10 @@
             </div>
             <button class="v3-text-action" data-resend type="button" hidden></button>
             <button class="button primary" data-access-submit type="button">Sign in</button>
+            <div data-access-recovery hidden>
+              <button type="button" class="v3-text-action" data-auth-mode="reset">Reset password</button>
+              <button type="button" class="v3-text-action" data-auth-mode="link">Email sign-in link</button>
+            </div>
             <div data-other-access>
               <div class="v3-or">Or sign in without a password</div>
               <div class="v3-alt-login">

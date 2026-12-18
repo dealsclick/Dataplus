@@ -275,6 +275,8 @@ body[data-page="v3-confirmation"] footer {
 .v3-inbox [data-mail-link] { width: 100%; margin-top: 10px; }
 .v3-access [name="emailPin"] { font-size: 1.125rem; letter-spacing: .2em; font-variant-numeric: tabular-nums; }
 .v3-access [data-resend] { margin: 4px 0 -8px; }
+.v3-access [data-access-recovery] { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; margin-top: 12px; }
+.v3-access [data-access-recovery] button { font-size: .875rem; }
 .v3-or { display: flex; align-items: center; gap: 12px; margin: 22px 0 14px; color: #506774; font-size: .8125rem; }
 .v3-or::before, .v3-or::after { content: ""; flex: 1; height: 1px; background: #d8e4eb; }
 .v3-alt-login { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }

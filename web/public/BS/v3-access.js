@@ -25,7 +25,7 @@ window.createBuySupplyAccess = function ({ form, customer, run, clearAlert, show
     reset: ["Forgot your password?", "Preview a password reset. Your saved demo password will stay the same.", "Send reset link"]
   };
   const hints = {
-    register: "Enter an approved test email to get a six-digit PIN.",
+    register: "Enter your approved test email. If you already have an account, the PIN will sign you in.",
     pin: "We'll send a six-digit PIN to your approved test email.",
     link: "We'll email a sign-in link to your approved test address.",
     reset: "Enter the approved email on your account to request a reset link."
@@ -61,9 +61,10 @@ window.createBuySupplyAccess = function ({ form, customer, run, clearAlert, show
       title = code ? "Enter your PIN" : "Check your email";
       hint = code ? "Use the latest PIN within 10 minutes." : "Open the one-time link in the demo inbox below.";
       if (hosted()) {
-        const eligible = register ? "If this address is approved and new" : "If this address is approved and registered";
-        hint = eligible + ", check your inbox for a " + (code ? "six-digit PIN" : "one-time link") +
-          ". It expires in " + (mode === "reset" ? "30" : "10") + " minutes.";
+        hint = register
+          ? "Approved test addresses receive a six-digit PIN. Enter it within 10 minutes to sign in or finish creating your account."
+          : "If this address is approved and registered, check your inbox for a " +
+            (code ? "six-digit PIN" : "one-time link") + ". It expires in " + (mode === "reset" ? "30" : "10") + " minutes.";
       }
       label = register ? "Verify PIN" : "Sign in with PIN";
     } else if (receiving) {
@@ -101,7 +102,8 @@ window.createBuySupplyAccess = function ({ form, customer, run, clearAlert, show
     pin.closest("label").hidden = !waiting || !code;
     el("[data-password-row]").hidden = !signin && !setup;
     el('label[for="access-password"]').textContent = mode === "reset" ? "New password" : "Password";
-    el('[data-auth-mode="reset"]').hidden = !signin;
+    el('[data-password-row] [data-auth-mode="reset"]').hidden = !signin;
+    el("[data-access-recovery]").hidden = !hosted() || !(start || waiting) || !code;
     el("[data-password-help]").hidden = !setup;
     password.autocomplete = signin ? "current-password" : "new-password";
     confirm.closest("label").hidden = mode !== "reset" || !setup;
@@ -192,13 +194,16 @@ window.createBuySupplyAccess = function ({ form, customer, run, clearAlert, show
     render(purpose === "reset" ? "details" : "confirm");
   }
 
-  async function login(path, data) {
-    const result = await customer.request(path, data);
+  function finishLogin(result) {
     clearInterval(timer);
     linkToken = message = null;
     pin.value = "";
     loadAccount(result);
     window.scrollTo(0, 0);
+  }
+
+  async function login(path, data) {
+    finishLogin(await customer.request(path, data));
   }
 
   async function proceed() {
@@ -212,6 +217,11 @@ window.createBuySupplyAccess = function ({ form, customer, run, clearAlert, show
       if (!/^\d{6}$/.test(pin.value)) return invalid(pin, "Enter all six digits of your PIN.");
       if (mode === "register") {
         const result = await signup("verify-signup-pin", { email: address, challenge: message.challenge, pin: pin.value });
+        if (result.account) {
+          customer.current = result.account;
+          customer.header();
+          return finishLogin(result.account);
+        }
         signupToken = result.signupToken;
       } else if (hosted()) {
         return login("/email-pin", { email: address, challenge: message.challenge, pin: pin.value });
