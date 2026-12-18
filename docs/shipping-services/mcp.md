@@ -24,11 +24,11 @@ Clients with a custom-header setting can send Authorization: Bearer <your local 
 
 | Tool | Purpose | Required scope |
 | --- | --- | --- |
-| shipping_get_services | List available accounts and discovered services with company filters | rates:read |
+| shipping_get_services | List only enabled, granted, configured accounts and enabled discovered services | rates:read |
 | shipping_verify_address | UPS street suggestions or ZIP city/state lookup with USPS fallback | addresses:verify |
 | shipping_calculate_rates | Compare estimates for packed parcels or an Echo freight handling group | rates:read |
 | shipping_get_quote | Read a current quote owned by this company | rates:read |
-| shipping_get_documentation | Published integration guide, calculation OpenAPI or MCP guide | rates:read |
+| shipping_get_documentation | Integration, OpenAPI, MCP or section freight for class meanings and prerequisites | rates:read |
 
 All tools are declared read-only and return calculationOnly:true. Carrier calculations contact enabled upstream services and save short-lived quotes/audit metadata. Monetary values are integer USD cents. Internal carrier costs, pricing rules, account credentials and upstream booking identities are omitted. Tools are not available without their required key scope. Documentation resources are available to authenticated calculation/address keys.
 
@@ -58,6 +58,7 @@ Suggested prompt: “Verify this destination, show address suggestions for my re
 - dataplus-shipping://docs/integration
 - dataplus-shipping://docs/openapi
 - dataplus-shipping://docs/mcp
+- dataplus-shipping://docs/freight
 
 The public Swagger explorer remains at /shipping/api-docs and Postman downloads remain under /api/shipping-services/docs/. Those tools test REST calls; MCP clients initialize the MCP connection, list tools, then call them.
 
@@ -114,3 +115,11 @@ Company administrators can open Shipping Services > API keys > Actions > View AP
 ## ZIP estimates and Echo LTL
 
 shipping_calculate_rates accepts destinationMode:"zip" with to:{postalCode:"10118",country:"US"}. These preliminary estimates use connected USPS or Echo LTL; other providers return address_required. ZIP lookup must verify a supported US destination. A full_address_required tool error means the shopper must enter the full address. ZIP quotes are estimateOnly and never eligibleForCheckout or purchasable. Use full destination addresses for final checkout comparison. Echo additionally requires providers:["echosync"], freight class, pallets, actual total handling weight/dimensions and residential/liftgate choices. These tools never book freight. See the integration guide for the Django/Nuxt website flow.
+
+## Freight class reference and mapping
+
+Call shipping_get_documentation with {"section":"freight"}, or read dataplus-shipping://docs/freight. This structured reference lists all 18 class numbers, the 13 full-density tiers, the five item-specific classes, Echo prerequisites, measurement rules and product/category mapping guidance. It includes a merchant-side productProfileExample awaiting verification; do not pass those metadata fields directly to the rates API. The [human-readable freight guide](/api/shipping-services/docs/freight) and [reference JSON](/api/shipping-services/docs/freight-reference.json) are also available.
+
+Never guess an NMFC class from a category, product name or merchandise weight. Confirm the item, packaging and applicable contract; density is relevant only when that item follows the scale. Use approved product profiles before category suggestions. Split mixed-class handling groups instead of averaging classes. The published Echo workflow establishes no universal minimum dimensions or 150 lb minimum. The current adapter sends weight/class/pallets/accessorials, not dimensions. A successful quote is not physical carrier acceptance.
+
+shipping_get_services omits disabled carriers and services. Rates apply the same preferences across direct accounts and aggregators. Changing preferences invalidates saved quotes; obtain a new quote rather than reuse a disabled selection.

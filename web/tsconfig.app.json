@@ -11,6 +11,7 @@
       "@/*": ["./src/*"]
     },
     "allowArbitraryExtensions": true,
+    "resolveJsonModule": true,
     "skipLibCheck": true,
 
     /* Bundler mode */

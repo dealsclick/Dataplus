@@ -91,7 +91,7 @@ test('carrier filters apply across accounts, partial failures stay explicit, and
   return {status:{accountEnding:'PRIVATE-ACCOUNT'},rates:account.provider==='ups'?[{carrier:'UPS',service:'UPS Ground',amount:8,currency:'USD'}]:[{carrier:'ups',service:'UPS Ground via Veeqo',amount:7,currency:'USD'},{carrier:'FedEx',service:'FedEx Ground',amount:9,currency:'USD'}]};
  }};
  const service=createShippingService({store,carriers});
- const filtered=await service.calculate(customer,input(),'fixture');assert.equal(filtered.rates.length,1);assert.equal(filtered.rates[0].carrier,'FedEx');assert.equal(filtered.filteredServiceCount,2);
+ const filtered=await service.calculate(customer,input(),'fixture');assert.equal(filtered.rates.length,1);assert.equal(filtered.rates[0].carrier,'FedEx');assert.equal(filtered.filteredServiceCount,1);
  assert.ok(filtered.providers.every(p=>typeof p.status==='string'));assert.ok(!JSON.stringify(filtered).includes('PRIVATE-ACCOUNT'));assert.ok(!Object.hasOwn(filtered,'connectionFingerprint'));assert.ok(stored[0].connectionFingerprint);
  customer.settings={};customer.revision++;failed=true;
  const partial=await service.calculate(customer,input(),'fixture');assert.equal(partial.providers.find(p=>p.provider==='ups').status,'unavailable');assert.equal(partial.rates.length,2);assert.ok(!JSON.stringify(partial).includes('PRIVATE FAILURE'));
@@ -102,6 +102,8 @@ test('flat-rate packaging and letter-only USPS prices remain review-only for an 
  assert.match(eligibility({service:'USPS Priority Mail',raw:{rateIndicator:'FE'}},shipment),/matching branded/);
  assert.match(eligibility({service:'USPS Ground Advantage',raw:{processingCategory:'FLATS'}},shipment),/matching envelope/);
  assert.equal(eligibility({service:'USPS Priority Mail',raw:{rateIndicator:'FE'}},{...shipment,uspsOptions:{packaging:'FE'}}),'');
+ assert.match(eligibility({carrier:'USPS',service:'USPS Ground Advantage Machinable Cubic Soft Pack Tier 1',raw:{mailClass:'USPS_GROUND_ADVANTAGE'}},shipment),/soft-pack/);
+ assert.equal(eligibility({carrier:'USPS',service:'USPS Ground Advantage Machinable Cubic Non-Soft Pack Tier 3',raw:{mailClass:'USPS_GROUND_ADVANTAGE'}},shipment),'');
 });
 
 const connectionString=process.env.COMPANY_TEST_DATABASE_URL;

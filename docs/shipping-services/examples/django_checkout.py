@@ -89,6 +89,10 @@ def resolve_cart(request, cart_id, destination):
     ZIP estimates have no street address: do not infer tax or finalize an order.
     LTL groups must return authoritative freight class/pallets/accessorials;
     never guess their class from parcel weight or accept browser-supplied prices.
+    Resolve verified product/packaging profiles before category defaults; retain
+    NMFC item/subitem and verification source/date in the product system. Split
+    mixed-class handling groups. See /api/shipping-services/docs/freight and
+    freight-reference.json for all class meanings and an illustrative profile.
     """
     resolver = import_string(settings.DATAPLUS_CART_SHIPPING_RESOLVER)
     return resolver(request.user, cart_id, destination)

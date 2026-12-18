@@ -54,7 +54,7 @@ Display rates with eligibleForCheckout:true. Restricted content/presort/destinat
 
 Provider failures do not hide successful providers. A status of unavailable or an empty rates array means shipping could not be calculated; never interpret it as free shipping. Distinguish review_required from ready. Present a request-shipping-quote state when no checkout-eligible rate exists. Provider-specific availability and permissions still apply; Veeqo's API may omit carriers/services hidden in Veeqo itself.
 
-Customer carrier/service settings are applied server-side. Carrier filters apply across every account, so disabling UPS also removes UPS services returned through Veeqo. Account enable/disable controls remain independent of these filters. The Services tab learns the services returned to this customer after rate calculations. Customers can allow all returned services, disable individual services, or use a selected-service allowlist. New services are excluded automatically when selected-service mode is active. Missing/disabled connections are shown explicitly.
+Customer carrier/service settings are applied server-side. Carrier filters apply across every account, so disabling UPS also removes UPS services returned through Veeqo. Account enable/disable controls remain independent of these filters. The Services tab learns the services returned to this customer after rate calculations. Customers can allow all returned services, disable individual services, or use a selected-service allowlist. New services are excluded automatically when selected-service mode is active. Disabled direct accounts are omitted from provider results; disabled carrier services are also removed when returned through an aggregator. MCP discovery lists only enabled, granted, configured choices. The portal keeps disabled choices visible for management. Recalculate after changing preferences.
 
 ## Verify a saved quote before confirming the total
 
@@ -84,7 +84,13 @@ ZIP mode asks the enabled UPS account for city/state, then falls back to the ena
 
 ## Echo freight calculation
 
-Add freight with class and pallets; use one package representing the total handling group's packed weight/dimensions. Optional flags: residential, originResidential, originLiftgate and deliveryLiftgate. Example: {"class":"70","pallets":1,"residential":false,"deliveryLiftgate":true}. Class must be correctly assigned by the shipper. Freight accessorials affect the estimate. No freight booking occurs. V1 does not calculate truckload, international, customs, hazardous-material or multi-origin consolidated freight.
+Use one package representing the handling group's actual total packed weight/dimensions and provide freight.class and freight.pallets. Choose the confirmed NMFC class; there is no default class inferred from the product name or weight. Optional flags are residential, originResidential, originLiftgate and deliveryLiftgate. The current adapter sends weight, class, pallets, ZIPs, date and supported accessorials to Echo; dimensions are retained for packing/classification but are not sent in its rate payload. US ZIP+4 is normalized only for the outbound Echo rate request.
+
+The published workflow establishes no universal minimum dimensions or 150 lb minimum. Rates remain subject to carrier coverage, packaging, commodity and account requirements. Read the [Echo prerequisites and all 18 class meanings](/api/shipping-services/docs/freight), or fetch the [structured freight reference](/api/shipping-services/docs/freight-reference.json). The current full-density scale has 13 tiers; classes 77.5, 110, 150, 200 and 500 require item-specific guidance. Density ranges apply only when the verified NMFC item uses that scale.
+
+Store approved class, NMFC item/subitem, packed measurements and verification source/date per product or packaging variant in BuySupply's product system. Category defaults suggest a review; an approved product override takes priority. Django resolves that trusted profile before quoting. Separate mixed-class handling groups instead of averaging classes. The reference includes an illustrative metadata profile; it is not an extension of the rate request schema. MCP exposes the same information through shipping_get_documentation with section freight and dataplus-shipping://docs/freight.
+
+No freight booking occurs. V1 does not calculate truckload, international, customs, hazardous-material or multi-origin consolidated freight. Unsupported accessorials require a reviewed custom quote.
 
 ## Integration artifacts
 
@@ -213,3 +219,11 @@ The MCP connection tab contains Claude Code, Claude Desktop and Codex setup. Cla
 Open Services & rules and click any carrier, such as USPS, UPS or FedEx, to open its service popup. Every discovered carrier is included, including freight carriers returned by Echo. Services from Veeqo are mapped to their actual delivery carrier rather than mixed into a flat list. Each service shows its connection and an On/Off switch. Save services applies the preferences to this company only. The carrier-wide switch controls that carrier across connected accounts. Carrier accounts also have clickable names; Veeqo/Echo connections first show their returned carriers, then that carrier's own services. Connection-specific service changes preserve the other accounts' preferences. Existing service identifiers, eligibility rules, pricing and purchase permissions are unchanged.
 
 API keys opens on Active keys. Revoked access contains all previously revoked keys, including temporary verification entries, with creation/last-use metadata. Revoked secrets remain unavailable; this view preserves audit history without cluttering current API access.
+
+## Why USPS direct and Veeqo service lists differ
+
+The direct USPS Prices API exposes detailed rate/packaging variants, including cubic tiers, soft packs, single-piece and special-purpose mail. These are not all separate delivery services suitable for an ordinary checkout parcel. Veeqo uses its own service identifiers and may return one USPS Ground Advantage (1-70 lb) offering for the same package. Its API also excludes carriers/services hidden in Veeqo's Shipping settings. DataPlus cannot enable an offering that Veeqo does not return.
+
+Service switches remain source-specific: disabling one direct-USPS variant does not disable the Veeqo offering. Disable the USPS carrier to exclude USPS across all connected accounts. Discovered lists accumulate from actual quote results; their counts do not represent the complete carrier catalog or a count of unique mail classes. Keep packaging/content eligibility checks in place even for enabled options. Soft-pack rates require packaging measurements that a generic carton does not establish and remain review-only.
+
+References: [Veeqo rate API and its filtering rules](https://developers.veeqo.com/rate-shopping-api/operations/get-rates/), [USPS Domestic Prices API](https://developers.usps.com/domesticpricesv3), and [USPS Ground Advantage pricing and packaging standards](https://pe.usps.com/text/dmm300/283.htm).

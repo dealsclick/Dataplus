@@ -1,0 +1,201 @@
+{
+  "version": "2026-12-18",
+  "title": "Echo LTL and freight class reference",
+  "calculationOnly": true,
+  "densityUnit": "lb/ft3",
+  "classificationMeaning": "Freight class describes transportability, not a product category or a minimum shipment size. Confirm the current NMFC item, packaging and any carrier contract before selecting a class.",
+  "densityScale": "FCDC full-density scale, March 26, 2026 policies",
+  "densityFormula": "density = complete handling-unit weight in lb / (outside length x width x height in inches / 1728)",
+  "measurementNote": "Include pallet, packaging and overhang. For multiple handling units, calculate each unit and preserve its class; do not assume mixed products have one class.",
+  "classes": [
+    {
+      "value": "50",
+      "meaning": "50 or more lb/ft3",
+      "minimumDensity": 50,
+      "maximumDensity": null,
+      "fullDensityScale": true
+    },
+    {
+      "value": "55",
+      "meaning": "35 to under 50 lb/ft3",
+      "minimumDensity": 35,
+      "maximumDensity": 50,
+      "fullDensityScale": true
+    },
+    {
+      "value": "60",
+      "meaning": "30 to under 35 lb/ft3",
+      "minimumDensity": 30,
+      "maximumDensity": 35,
+      "fullDensityScale": true
+    },
+    {
+      "value": "65",
+      "meaning": "22.5 to under 30 lb/ft3",
+      "minimumDensity": 22.5,
+      "maximumDensity": 30,
+      "fullDensityScale": true
+    },
+    {
+      "value": "70",
+      "meaning": "15 to under 22.5 lb/ft3",
+      "minimumDensity": 15,
+      "maximumDensity": 22.5,
+      "fullDensityScale": true
+    },
+    {
+      "value": "77.5",
+      "meaning": "Item-specific NMFC class; not a full-density tier",
+      "minimumDensity": null,
+      "maximumDensity": null,
+      "fullDensityScale": false
+    },
+    {
+      "value": "85",
+      "meaning": "12 to under 15 lb/ft3",
+      "minimumDensity": 12,
+      "maximumDensity": 15,
+      "fullDensityScale": true
+    },
+    {
+      "value": "92.5",
+      "meaning": "10 to under 12 lb/ft3",
+      "minimumDensity": 10,
+      "maximumDensity": 12,
+      "fullDensityScale": true
+    },
+    {
+      "value": "100",
+      "meaning": "8 to under 10 lb/ft3",
+      "minimumDensity": 8,
+      "maximumDensity": 10,
+      "fullDensityScale": true
+    },
+    {
+      "value": "110",
+      "meaning": "Item-specific NMFC class; not a full-density tier",
+      "minimumDensity": null,
+      "maximumDensity": null,
+      "fullDensityScale": false
+    },
+    {
+      "value": "125",
+      "meaning": "6 to under 8 lb/ft3",
+      "minimumDensity": 6,
+      "maximumDensity": 8,
+      "fullDensityScale": true
+    },
+    {
+      "value": "150",
+      "meaning": "Item-specific NMFC class; not a full-density tier",
+      "minimumDensity": null,
+      "maximumDensity": null,
+      "fullDensityScale": false
+    },
+    {
+      "value": "175",
+      "meaning": "4 to under 6 lb/ft3",
+      "minimumDensity": 4,
+      "maximumDensity": 6,
+      "fullDensityScale": true
+    },
+    {
+      "value": "200",
+      "meaning": "Item-specific NMFC class; not a full-density tier",
+      "minimumDensity": null,
+      "maximumDensity": null,
+      "fullDensityScale": false
+    },
+    {
+      "value": "250",
+      "meaning": "2 to under 4 lb/ft3",
+      "minimumDensity": 2,
+      "maximumDensity": 4,
+      "fullDensityScale": true
+    },
+    {
+      "value": "300",
+      "meaning": "1 to under 2 lb/ft3",
+      "minimumDensity": 1,
+      "maximumDensity": 2,
+      "fullDensityScale": true
+    },
+    {
+      "value": "400",
+      "meaning": "Under 1 lb/ft3",
+      "minimumDensity": 0,
+      "maximumDensity": 1,
+      "fullDensityScale": true
+    },
+    {
+      "value": "500",
+      "meaning": "Item-specific NMFC class; not a full-density tier",
+      "minimumDensity": null,
+      "maximumDensity": null,
+      "fullDensityScale": false
+    }
+  ],
+  "densityQualification": "These ranges apply only when the applicable NMFC item uses the full-density scale. Handling, stowability, liability, commodity-specific provisions and contracts may change the class. This reference is not an NMFC item lookup or classification certification.",
+  "echoRequirements": [
+    "Enabled company Echo Shipper connection and its granted account access.",
+    "Supported origin/destination ZIPs. DataPlus sends the first five digits of a valid US ZIP+4 to Echo rate requests while retaining the complete address.",
+    "Valid pickup date, actual total weight in pounds, confirmed freight class and pallet count. Current DataPlus LTL input accepts one handling group, 1-12 pallets and positive measurements up to 10000 per field; these are application validation limits, not a promise of carrier acceptance.",
+    "Actual pickup/delivery location types and all required residential or liftgate services. Unsupported needs such as inside delivery, limited-access sites, appointment service, hazmat or temperature control need a reviewed custom quote; do not omit them to get a price.",
+    "The current Echo rates adapter transmits ZIPs, date, weight, class, pallets and supported accessorials. Dimensions are retained by DataPlus for packing/classification but are not transmitted by that rate endpoint adapter.",
+    "No universal minimum dimensions or 150-lb minimum is established by the published Echo rate workflow. A successful rate does not certify that a carrier accepts the eventual shipment."
+  ],
+  "productMapping": [
+    "Store a verified freight class as a string, NMFC item/subitem, classification basis, packed weight/dimensions/units and verification date/source per product or packaging variant.",
+    "A category default is a review suggestion. Apply an approved product override first; never infer a class solely from a category name or merchandise weight.",
+    "Re-evaluate when packaging, pallet build, dimensions or commodity provisions change. Use density only for items verified to follow that scale.",
+    "The current request has one freight.class for one handling group. Separate mixed-class groups or obtain carrier-approved grouping; do not average classes or silently use the lowest one."
+  ],
+  "sources": [
+    {
+      "title": "NMFTA FCDC policies: full-density scale and classification factors",
+      "url": "https://nmfta.org/wp-content/media/2026/03/FCDC-Procedures-3.9.26-Final.pdf"
+    },
+    {
+      "title": "NMFTA handling, stowability and liability guidance",
+      "url": "https://help.nmfta.org/hc/en-us/articles/38932183855387-NMFC-Changes-FAQ-How-do-you-define-no-handling-stowability-and-liability-issues-What-are-your-criteria-for-each"
+    },
+    {
+      "title": "NMFTA handling-unit density calculator",
+      "url": "https://nmfta.org/standards/classification/packaging/ltl-freight-density-calculator/"
+    },
+    {
+      "title": "Echo Shipper rate workflow",
+      "url": "https://echo-api.redocly.app/shipper-api/overview"
+    },
+    {
+      "title": "Echo Shipper authentication and shipment requirements",
+      "url": "https://echo-api.redocly.app/shipper-api/introduction"
+    },
+    {
+      "title": "Echo public instant LTL quote information",
+      "url": "https://www.echo.com/shippers/get-a-quote/"
+    }
+  ],
+  "productProfileExample": {
+    "description": "Illustrative merchant-side metadata, not fields accepted by the rates API. Complete and approve the classification before quoting.",
+    "productId": "your-product-or-packaging-variant",
+    "freightClass": null,
+    "nmfcItem": null,
+    "nmfcSubitem": null,
+    "classificationBasis": null,
+    "usesFullDensityScale": null,
+    "packedHandlingUnit": {
+      "weight": null,
+      "weightUnit": "lb",
+      "length": null,
+      "width": null,
+      "height": null,
+      "dimensionUnit": "in"
+    },
+    "verification": {
+      "status": "review_required",
+      "verifiedAt": null,
+      "source": null
+    }
+  }
+}

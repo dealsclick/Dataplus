@@ -20,7 +20,7 @@ async function fixture(t){
 test('MCP initializes the official stateless transport and exposes only calculation tools/resources',async t=>{
  const f=await fixture(t),init=await f.rpc('initialize',{protocolVersion:'2026-07-28',capabilities:{},clientInfo:{name:'fixture',version:'1'}});assert.equal(init.status,200);assert.equal(init.body.result.protocolVersion,'2025-11-25');assert.equal(init.headers.get('mcp-session-id'),null);assert.match(init.headers.get('cache-control'),/no-store/);
  const list=await f.rpc('tools/list');assert.equal(list.status,200);assert.deepEqual(list.body.result.tools.map(value=>value.name).sort(),['shipping_calculate_rates','shipping_get_documentation','shipping_get_quote','shipping_get_services','shipping_verify_address']);for(const tool of list.body.result.tools){assert.equal(tool.annotations.readOnlyHint,true);assert.equal(tool.annotations.destructiveHint,false);assert.ok(!/purchase|payment|booking|set_password/.test(tool.name));}
- const resources=await f.rpc('resources/list');assert.equal(resources.body.result.resources.length,3);
+ const resources=await f.rpc('resources/list');assert.equal(resources.body.result.resources.length,4);
  const read=await f.rpc('resources/read',{uri:'dataplus-shipping://docs/mcp'});assert.ok(read.body.result.contents[0].text.includes('bearer_token_env_var'));
  const injected=await f.rpc('resources/read',{uri:'file:///etc/passwd'});assert.ok(injected.body.error);
 });
@@ -39,8 +39,8 @@ test('MCP applies existing request schemas and binds rates/address/service calls
  for(const extra of [{customerId:'b'},{confirmPurchase:true},{packages:Array.from({length:11},()=>rate.packages[0])}]){const bad=await f.rpc('tools/call',{name:'shipping_calculate_rates',arguments:{...rate,...extra}});assert.ok(bad.body.error || bad.body.result.isError);}
  assert.equal(f.calls.length,1);
  const address=await f.rpc('tools/call',{name:'shipping_verify_address',arguments:{mode:'zip',postalCode:'10118',country:'US'}});assert.equal(address.body.result.structuredContent.candidates[0].state,'NY');assert.ok(f.limits.some(value=>value.bucket==='addresses:a' && value.maximum===120));
- const services=await f.rpc('tools/call',{name:'shipping_get_services',arguments:{}});assert.equal(services.body.result.structuredContent.services[0].enabled,false);assert.ok(!JSON.stringify(services.body).includes('DO-NOT-EXPOSE'));
- f.customers.a.settings={serviceMode:'selected',enabledServices:['ups:'+'a'.repeat(24)],disabledServices:['ups:'+'a'.repeat(24)]};const excluded=await f.rpc('tools/call',{name:'shipping_get_services',arguments:{}});assert.equal(excluded.body.result.structuredContent.services[0].enabled,false);
+ const services=await f.rpc('tools/call',{name:'shipping_get_services',arguments:{}});assert.equal(services.body.result.structuredContent.services.length,0);assert.ok(!JSON.stringify(services.body).includes('DO-NOT-EXPOSE'));
+ f.customers.a.settings={serviceMode:'selected',enabledServices:['ups:'+'a'.repeat(24)],disabledServices:['ups:'+'a'.repeat(24)]};const excluded=await f.rpc('tools/call',{name:'shipping_get_services',arguments:{}});assert.equal(excluded.body.result.structuredContent.services.length,0);
  f.customers.a.settings={};const enabled=await f.rpc('tools/call',{name:'shipping_get_services',arguments:{}});assert.equal(enabled.body.result.structuredContent.services[0].enabled,true);
  const unknown=await f.rpc('tools/call',{name:'purchase_label',arguments:{}});assert.ok(unknown.body.error || unknown.body.result.isError);
  assert.ok(f.limits.every(value=>value.bucket==='api:a' || value.bucket==='addresses:a'));assert.ok(!JSON.stringify(f.events).includes('10118'));assert.ok(f.events.every(value=>value.actor==='mcp:key-a'));
