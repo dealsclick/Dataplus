@@ -11,7 +11,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Badge } from "@/components/ui/badge"
 
 export type Address = { name?: string; company?: string; line1: string; line2?: string; city: string; state: string; postalCode: string; country?: string; phone?: string; email?: string }
-export type Settings = { defaultFrom?: Address; serviceMode: string; enabledServices: string[]; disabledServices: string[]; disabledCarriers: string[]; quoteTtlMinutes: number; handlingMinor: number }
+export type Settings = { defaultFrom?: Address; serviceMode: string; enabledServices: string[]; disabledServices: string[]; disabledCarriers: string[]; disabledServiceFamilies: string[]; packing?: import('./shipping-packing-settings').PackingPolicy; quoteTtlMinutes: number; handlingMinor: number }
 export type Customer = { id: string; name: string; slug: string; active: boolean; sharedProviders: string[]; revision: number; settings: Partial<Settings> }
 export type PortalUser = { id: string; username: string; role: string; active?: boolean; passwordChangeRequired?: boolean; passwordChangeDeadline?: string }
 export type Account = { provider: string; name: string; source: string; enabled: boolean; configured: boolean; allowed: boolean; sharedAvailable: boolean; revision: number; environment: string; configuredFields?: Record<string, boolean> }
@@ -21,7 +21,7 @@ export type Release = { id?: string; version: string; title: string; notes: stri
 export type Document = { version: string; documentation: string }
 export const names: Record<string, string> = { ups: "UPS", usps: "USPS", veeqo: "Veeqo", echosync: "Echo Freight", fedex: "FedEx" }
 export const emptyAddress = (): Address => ({ name: "", company: "", line1: "", line2: "", city: "", state: "", postalCode: "", country: "US" })
-export const settingsValue = (input: Partial<Settings> = {}): Settings => ({ serviceMode: "all", enabledServices: [], disabledServices: [], disabledCarriers: [], quoteTtlMinutes: 10, ...input, handlingMinor: 0 })
+export const settingsValue = (input: Partial<Settings> = {}): Settings => ({ serviceMode: "all", enabledServices: [], disabledServices: [], disabledCarriers: [], disabledServiceFamilies: [], quoteTtlMinutes: 10, ...input, handlingMinor: 0 })
 export const carrierKey = (value: string) => { const key = value.toLowerCase().replace(/[^a-z0-9 ._-]/g, "").trim(); return /^ups\b|united parcel/.test(key) ? "ups" : /^usps\b|united states postal/.test(key) ? "usps" : /fedex|federal express/.test(key) ? "fedex" : key }
 export const money = (value: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(value / 100)
 export const errorText = (error: unknown) => error instanceof Error ? error.message : "The request could not be completed."

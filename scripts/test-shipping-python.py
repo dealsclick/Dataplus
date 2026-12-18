@@ -33,6 +33,15 @@ class ShippingClientTests(unittest.TestCase):
         self.assertEqual(json.loads(request.data), {"packages": [{"weight": 1}]})
         self.assertEqual(result["rates"][0]["amountMinor"], 850)
 
+    def test_item_and_prepared_planning_use_the_fixed_read_only_path(self):
+        client = self.client({"calculationOnly": True, "shippingPrice": {"amountMinor": 900, "currency": "USD"}})
+        payload = {"items": [{"quantity": 2, "weight": 1}], "options": [{"shipments": []}]}
+        result = client.plan(payload)
+        request = client.opener.open.call_args.args[0]
+        self.assertTrue(request.full_url.endswith("/rates/plan"))
+        self.assertEqual(json.loads(request.data), payload)
+        self.assertEqual(result["shippingPrice"]["amountMinor"], 900)
+
     def test_insecure_remote_urls_and_url_credentials_are_rejected(self):
         for url in ["http://example.com/api", "https://user:secret@example.com/api", "https://example.com/api?token=secret"]:
             with self.assertRaises(ValueError):
