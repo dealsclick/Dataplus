@@ -18,7 +18,7 @@ export function shippingExplorerRequest(request: SwaggerRequest): SwaggerRequest
  const base = "/api/shipping-services/"
  const safeGet = [base + "docs/openapi.json", base + "docs/labels-openapi.json", base + "v1/labels"].includes(url.pathname)
   || /^\/api\/shipping-services\/v1\/(?:quotes\/[a-f0-9-]{36}|labels\/[a-f0-9-]{36}(?:\/file)?)$/i.test(url.pathname)
- const safePost = [base + "v1/rates", base + "v1/addresses/verify"].includes(url.pathname)
+ const safePost = [base + "v1/rates", base + "v1/addresses/verify"].includes(url.pathname) || /^\/api\/shipping-services\/v1\/quotes\/[a-f0-9-]{36}\/tax$/i.test(url.pathname)
  if (url.origin !== window.location.origin || url.username || url.password || url.search || !(method === "GET" && safeGet || method === "POST" && safePost)) {
   throw new Error("Use the DataPlus calculation or saved-label endpoints shown here. Buy labels through the portal’s purchase review.")
  }

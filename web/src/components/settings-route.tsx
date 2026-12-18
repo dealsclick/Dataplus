@@ -24,6 +24,7 @@ import { settingsTabItems } from "./settings-navigation"
 import { UserCompanyAccess } from "./user-company-access"
 import { SuperuserActivity } from "./superuser-activity"
 import { CarrierProviderSettings } from "./carrier-provider-settings"
+import { NativeTaxJarSettings } from "./taxjar-settings"
 import { ShippingServicesAdmin } from "./shipping-services-admin"
 import { QuoteTermsSettings } from "./quote-terms-settings"
 import { api, dateLabel, numberLabel } from "../lib/client-api"
@@ -1263,6 +1264,7 @@ function SettingsPage({
             </CardContent>
           </Card>
         </TabsContent>
+        <TabsContent value="taxjar" className="min-w-0"><NativeTaxJarSettings /></TabsContent>
         <TabsContent value="shipping" className="grid min-w-0 max-w-full gap-4 overflow-x-clip">
           <CarrierProviderSettings canManage={canManageCarrierCredentials} />
         </TabsContent>
