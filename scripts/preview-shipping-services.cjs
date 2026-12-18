@@ -1,0 +1,50 @@
+// Isolated local browser verification. Requires a disposable local test database.
+// No live carrier or production credentials are used by this fixture.
+const http=require('node:http'),fs=require('node:fs'),path=require('node:path');
+const {Pool}=require('pg');
+const {createShippingServiceStore}=require('../lib/shipping-services-store');
+const {createShippingCarriers}=require('../lib/shipping-services-carriers');
+const {createShippingService,normalizeSettings}=require('../lib/shipping-services');
+const {createShippingDocuments}=require('../lib/shipping-services-docs');
+const {createShippingServicesHttp}=require('../lib/shipping-services-http');
+async function main(){
+ const url=new URL(process.env.COMPANY_TEST_DATABASE_URL || '');
+ if(!['localhost','127.0.0.1','postgres','dataplus-postgres'].includes(url.hostname) || !url.pathname.endsWith('_company_test'))throw new Error('Use a local _company_test database.');
+ const schema='shipping_preview_'+Date.now(),admin=new Pool({connectionString:url.toString()});await admin.query('CREATE SCHEMA '+schema);
+ const pool=new Pool({connectionString:url.toString(),options:'-c search_path='+schema});
+ const store=createShippingServiceStore({getPool:()=>pool,env:{DATAPLUS_CREDENTIALS_ENCRYPTION_KEY:'22'.repeat(32)}});
+ const from={name:'Preview shipping desk',line1:'388 South Ave',line2:'',city:'Staten Island',state:'NY',postalCode:'10303',country:'US'};
+ const customer=await store.createCustomer({name:'BuySupply preview',slug:'buysupply',sharedProviders:['ups','usps','veeqo','echosync','fedex']},'fixture-operator');
+ await store.createCustomer({name:'Other company preview',slug:'other-company',sharedProviders:[]},'fixture-operator');
+ await store.saveSettings(customer.id,normalizeSettings({defaultFrom:from}),customer.revision,'fixture-operator');
+ const invitation=await store.invite(customer.id,{username:'preview@buysupply.test',role:'admin'},'fixture-operator');await store.acceptInvite({token:invitation.token,password:'Shipping-Preview-Only-123'});
+ await store.saveAccount(customer.id,'ups',{source:'shared',enabled:true,credentials:{clientId:'own-preview',clientSecret:'own-preview-secret',accountNumber:'OWN123'},revision:0},'fixture-operator');
+ const shared={ups:{clientId:'shared-preview',clientSecret:'fixture',accountNumber:'SHARED'},usps:{clientId:'fixture',clientSecret:'fixture'},veeqo:{apiKey:'fixture'},echosync:{shipperUsername:'fixture',shipperApiKey:'fixture'},fedex:{clientId:'fixture',clientSecret:'fixture',accountNumber:'123456789'}};
+ const ups={config:(_env,runtime)=>({configured:Boolean(runtime.clientId && runtime.clientSecret && runtime.accountNumber)}),shopRates:async(input,_env,runtime)=>({rates:[{carrier:'UPS',service:'UPS Ground',serviceCode:'03',amount:runtime.clientId.startsWith('own')?7.2:8.5,currency:'USD'},{carrier:'UPS',service:'UPS 2nd Day Air',serviceCode:'02',amount:15.2,currency:'USD'}]}),validateAddress:async a=>({candidates:[{...a,line1:a.line1.toUpperCase(),city:a.postalCode.startsWith('10303')?'STATEN ISLAND':'NEW YORK',state:'NY',country:'US'}]}),cityStateLookup:async zip=>({candidates:[{line1:'',line2:'',city:zip.startsWith('10303')?'STATEN ISLAND':'NEW YORK',state:'NY',postalCode:zip.slice(0,5),country:'US'}]})};
+ const usps={config:(_env,runtime)=>({configured:Boolean(runtime.clientId && runtime.clientSecret)}),shopRates:async()=>({rates:[{carrier:'USPS',service:'USPS Ground Advantage',amount:6.1,currency:'USD'},{carrier:'USPS',service:'USPS Media Mail',amount:4,currency:'USD'},...Array.from({length:12},(_,i)=>({carrier:'USPS',service:'USPS Priority Mail sample '+(i+1),amount:9+i/2,currency:'USD'}))]})};
+ const fetchImpl=async url=>{if(url!=='https://api.veeqo.com/shipping/api/v1/rates')throw new Error('Fixture refuses unexpected endpoint.');return new Response(JSON.stringify({quotes:[{rate_id:'fixture-vq',remote_shipment_id:'fixture',carrier:'FedEx',service_name:'FedEx Ground via Veeqo',total_charge:{value:7.5,unit:'USD'}}]}),{headers:{'content-type':'application/json'}});};
+ const carriers=createShippingCarriers({store,sharedCredentials:async()=>shared,ups,usps,fetchImpl,echo:{quoteLtl:async()=>({Rates:[{CarrierName:'Preview freight',CarrierSCAC:'PREV',TotalCharge:150,CarrierTransitDays:2}]})},fedex:{quote:async()=>({rates:[{carrier:'FedEx',service:'FedEx Ground',serviceCode:'FEDEX_GROUND',amount:9.11,currency:'USD'}]})}});
+ const service=createShippingService({store,carriers}),documents=createShippingDocuments(store),operator={id:'fixture-operator',name:'Shipping service preview operator',username:'preview.operator',isMasterAdmin:true,status:'active'};
+ const handler=createShippingServicesHttp({store,service,carriers,documents,env:{NODE_ENV:'test'},getStaffUser:async()=>operator});
+ const root=path.resolve(__dirname,'../web/dist');
+ const send=(res,code,value)=>{res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(value));};
+ const projection={version:'shipping-preview',versions:{systemSettings:'1'},vendors:[],vendorDetails:[],brands:[],warehouses:[],connections:[],systemSettings:{organizationName:'DataPlus preview',systemUsers:[operator]},connectorState:{}};
+ const server=http.createServer(async(req,res)=>{
+  const url=new URL(req.url,'http://'+req.headers.host);
+  try{
+   if(await handler(req,res,url))return;
+   if(url.pathname==='/api/auth/session')return send(res,200,{authenticated:true,user:operator,permissionAreas:[]});
+   if(url.pathname==='/api/organization')return send(res,200,{initialized:false,tenants:[],companies:[],selection:null});
+   if(url.pathname.startsWith('/api/app/'))return send(res,200,{...projection,workerStatus:{online:false},summary:{}});
+   if(url.pathname==='/api/mentions')return send(res,200,{mentions:[],unreadCount:0});
+   if(url.pathname==='/api/notifications')return send(res,200,{notifications:[],unreadCount:0});
+   if(url.pathname.startsWith('/api/'))return send(res,req.method==='GET'?404:200,{error:'Not used in isolated preview'});
+   const filename=url.pathname.startsWith('/assets/')?path.join(root,'assets',path.basename(url.pathname)):path.join(root,'index.html');
+   res.writeHead(200,{'Content-Type':filename.endsWith('.js')?'text/javascript':filename.endsWith('.css')?'text/css':filename.endsWith('.woff2')?'font/woff2':'text/html'});fs.createReadStream(filename).pipe(res);
+  }catch(error){send(res,500,{error:error.message});}
+ });
+ await new Promise(resolve=>server.listen(5199,'0.0.0.0',resolve));
+ console.log('Isolated Shipping Services preview: http://localhost:5199/shipping');console.log('Fixture login: buysupply / preview@buysupply.test / Shipping-Preview-Only-123');
+ const stop=()=>server.close(async()=>{await pool.end();await admin.query('DROP SCHEMA '+schema+' CASCADE');await admin.end();process.exit(0);});process.on('SIGTERM',stop);process.on('SIGINT',stop);
+}
+main().catch(error=>{console.error(error.message);process.exitCode=1;});

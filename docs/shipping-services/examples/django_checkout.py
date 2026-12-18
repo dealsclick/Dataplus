@@ -1,0 +1,141 @@
+"""DRF integration recipe. Copy into your checkout app and wire the cart resolver.
+
+1. Copy DataPlusShipping into a private backend integrations module; adjust import.
+2. Move ShippingCalculation into checkout/models.py; create/apply its migration.
+3. Set DATAPLUS_CART_SHIPPING_RESOLVER to your dotted function. It must enforce
+   customer approval/cart ownership and return {cart_revision, from, packages}.
+4. Route ShippingQuotesView and ShippingSelectionView under the storefront API.
+5. Keep the project's existing storefront token authentication on these views.
+"""
+from datetime import datetime
+from django.conf import settings
+from django.db import models, transaction
+from django.utils import timezone
+from django.utils.module_loading import import_string
+from rest_framework import serializers, status
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+from drf_spectacular.utils import extend_schema, OpenApiTypes
+from .dataplus_shipping import DataPlusShipping, ShippingApiError
+
+
+class ShippingCalculation(models.Model):
+    owner_key = models.CharField(max_length=200)
+    cart_key = models.CharField(max_length=200)
+    cart_revision = models.CharField(max_length=200)
+    quote_id = models.UUIDField(unique=True)
+    destination = models.JSONField()
+    response = models.JSONField()
+    expires_at = models.DateTimeField()
+    selected_rate_id = models.UUIDField(null=True)
+    amount_minor = models.PositiveBigIntegerField(null=True)
+
+    class Meta:
+        app_label = "checkout"  # Replace with the installed checkout app label.
+        indexes = [models.Index(fields=["owner_key", "cart_key"])]
+
+
+class DestinationSerializer(serializers.Serializer):
+    line1 = serializers.CharField(max_length=160)
+    line2 = serializers.CharField(max_length=160, allow_blank=True, required=False)
+    city = serializers.CharField(max_length=160)
+    state = serializers.CharField(max_length=2)
+    postalCode = serializers.RegexField(r"^\d{5}(?:-\d{4})?$")
+    country = serializers.ChoiceField(choices=["US"], default="US")
+
+
+class QuoteRequestSerializer(serializers.Serializer):
+    cart_id = serializers.CharField(max_length=200)
+    destination = DestinationSerializer()
+
+
+class SelectionSerializer(serializers.Serializer):
+    cart_id = serializers.CharField(max_length=200)
+    quote_id = serializers.UUIDField()
+    rate_id = serializers.UUIDField()
+    destination = DestinationSerializer()
+
+
+def resolve_cart(request, cart_id, destination):
+    """The project resolver uses MongoDB/cart data, never browser measurements.
+
+    It must reject unapproved customers and carts not owned by request.user.
+    cart_revision must change with items, quantities, origins or packed cartons.
+    Multiple origins require a separate calculation for each shipment group.
+    """
+    resolver = import_string(settings.DATAPLUS_CART_SHIPPING_RESOLVER)
+    return resolver(request.user, cart_id, destination)
+
+
+def shipping_error(error):
+    code = error.status if error.status in {400, 409, 410, 429} else 503
+    return Response({"error": str(error), "request_id": error.request_id}, status=code)
+
+
+class ShippingQuotesView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(request=QuoteRequestSerializer, responses={200: OpenApiTypes.OBJECT})
+    def post(self, request):
+        serializer = QuoteRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        values = serializer.validated_data
+        cart = resolve_cart(request, values["cart_id"], values["destination"])
+        try:
+            quote = DataPlusShipping().rates({
+                "from": cart["from"], "to": values["destination"],
+                "packages": cart["packages"], "reference": values["cart_id"][:80],
+                **({"freight": cart["freight"]} if cart.get("freight") else {}),
+            })
+        except ShippingApiError as error:
+            return shipping_error(error)
+        ShippingCalculation.objects.create(
+            owner_key=str(request.user.pk), cart_key=values["cart_id"],
+            cart_revision=str(cart["cart_revision"]), quote_id=quote["quoteId"],
+            destination=values["destination"], response=quote,
+            expires_at=datetime.fromisoformat(quote["expiresAt"].replace("Z", "+00:00")),
+        )
+        return Response(quote)
+
+
+class ShippingSelectionView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(request=SelectionSerializer, responses={200: OpenApiTypes.OBJECT})
+    def post(self, request):
+        serializer = SelectionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        values = serializer.validated_data
+        cart = resolve_cart(request, values["cart_id"], values["destination"])
+        saved = ShippingCalculation.objects.filter(
+            owner_key=str(request.user.pk), cart_key=values["cart_id"],
+            quote_id=values["quote_id"],
+        ).first()
+        if not saved or saved.destination != values["destination"] or (
+            saved.cart_revision != str(cart["cart_revision"]) or saved.expires_at <= timezone.now()
+        ):
+            return Response({"error": "Cart or quote changed. Recalculate shipping."}, status=409)
+        try:
+            current = DataPlusShipping().quote(str(saved.quote_id))
+        except ShippingApiError as error:
+            return shipping_error(error)
+        selected = next((rate for rate in current["rates"]
+                         if rate["id"] == str(values["rate_id"]) and rate["eligibleForCheckout"]), None)
+        if not selected:
+            return Response({"error": "Choose a current checkout-eligible rate."}, status=409)
+        # Your checkout must lock/check its cart revision atomically at final order
+        # confirmation. ShippingSelectionView alone does not freeze the cart.
+        with transaction.atomic():
+            saved = ShippingCalculation.objects.select_for_update().get(pk=saved.pk)
+            saved.selected_rate_id = values["rate_id"]
+            saved.amount_minor = selected["amountMinor"]
+            saved.save(update_fields=["selected_rate_id", "amount_minor"])
+        return Response({"quote_id": str(saved.quote_id), "rate_id": str(saved.selected_rate_id),
+                         "amount_minor": saved.amount_minor, "currency": "USD"})
+
+# urls.py:
+# path("api/v1/checkout/shipping-quotes/", ShippingQuotesView.as_view()),
+# path("api/v1/checkout/shipping-selection/", ShippingSelectionView.as_view()),
+# Configure Django's existing storefront CORS allowlist for Nuxt's domain.
+# The service credential remains on Django; no DataPlus browser CORS is needed.

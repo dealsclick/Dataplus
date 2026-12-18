@@ -64,6 +64,8 @@ export { channelFilterLabel,marketplaceChannelKey } from "./lib/catalog-channel-
 export type { MarketplaceChannelKey } from "./lib/catalog-channel-utils"
 export { api,dateLabel,moneyLabel,numberLabel } from "./lib/client-api"
 
+const ShippingServicesAdmin = lazy(() => import("./components/shipping-services-admin").then(module => ({ default: module.ShippingServicesAdmin })))
+const ShippingServicesPortal = lazy(() => import("./components/shipping-services-portal").then(module => ({ default: module.ShippingServicesPortal })))
 const ShippingLabelsPage = lazy(() => import("./components/shipping-labels-page").then((module) => ({ default: module.ShippingLabelsPage })))
 const AccountingPage = lazy(() => import("./components/accounting-page").then((module) => ({ default: module.AccountingPage })))
 const CompaniesSettings = lazy(() => import("./components/companies-settings").then((module) => ({ default: module.CompaniesSettings })))
@@ -2331,13 +2333,13 @@ function WarehouseApkInstallMenuItem() {
   </DropdownMenuItem>
 }
 
-function App({ companySettings = false, orderTools = false }: { companySettings?: boolean; orderTools?: boolean }) {
+function App({ companySettings = false, orderTools = false, shippingServicesSettings = false }: { companySettings?: boolean; orderTools?: boolean; shippingServicesSettings?: boolean }) {
   const warehouseMobile = window.location.pathname === "/warehouse/mobile" || window.location.pathname.startsWith("/warehouse/mobile/")
   const { resolvedTheme, setTheme } = useTheme()
   const [colorblindMode, setColorblindMode] = useState(() => window.localStorage.getItem("dataplus:color-vision") === "colorblind")
   const [view, setView] = useState<AppView>(() => viewFromPath(window.location.pathname))
   const labelsOnly = view === "shipping-labels"
-  const companyOnly = companySettings || orderTools || warehouseMobile || labelsOnly
+  const companyOnly = companySettings || orderTools || warehouseMobile || labelsOnly || shippingServicesSettings
   const [state, setState] = useState<LiteState>({})
   const [auth, setAuth] = useState<AuthSession>({})
   const [authLoading, setAuthLoading] = useState(true)
@@ -2578,7 +2580,7 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
   }
 
   async function refreshData({ quiet = false } = {}) {
-    if (companySettings || orderTools || labelsOnly) { setLoading(false); return }
+    if (companySettings || orderTools || labelsOnly || shippingServicesSettings) { setLoading(false); return }
     if (quiet && (document.hidden || workspaceRefreshPendingRef.current)) return
     // Order details own their data lifecycle. Loading the global shell state here
     // competes with the order query and repeats every minute without feeding this page.
@@ -2833,16 +2835,16 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
 
   useEffect(() => {
     if (!auth.authenticated) return
-    if (companySettings || orderTools || labelsOnly) { setLoading(false); return }
+    if (companySettings || orderTools || labelsOnly || shippingServicesSettings) { setLoading(false); return }
     refreshData()
     // Poll only the compact version/health summary. Changed references reload
     // independently, while operational pages continue to own their data.
     const timer = window.setInterval(() => { void refreshAppSummary() }, 30_000)
     return () => window.clearInterval(timer)
-  }, [auth.authenticated, companySettings, orderTools, labelsOnly])
+  }, [auth.authenticated, companySettings, orderTools, labelsOnly, shippingServicesSettings])
 
   useEffect(() => {
-    if (!auth.authenticated || companySettings || orderTools || labelsOnly || !workspaceLoadedRef.current) return
+    if (!auth.authenticated || companySettings || orderTools || labelsOnly || shippingServicesSettings || !workspaceLoadedRef.current) return
     void loadWorkspaceReferences(view).catch((error) => {
       toast.error(error instanceof Error ? error.message : "Unable to load workspace references.")
     })
@@ -3334,7 +3336,7 @@ function App({ companySettings = false, orderTools = false }: { companySettings?
                 {view === "brands" && <BrandsPage vendors={state.vendors || []} onCreateBrand={createBrand} />}
                 {view === "brand-detail" && <BrandDetailPage vendors={state.vendors || []} onCreateBrand={createBrand} onSaveBrand={saveBrand} onBrandAction={runBrandAction} />}
                 {orderTools && <OrderImportsWorkspace/>}
-                {view === "settings" && (companySettings ? <CompaniesSettings/> :
+                {view === "settings" && (shippingServicesSettings ? <ShippingServicesAdmin canManage={Boolean(authUser.isMasterAdmin)} /> : companySettings ? <CompaniesSettings/> :
                   <SettingsPage
                     settings={state.systemSettings || {}}
                     workerStatus={workerStatus}
@@ -3414,8 +3416,12 @@ export function LoadingState({ label = "workspace" }: { label?: string } = {}) {
 }
 
 function DataPlusApp() {
+  const shippingPath = window.location.pathname.replace(/\/+$/, '');
+  if (shippingPath === '/shipping/admin') { window.location.replace('/settings?tab=shipping-services'); return null }
+  if (shippingPath === '/shipping' || shippingPath.startsWith('/shipping/')) return <Suspense fallback={<LoadingState label="Shipping Services" />}><ShippingServicesPortal /></Suspense>
   // A separate mount prevents legacy state and job polling in a company workspace.
   if (['/orders/tools', '/orders/imports'].includes(window.location.pathname.replace(/\/+$/, ''))) return <App orderTools />
+  if (shippingPath === '/settings' && new URLSearchParams(window.location.search).get('tab') === 'shipping-services') return <App shippingServicesSettings />
   if (window.location.pathname === '/organization') { window.location.replace('/settings?tab=companies'); return null }
   if (window.location.pathname.replace(/\/+$/, '') === '/settings' && new URLSearchParams(window.location.search).get('tab') === 'companies') return <App companySettings />
   return <App />

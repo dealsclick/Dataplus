@@ -331,6 +331,23 @@ const standaloneLabelsHttp = createStandaloneLabelsHttp({
   }
 });
 const carrierCredentials = createCarrierCredentials({ directory: DATA_DIR });
+const shippingServiceStore = require('./lib/shipping-services-store').createShippingServiceStore({ getPool: () => postgres.getPool() });
+const shippingServiceCarriers = require('./lib/shipping-services-carriers').createShippingCarriers({
+  store: shippingServiceStore,
+  async sharedCredentials() {
+    const settings = postgres.isPostgresEnabled() ? await postgres.readStateField('systemSettings') || {} : readSystemSettingsStore(dbCache.data?.systemSettings || {});
+    const veeqo = standaloneVeeqoConfig(settings);
+    const savedFedex = await shippingServiceStore.sharedFedex();
+    return { ups: carrierCredentials.getUps(), usps: carrierCredentials.getUsps(), echosync: carrierCredentials.getEchoSync(), veeqo: { apiKey: veeqo.apiKey, accessToken: veeqo.accessToken },
+      fedex: Object.keys(savedFedex).length ? savedFedex : { clientId: process.env.FEDEX_CLIENT_ID || '', clientSecret: process.env.FEDEX_CLIENT_SECRET || '', accountNumber: process.env.FEDEX_ACCOUNT_NUMBER || '', environment: process.env.FEDEX_ENVIRONMENT || 'production' } };
+  }
+});
+const shippingService = require('./lib/shipping-services').createShippingService({ store: shippingServiceStore, carriers: shippingServiceCarriers });
+const shippingServiceDocuments = require('./lib/shipping-services-docs').createShippingDocuments(shippingServiceStore);
+const shippingServicesHttp = require('./lib/shipping-services-http').createShippingServicesHttp({
+  store: shippingServiceStore, service: shippingService, carriers: shippingServiceCarriers, documents: shippingServiceDocuments,
+  async getStaffUser(req) { const settings = await readRuntimeSystemSettings(dbCache.data?.systemSettings || {}); return currentAuthUser(req, settings); }
+});
 const ECHOSYNC_WEBHOOK_FILE = path.join(DATA_DIR, "echosync-webhook-events.ndjson");
 const echoSyncWebhookIds = new Set();
 try {
@@ -61181,6 +61198,11 @@ async function verifiedWarehouseReceivingContext(auditId, authUser) {
 async function handleApi(req, res) {
   const url = new URL(req.url, `http://${req.headers.host}`);
   const parts = url.pathname.split("/").filter(Boolean);
+  // Dedicated customer authentication never enters staff/company/legacy operational handlers.
+  if (url.pathname === '/api/shipping-services' || url.pathname.startsWith('/api/shipping-services/')) {
+    if (url.pathname.startsWith('/api/shipping-services/admin')) await hydrateAuthSessionsStore();
+    if (await shippingServicesHttp(req, res, url)) return;
+  }
   await hydrateAuthSessionsStore();
 
   if (req.method === "POST" && url.pathname === "/api/webhooks/echosync") {

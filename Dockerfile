@@ -21,6 +21,7 @@ COPY public ./public
 COPY browser-extension ./browser-extension
 COPY scripts ./scripts
 COPY release-assets ./release-assets
+COPY docs/shipping-services ./docs/shipping-services
 COPY web ./web
 
 ARG SENTRY_ORG=buysupply

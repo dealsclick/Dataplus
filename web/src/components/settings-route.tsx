@@ -24,6 +24,7 @@ import { settingsTabItems } from "./settings-navigation"
 import { UserCompanyAccess } from "./user-company-access"
 import { SuperuserActivity } from "./superuser-activity"
 import { CarrierProviderSettings } from "./carrier-provider-settings"
+import { ShippingServicesAdmin } from "./shipping-services-admin"
 import { QuoteTermsSettings } from "./quote-terms-settings"
 import { api, dateLabel, numberLabel } from "../lib/client-api"
 import { loadAppReferences, updateAppReference } from "../lib/app-state"
@@ -1065,7 +1066,7 @@ function SettingsPage({
         eyebrow="Admin"
         title="System Settings"
         description="Operations, workers, catalog controls, integrations, and deployment history in compact tabs."
-        action={["releases", "superuser", "performance", "sales", "shipping"].includes(activeTab) ? undefined : editing ? (
+        action={["releases", "superuser", "performance", "sales", "shipping", "shipping-services"].includes(activeTab) ? undefined : editing ? (
           <div className="flex gap-2">
             <Button variant="outline" onClick={() => { setEditing(false); setDraft({}) }}>Cancel</Button>
             <Button onClick={save}>Save changes</Button>
@@ -1122,6 +1123,7 @@ function SettingsPage({
             <div className="rounded-md border bg-muted/30 p-3 text-sm text-muted-foreground">Resend uses <span className="font-mono">smtp.resend.com</span>, port <span className="font-mono">587</span>, and username <span className="font-mono">resend</span>. Add a verified sender email below, then save and send a test.</div>
           </CardContent>
         </Card>}
+        <TabsContent value="shipping-services" className="min-w-0 pt-4"><ShippingServicesAdmin canManage={Boolean(authUser.isMasterAdmin)} /></TabsContent>
         <TabsContent value="releases"><ReleaseHistorySettings active={activeTab === "releases"} /></TabsContent>
         {hasActivityAccess && <TabsContent value="superuser"><SuperuserActivity isSuperuser={authUser.isSuperuser === true} /></TabsContent>}
         <TabsContent value="performance" className="grid gap-4">
