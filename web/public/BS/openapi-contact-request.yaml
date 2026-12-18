@@ -1,0 +1,96 @@
+openapi: 3.1.0
+info:
+  title: BuySupply Contact Request API
+  version: 1.0.0
+  description: Contract for contact requests prepared by humans or AI-assisted browser workflows.
+servers:
+  - url: https://www.buysupply.com/api/v1
+paths:
+  /contact-requests/:
+    post:
+      operationId: createContactRequest
+      summary: Send a contact request to BuySupply
+      description: Creates a request only after the user has reviewed the information and explicitly consented to being contacted.
+      security: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: Client-generated key used to prevent accidental duplicate submissions.
+          schema:
+            type: string
+            maxLength: 128
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContactRequestInput'
+      responses:
+        '201':
+          description: Request accepted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContactRequestReceipt'
+        '400':
+          description: Invalid or incomplete request.
+        '429':
+          description: Submission rate limit exceeded.
+components:
+  schemas:
+    ContactRequestInput:
+      type: object
+      additionalProperties: false
+      required:
+        - full_name
+        - company
+        - email
+        - request_details
+        - contact_consent
+      properties:
+        full_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        company:
+          type: string
+          minLength: 1
+          maxLength: 160
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        phone:
+          type: string
+          maxLength: 40
+        industry:
+          type: string
+          maxLength: 120
+        preferred_contact:
+          type: string
+          enum: [email, phone, either]
+          default: email
+        request_details:
+          type: string
+          minLength: 1
+          maxLength: 3000
+        contact_consent:
+          type: boolean
+          const: true
+        source:
+          type: string
+          const: ai-information-page
+    ContactRequestReceipt:
+      type: object
+      required: [request_id, status, created_at]
+      properties:
+        request_id:
+          type: string
+          example: BS-CONTACT-10452
+        status:
+          type: string
+          enum: [received]
+        created_at:
+          type: string
+          format: date-time

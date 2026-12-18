@@ -353,6 +353,10 @@ const shippingServicesHttp = require('./lib/shipping-services-http').createShipp
   store: shippingServiceStore, service: shippingService, carriers: shippingServiceCarriers, documents: shippingServiceDocuments, commerce: shippingCommerceStore, labels: shippingCustomerLabels,
   async getStaffUser(req) { const settings = await readRuntimeSystemSettings(dbCache.data?.systemSettings || {}); return currentAuthUser(req, settings); }
 });
+const buySupplyPublicHttp = require('./lib/buysupply-public-http').createBuySupplyPublicHttp({
+  store: shippingServiceStore,
+  service: shippingService
+});
 const ECHOSYNC_WEBHOOK_FILE = path.join(DATA_DIR, "echosync-webhook-events.ndjson");
 const echoSyncWebhookIds = new Set();
 try {
@@ -22322,6 +22326,10 @@ function csvRecordsToText(records = []) {
 
 function serveStatic(req, res) {
   const url = new URL(req.url, `http://${req.headers.host}`);
+  if (url.pathname === "/BS") {
+    res.writeHead(308, { Location: `/BS/${url.search}`, "Cache-Control": "no-store, max-age=0" });
+    return res.end();
+  }
   const legacyRequest = url.pathname === "/legacy" || url.pathname.startsWith("/legacy/");
   if (legacyRequest) {
     const legacyPath = url.pathname.toLowerCase();
@@ -22347,6 +22355,11 @@ function serveStatic(req, res) {
   if (hasWebBuild && !filePath.startsWith(WEB_DIST_DIR)) return notFound(res);
   if (!hasWebBuild && !filePath.startsWith(PUBLIC_DIR)) return notFound(res);
 
+  if (fs.existsSync(filePath) && fs.statSync(filePath).isDirectory()) {
+    const directoryIndex = path.join(filePath, "index.html");
+    if (fs.existsSync(directoryIndex) && fs.statSync(directoryIndex).isFile()) filePath = directoryIndex;
+  }
+
   if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
     const publicFallback = publicFilePath.startsWith(PUBLIC_DIR) && fs.existsSync(publicFilePath) && !fs.statSync(publicFilePath).isDirectory();
     if (publicFallback) {
@@ -22367,6 +22380,11 @@ function serveStatic(req, res) {
     ".css": "text/css; charset=utf-8",
     ".js": "application/javascript; charset=utf-8",
     ".json": "application/json; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+    ".md": "text/markdown; charset=utf-8",
+    ".csv": "text/csv; charset=utf-8",
+    ".yaml": "application/yaml; charset=utf-8",
+    ".yml": "application/yaml; charset=utf-8",
     ".webmanifest": "application/manifest+json; charset=utf-8",
     ".svg": "image/svg+xml",
     ".png": "image/png",
@@ -61207,6 +61225,9 @@ async function handleApi(req, res) {
   if (url.pathname === '/api/shipping-services' || url.pathname.startsWith('/api/shipping-services/')) {
     if (url.pathname.startsWith('/api/shipping-services/admin')) await hydrateAuthSessionsStore();
     if (await shippingServicesHttp(req, res, url)) return;
+  }
+  if (url.pathname === '/api/bs/shipping/rates') {
+    if (await buySupplyPublicHttp(req, res, url)) return;
   }
   await hydrateAuthSessionsStore();
 

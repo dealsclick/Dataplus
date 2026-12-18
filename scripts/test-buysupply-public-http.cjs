@@ -1,0 +1,147 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const { PassThrough } = require("node:stream");
+const {
+  createBuySupplyPublicHttp,
+  normalizePublicQuote,
+  sameOrigin
+} = require("../lib/buysupply-public-http");
+const { planBuySupplyShipment } = require("../lib/buysupply-shipping-planner");
+
+function responseCapture() {
+  return {
+    statusCode: 0,
+    headers: {},
+    payload: "",
+    writeHead(statusCode, headers) {
+      this.statusCode = statusCode;
+      this.headers = headers;
+    },
+    end(value = "") {
+      this.payload += String(value);
+    }
+  };
+}
+
+async function request(handler, body, headers = {}) {
+  const req = new PassThrough();
+  req.method = "POST";
+  req.headers = {
+    host: "dataplusapp.duckdns.org",
+    origin: "https://dataplusapp.duckdns.org",
+    "content-type": "application/json",
+    ...headers
+  };
+  const res = responseCapture();
+  const pending = handler(req, res, new URL("https://dataplusapp.duckdns.org/api/bs/shipping/rates"));
+  req.end(JSON.stringify(body));
+  await pending;
+  return { res, payload: JSON.parse(res.payload) };
+}
+
+async function run() {
+  assert.equal(sameOrigin({ headers: { host: "dataplusapp.duckdns.org", origin: "https://dataplusapp.duckdns.org" } }), true);
+  assert.equal(sameOrigin({ headers: { host: "dataplusapp.duckdns.org", origin: "https://example.com" } }), false);
+
+  const normalized = normalizePublicQuote({
+    quoteId: "quote-1",
+    expiresAt: "2030-01-01T00:00:00.000Z",
+    rates: [
+      { id: "ground", carrier: "UPS", provider: "ups", service: "Ground", serviceKey: "ups:ground", amountMinor: 1295, currency: "USD", eligibleForCheckout: true },
+      { id: "review", carrier: "USPS", service: "Media Mail", amountMinor: 600, eligibleForCheckout: false }
+    ]
+  });
+  assert.equal(normalized.eligibleForCheckout, true);
+  assert.deepEqual(normalized.rates, [{
+    id: "ground",
+    provider: "UPS",
+    serviceName: "Ground",
+    serviceCode: "ups:ground",
+    amountCents: 1295,
+    currency: "USD",
+    deliveryDate: "",
+    transitDays: null,
+    guaranteed: false
+  }]);
+
+  const parcelPlan = await planBuySupplyShipment({
+    to: { line1: "350 5th Ave", city: "New York", state: "NY", postalCode: "10118", country: "US" },
+    items: [{ sku: "BUS103645TRV", qty: 2 }, { sku: "BUSB3224574GEC", qty: 1 }]
+  });
+  assert.equal(parcelPlan.mode, "parcel");
+  assert.equal(parcelPlan.request.packages.length, 2);
+  assert.equal(parcelPlan.request.freight, undefined);
+
+  const freightPlan = await planBuySupplyShipment({
+    to: { line1: "350 5th Ave", city: "New York", state: "NY", postalCode: "10118", country: "US" },
+    items: [{ sku: "BS-FRT-DEMO", qty: 1 }]
+  });
+  assert.equal(freightPlan.mode, "freight");
+  assert.deepEqual(freightPlan.request.providers, ["echosync"]);
+  assert.equal(freightPlan.request.freight.class, "70");
+
+  await assert.rejects(
+    () => planBuySupplyShipment({
+      to: { line1: "350 5th Ave", city: "New York", state: "NY", postalCode: "10118", country: "US" },
+      items: [{ sku: "UNKNOWN-SKU", qty: 1 }]
+    }),
+    (error) => error.statusCode === 422 && /not available/i.test(error.message)
+  );
+
+  const calls = [];
+  const handler = createBuySupplyPublicHttp({
+    env: { BUYSUPPLY_SHIPPING_API_KEY: "server-secret" },
+    store: {
+      async authenticateKey(value) {
+        assert.equal(value, "server-secret");
+        return { id: "key-1", scopes: ["rates:read"], customer: { id: "customer-1" } };
+      },
+      async limit(name, amount) {
+        calls.push({ name, amount });
+      }
+    },
+    service: {
+      async calculate(customer, input, actor) {
+        assert.equal(customer.id, "customer-1");
+        assert.equal(actor, "buysupply-checkout");
+        assert.equal(input.to.postalCode, "10303");
+        assert.equal(input.packages.length, 2);
+        assert.equal(input.items, undefined);
+        return {
+          quoteId: "quote-2",
+          expiresAt: "2030-01-01T00:00:00.000Z",
+          estimateOnly: false,
+          rates: [{ id: "priority", carrier: "USPS", service: "Priority Mail", serviceKey: "usps:priority", amountMinor: 1040, eligibleForCheckout: true }]
+        };
+      }
+    }
+  });
+  const { res, payload } = await request(handler, {
+    to: { line1: "388 South Ave", city: "Staten Island", state: "NY", postalCode: "10303", country: "US" },
+    items: [{ sku: "BUS103645TRV", qty: 2 }, { sku: "BUSB3224574GEC", qty: 1 }]
+  });
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.headers["Cache-Control"], "private, no-store");
+  assert.equal(payload.rates[0].amountCents, 1040);
+  assert.equal(payload.packages, undefined);
+  assert.equal(payload.freight, undefined);
+  assert.deepEqual(calls, [{ name: "buysupply-checkout:customer-1", amount: 60 }]);
+
+  const missingKey = createBuySupplyPublicHttp({
+    env: {},
+    store: { authenticateKey: async () => null, limit: async () => {} },
+    service: { calculate: async () => ({ rates: [] }) }
+  });
+  await assert.rejects(
+    () => request(missingKey, {}),
+    (error) => error.statusCode === 503 && /not configured/i.test(error.message)
+  );
+
+  console.log("BuySupply public hosting tests passed.");
+}
+
+run().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

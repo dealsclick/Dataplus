@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Request a Business Account | BuySupply.com</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="buysupply-mockup.css?v=account-field-width-2">
+  <script src="vendor/lucide.min.js" defer></script>
+  <script src="buysupply-mockup.js?v=account-field-width-2" defer></script>
+</head>
+<body data-page="create-account">
+  <div class="top-strip">
+    <div class="shell strip-inner">
+      <span>Welcome to BuySupply.com</span>
+      <span>Net terms available for approved accounts</span>
+      <nav class="utility-links" aria-label="Quick links">
+        <a href="quick-order.html">Bulk Order</a>
+        <a href="help-me-source.html">Help Me Source</a>
+        <a href="tel:6462132345">646.213.2345</a>
+        <a href="checkout.html?mode=signin">Sign In</a>
+      </nav>
+    </div>
+  </div>
+
+  <header class="site-header">
+    <div class="shell header-main">
+      <a class="brand" href="buysupply-mockup.html"><img src="logo.svg" alt="BuySupply.com"></a>
+      <form class="search" role="search"><i data-lucide="search"></i><input type="search" aria-label="Search catalog" placeholder="Search by keyword, item number, brand, or category"><button type="submit">Search</button></form>
+      <nav class="quick-actions" aria-label="Account tools"><button class="icon-button" type="button" aria-label="Customer support"><i data-lucide="headphones"></i></button><button class="icon-button" type="button" aria-label="Sign in" data-open-auth><i data-lucide="user-round"></i></button><button class="icon-button cart-trigger" type="button" aria-label="Cart" data-open-cart><i data-lucide="shopping-cart"></i><span class="cart-count">0</span></button></nav>
+    </div>
+    <div class="nav-row"><div class="shell nav-inner"><button class="catalog-button" type="button" data-toggle-menu aria-expanded="false"><i data-lucide="menu"></i> All Categories</button><a href="fleet-vehicle-maintenance.html">Fleet &amp; Vehicle</a><a href="search-results.html?q=cleaning">Cleaning &amp; Janitorial</a><a href="search-results.html?q=tools">Tools</a><a href="search-results.html?q=warehouse">Warehouse</a><a href="search-results.html?q=technology">Technology</a><a href="search-results.html?q=office">Office &amp; School</a><a href="search-results.html?q=furniture">Furniture</a><a href="search-results.html?q=packaging">Packaging</a><a href="quick-order.html">Bulk Order</a><a href="about-us.html">About Us</a></div><div class="shell mega-menu" aria-label="Category menu preview"><aside class="mega-category-list"></aside><section class="mega-category-panel"></section></div></div>
+  </header>
+
+  <main class="account-registration-page">
+    <div class="shell">
+      <nav class="breadcrumbs" aria-label="Breadcrumb"><a href="buysupply-mockup.html">Home</a><span>/</span><span>Create an account</span></nav>
+      <header class="account-registration-head">
+        <div><p class="eyebrow">Business registration</p><h1>Request a business account</h1><p>Approved accounts can place orders, reuse billing details, and access account pricing. Requests are reviewed by our team.</p></div>
+        <button class="button outline" type="button" data-open-auth>Already have one? Sign in</button>
+      </header>
+
+      <section class="register-flow active account-registration-flow" data-register-flow aria-label="Business account request">
+        <aside class="step-sidebar">
+          <ol>
+            <li class="active" data-step-label="1"><span>1</span><div><strong>Your information</strong><small>Create your login</small></div></li>
+            <li data-step-label="2"><span>2</span><div><strong>Business information</strong><small>Company and addresses</small></div></li>
+            <li data-step-label="3"><span>3</span><div><strong>Account details</strong><small>Purchasing preferences</small></div></li>
+          </ol>
+          <div class="help-box"><h3>Need help?</h3><p>Call 646.213.2345 and our team can set the account up with you.</p><div class="help-actions"><a href="tel:6462132345"><i data-lucide="phone"></i>Call</a><a href="mailto:sales@buysupply.com"><i data-lucide="mail"></i>Email</a></div></div>
+        </aside>
+
+        <div class="step-content">
+          <form class="step active" data-step="1">
+            <div class="step-heading"><span class="eyebrow">Start your request</span><h2>Step 1: Your information</h2><p>Create your login and tell us how to reach you.</p></div>
+            <label>Full name <span aria-hidden="true">*</span><input type="text" name="fullName" autocomplete="name" required placeholder="Enter your full name"></label>
+            <label>Work email <span aria-hidden="true">*</span><input type="email" name="email" autocomplete="email" required placeholder="name@company.com"></label>
+            <label>Password <span aria-hidden="true">*</span><small>At least 8 characters</small><input type="password" name="password" autocomplete="new-password" minlength="8" required placeholder="Create a password"></label>
+            <label>Phone<input type="tel" name="phone" autocomplete="tel" placeholder="(000) 000-0000"></label>
+            <div class="form-actions form-actions-end"><button class="button primary" type="button" data-next-step>Continue</button></div>
+          </form>
+
+          <form class="step business-info-step" data-step="2">
+            <div class="step-heading"><span class="eyebrow">Company profile</span><h2>Step 2: Business information</h2><p>Add the billing and shipping locations that should be available on the account.</p></div>
+            <label class="company-name-field">Company name <span aria-hidden="true">*</span><input type="text" name="companyName" autocomplete="organization" required placeholder="Enter company name"></label>
+            <div class="same-address-row">
+              <label class="same-address-control"><input type="checkbox" data-same-address>Use billing address for shipping</label>
+            </div>
+            <div class="address-columns">
+              <fieldset class="address-card" data-address-card="billing">
+                <legend><i data-lucide="receipt-text"></i>Billing address</legend>
+                <div class="address-fields">
+                  <label>Address line 1 <span aria-hidden="true">*</span><input type="text" name="billingAddress1" autocomplete="billing address-line1" required placeholder="Street address"></label>
+                  <label>Address line 2 <span class="optional-label">Optional</span><input type="text" name="billingAddress2" autocomplete="billing address-line2" placeholder="Suite, floor, department"></label>
+                  <div class="two-col"><label>City <span aria-hidden="true">*</span><input type="text" name="billingCity" autocomplete="billing address-level2" required placeholder="City"></label><label>State <span aria-hidden="true">*</span><select name="billingState" autocomplete="billing address-level1" required><option value="">Select</option><option>FL</option><option>NY</option><option>TX</option></select></label></div>
+                  <label>ZIP code <span aria-hidden="true">*</span><input type="text" name="billingZip" autocomplete="billing postal-code" inputmode="numeric" required pattern="[0-9]{5}(-[0-9]{4})?" placeholder="00000"></label>
+                </div>
+              </fieldset>
+              <fieldset class="address-card" data-address-card="shipping">
+                <legend><i data-lucide="truck"></i>Shipping address</legend>
+                <div class="address-fields" data-shipping-fields>
+                  <label>Address line 1 <span aria-hidden="true">*</span><input type="text" name="shippingAddress1" autocomplete="shipping address-line1" required placeholder="Street address"></label>
+                  <label>Address line 2 <span class="optional-label">Optional</span><input type="text" name="shippingAddress2" autocomplete="shipping address-line2" placeholder="Suite, floor, department"></label>
+                  <div class="two-col"><label>City <span aria-hidden="true">*</span><input type="text" name="shippingCity" autocomplete="shipping address-level2" required placeholder="City"></label><label>State <span aria-hidden="true">*</span><select name="shippingState" autocomplete="shipping address-level1" required><option value="">Select</option><option>FL</option><option>NY</option><option>TX</option></select></label></div>
+                  <label>ZIP code <span aria-hidden="true">*</span><input type="text" name="shippingZip" autocomplete="shipping postal-code" inputmode="numeric" required pattern="[0-9]{5}(-[0-9]{4})?" placeholder="00000"></label>
+                </div>
+              </fieldset>
+            </div>
+            <div class="form-actions"><button class="button outline" type="button" data-prev-step><i data-lucide="arrow-left"></i>Back</button><button class="button primary" type="button" data-next-step>Continue</button></div>
+          </form>
+
+          <form class="step" data-step="3">
+            <div class="step-heading"><span class="eyebrow">Purchasing setup</span><h2>Step 3: Account details</h2><p>Customize invoicing, tax, buyer, and shipping preferences for your business.</p></div>
+            <aside class="optional-step-notice"><i data-lucide="info"></i><div><strong>Everything below is optional during signup.</strong><p>You can complete it after approval, but any details required for your purchasing setup must be provided before an order can be placed.</p></div></aside>
+            <div class="contact-sections">
+              <fieldset class="contact-card"><legend>Buyer / purchasing contact</legend><label>Contact name <span class="optional-label">Optional</span><input type="text" name="buyerName" placeholder="Full name"></label><div class="two-col"><label>Phone / extension <span class="optional-label">Optional</span><input type="tel" name="buyerPhone" placeholder="Phone and ext."></label><label>Email <span class="optional-label">Optional</span><input type="email" name="buyerEmail" placeholder="buyer@company.com"></label></div></fieldset>
+              <fieldset class="contact-card"><legend>Accounts payable contact</legend><label>Contact name <span class="optional-label">Optional</span><input type="text" name="apName" placeholder="Full name"></label><div class="two-col"><label>Phone / extension <span class="optional-label">Optional</span><input type="tel" name="apPhone" placeholder="Phone and ext."></label><label>Email <span class="optional-label">Optional</span><input type="email" name="apEmail" placeholder="ap@company.com"></label></div><label>Invoices sent to <span class="optional-label">Optional</span><input type="email" name="invoiceEmail" placeholder="invoices@company.com"></label></fieldset>
+            </div>
+            <div class="two-col business-identifiers"><label>FEIN <span class="optional-label">Optional</span><input type="text" name="fein" placeholder="XX-XXXXXXX"></label><label>D&amp;B / DUNS <span class="optional-label">Optional</span><input type="text" name="duns" placeholder="9-digit number"></label></div>
+            <fieldset class="account-preferences"><legend>Account preferences</legend><label><input type="checkbox" name="governmentPurchasing">This account is used for government purchasing.</label><label><input type="checkbox" name="multipleBuyers">Multiple people will buy on this account.</label><label><input type="checkbox" name="taxExempt" data-tax-exempt>This organization is tax exempt.</label></fieldset>
+            <section class="tax-exempt-panel" data-tax-exempt-panel hidden aria-live="polite"><div class="tax-exempt-message"><i data-lucide="badge-alert"></i><div><strong>Tax-exempt certificate needed before ordering</strong><p>You may upload it now or after approval. It must be on file before an order is placed and at the time the invoice is sent. Sales tax cannot be refunded on final invoices.</p></div></div><label class="certificate-upload"><span>Upload tax-exempt certificate <em>Optional during signup</em></span><small>PDF, JPG, PNG, DOC, or DOCX up to 10 MB</small><input type="file" name="taxCertificate" data-tax-certificate accept=".pdf,.jpg,.jpeg,.png,.doc,.docx,application/pdf,image/jpeg,image/png"></label></section>
+
+            <fieldset class="carrier-preference"><legend>Shipping carrier</legend><label class="own-carrier-control"><input type="checkbox" name="ownCarrier" data-own-carrier>I prefer to use my own carrier account.</label></fieldset>
+            <section class="carrier-account-panel" data-carrier-panel hidden aria-live="polite">
+              <div class="carrier-panel-heading"><i data-lucide="package-check"></i><div><strong>Carrier billing information</strong><p>Add it now or later. These details are required before an order can ship on your carrier account.</p></div></div>
+              <div class="carrier-fields"><label>Carrier <span class="optional-label">Optional during signup</span><select name="carrier"><option value="">Select a carrier</option><option>UPS</option><option>FedEx</option><option>DHL Express</option><option>XPO Logistics</option><option>Old Dominion Freight Line</option><option>Estes Express Lines</option><option>Other</option></select></label><label>Carrier account number <span class="optional-label">Optional during signup</span><input type="text" name="carrierAccountNumber" autocomplete="off" placeholder="Account number"></label><label>Billing ZIP / postal code <span class="optional-label">Optional during signup</span><input type="text" name="carrierBillingPostalCode" placeholder="Billing postal code"></label><label>Billing country <span class="optional-label">Optional during signup</span><select name="carrierBillingCountry"><option value="">Select country</option><option>United States</option><option>Canada</option><option>Mexico</option><option>Other</option></select></label></div>
+            </section>
+            <div class="form-actions"><button class="button outline" type="button" data-prev-step><i data-lucide="arrow-left"></i>Back</button><button class="button primary" type="submit" data-submit-account>Submit request</button></div>
+          </form>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer" id="contact"><div class="shell footer-grid"><div><img src="logo.svg" alt="BuySupply.com"><p>Business purchasing support for everyday essentials and hard-to-find products.</p></div><nav><strong>Shop</strong><a href="fleet-vehicle-maintenance.html">Fleet &amp; Vehicle</a><a href="quick-order.html">Bulk Order</a></nav><nav><strong>Account</strong><a href="create-account.html">Create Account</a><a href="account-dashboard.html">Dashboard</a></nav><nav><strong>Service</strong><a href="contact-us.html">Contact Us</a><a href="help-me-source.html">Help Me Source</a></nav></div></footer>
+  <aside class="cart-panel" aria-label="Shopping cart" aria-hidden="true"><div class="cart-head"><div><span class="eyebrow">Order draft</span><h2>Cart</h2></div><button class="icon-button" type="button" data-close-cart aria-label="Close cart"><i data-lucide="x"></i></button></div><div class="cart-items"></div><div class="cart-empty"><i data-lucide="shopping-bag"></i><p>Your cart is empty.</p></div><div class="cart-footer"><div class="subtotal"><span>Subtotal</span><strong class="cart-total">$0.00</strong></div><button class="button primary full" type="button" data-checkout>Proceed to Checkout</button><p>Approved business account and $100 merchandise minimum required.</p></div></aside>
+  <div class="scrim" data-close-cart></div>
+</body>
+</html>

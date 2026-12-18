@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Quick Order | BuySupply.com Mockup</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="buysupply-mockup.css?v=account-page-carrier-3">
+  <script src="vendor/lucide.min.js" defer></script>
+  <script src="buysupply-mockup.js?v=account-page-carrier-3" defer></script>
+</head>
+<body data-page="quick-order">
+  <div class="top-strip"><div class="shell strip-inner"><span>Welcome to BuySupply.com</span><span>Net terms available for approved accounts</span><nav class="utility-links"><a href="quick-order.html">Bulk Order</a><a href="help-me-source.html">Help Me Source</a><a href="#contact">Track Order</a><a href="#contact">646.213.2345</a><a href="checkout.html?mode=register">Create an Account</a><a href="checkout.html?mode=signin">Sign In</a></nav></div></div>
+  <header class="site-header">
+    <div class="shell header-main">
+      <a class="brand" href="buysupply-mockup.html"><img src="logo.svg" alt="BuySupply.com"></a>
+      <form class="search" role="search"><i data-lucide="search"></i><input type="search" placeholder="Search by keyword, item number, brand, or category"><button type="submit">Search</button></form>
+      <nav class="quick-actions"><button class="icon-button" type="button"><i data-lucide="headphones"></i></button><a class="icon-button" href="account-dashboard.html"><i data-lucide="user-round"></i></a><button class="icon-button cart-trigger" type="button" data-open-cart><i data-lucide="shopping-cart"></i><span class="cart-count">0</span></button></nav>
+    </div>
+    <div class="nav-row"><div class="shell nav-inner"><button class="catalog-button" type="button" data-toggle-menu aria-expanded="false"><i data-lucide="menu"></i> All Categories</button><a href="fleet-vehicle-maintenance.html">Fleet & Vehicle</a><a href="search-results.html?q=cleaning">Cleaning & Janitorial</a><a href="search-results.html?q=tools">Tools</a><a href="search-results.html?q=warehouse">Warehouse</a><a href="search-results.html?q=technology">Technology</a><a href="search-results.html?q=office">Office & School</a><a href="search-results.html?q=furniture">Furniture</a><a href="search-results.html?q=packaging">Packaging</a><a href="quick-order.html" aria-current="page">Bulk Order</a><a href="help-me-source.html">Help Me Source</a><a href="about-us.html">About Us</a></div><div class="shell mega-menu"><aside class="mega-category-list"></aside><section class="mega-category-panel"></section></div></div>
+  </header>
+
+  <main class="shell page-main" data-quick-order></main>
+
+  <footer class="site-footer" id="contact"><div class="shell footer-grid"><div><img src="logo.svg" alt="BuySupply.com"><p>Everything your business needs, backed by real sourcing support.</p></div><nav><strong>Shop</strong><a href="fleet-vehicle-maintenance.html">Fleet & Vehicle</a><a href="search-results.html?q=tools">Tools</a><a href="help-me-source.html">Help Me Source</a></nav><nav><strong>Account</strong><a href="account-dashboard.html">Dashboard</a><a href="checkout.html?mode=register">Create Account</a></nav><nav><strong>Service</strong><a href="#contact">Contact Us</a><a href="#contact">Shipping</a></nav></div></footer>
+
+  <aside class="cart-panel" aria-label="Shopping cart" aria-hidden="true"><div class="cart-head"><div><span class="eyebrow">Order draft</span><h2>Cart</h2></div><button class="icon-button" type="button" data-close-cart><i data-lucide="x"></i></button></div><div class="cart-items"></div><div class="cart-empty"><i data-lucide="shopping-bag"></i><p>Your cart is empty.</p></div><div class="cart-footer"><div class="subtotal"><span>Subtotal</span><strong class="cart-total">$0.00</strong></div><button class="button primary full" type="button" data-checkout>Proceed to Checkout</button><p>Checkout requires an approved business account.</p></div></aside>
+  <div class="scrim" data-close-cart></div>
+</body>
+</html>
