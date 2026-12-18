@@ -66,6 +66,9 @@ class DataPlusShipping:
     def rates(self, payload):
         return self._request("POST", "/rates", payload)
 
+    def plan(self, payload):
+        return self._request("POST", "/rates/plan", payload)
+
     def verify_address(self, payload):
         return self._request("POST", "/addresses/verify", payload)
 

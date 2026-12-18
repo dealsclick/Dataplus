@@ -123,3 +123,7 @@ Call shipping_get_documentation with {"section":"freight"}, or read dataplus-shi
 Never guess an NMFC class from a category, product name or merchandise weight. Confirm the item, packaging and applicable contract; density is relevant only when that item follows the scale. Use approved product profiles before category suggestions. Split mixed-class handling groups instead of averaging classes. The published Echo workflow establishes no universal minimum dimensions or 150 lb minimum. The current adapter sends weight/class/pallets/accessorials, not dimensions. A successful quote is not physical carrier acceptance.
 
 shipping_get_services omits disabled carriers and services. Rates apply the same preferences across direct accounts and aggregators. Changing preferences invalidates saved quotes; obtain a new quote rather than reuse a disabled selection.
+
+## Packing and shipping comparisons
+
+Use shipping_compare_options with items (trusted quantities, packed dimensions/actual weight and explicit packing restrictions), prepared options, or both. It returns the recommended complete shipping price and saved quote/rate IDs. No tool buys labels or books freight. Read shipping_get_documentation with section planning or dataplus-shipping://docs/planning for setup, limits and Django/Nuxt examples. Details remain in the company portal Recent requests > Calculation. USPS main-service family switches are enforced along with individual variants.

@@ -3,7 +3,8 @@
 1. Copy DataPlusShipping into a private backend integrations module; adjust import.
 2. Move ShippingCalculation into checkout/models.py; create/apply its migration.
 3. Set DATAPLUS_CART_SHIPPING_RESOLVER to your dotted function. It must enforce
-   customer approval/cart ownership and return {cart_revision, from, packages}, plus freight for an LTL group.
+   customer approval/cart ownership and return cart_revision/from plus packages,
+   or shipping_items and/or shipping_options for packing comparisons.
 4. Route ShippingQuotesView and ShippingSelectionView under the storefront API.
 5. Keep the project's existing storefront token authentication on these views.
 """
@@ -114,13 +115,27 @@ class ShippingQuotesView(APIView):
         values = serializer.validated_data
         cart = resolve_cart(request, values["cart_id"], values["destination"])
         try:
-            quote = DataPlusShipping().rates({
+            common = {
                 "from": cart["from"], "to": values["destination"],
-                "packages": cart["packages"], "reference": values["cart_id"][:80],
+                "reference": values["cart_id"][:80],
                 "destinationMode": values["destination_mode"],
-                **({"freight": cart["freight"], "providers": ["echosync"],
-                    "residential": cart["freight"].get("residential", False)} if cart.get("freight") else {}),
-            })
+            }
+            client = DataPlusShipping()
+            if "shipping_items" in cart or "shipping_options" in cart:
+                # Resolver normalizes datadump UOM/case counts and verified packing
+                # facts. Never infer actual weight from dimensional weight.
+                quote = client.plan({**common, **{
+                    api: cart[field] for field, api in (
+                        ("shipping_items", "items"), ("shipping_options", "options"),
+                        ("shipping_packing", "packing"), ("freight_accessorials", "freightAccessorials"),
+                    ) if field in cart
+                }})
+            else:
+                quote = client.rates({**common, "packages": cart["packages"],
+                    **({"freight": cart["freight"], "providers": ["echosync"],
+                        "residential": cart["freight"].get("residential", False)}
+                       if cart.get("freight") else {}),
+                })
         except ShippingApiError as error:
             return shipping_error(error)
         ShippingCalculation.objects.create(
@@ -129,7 +144,19 @@ class ShippingQuotesView(APIView):
             destination=values["destination"], response=quote,
             expires_at=datetime.fromisoformat(quote["expiresAt"].replace("Z", "+00:00")),
         )
-        return Response(quote)
+        # Return only the shipping price/opaque selection identity to Nuxt.
+        # DataPlus keeps the calculation breakdown under Recent requests.
+        if "shippingPrice" in quote:
+            public = quote
+        else:
+            eligible = [rate for rate in quote["rates"] if rate.get(
+                "eligibleForEstimate" if quote.get("estimateOnly") else "eligibleForCheckout")]
+            best = min(eligible, key=lambda rate: rate["amountMinor"], default=None)
+            public = {"quoteId": quote["quoteId"], "expiresAt": quote["expiresAt"],
+                      "rateId": best["id"] if best else None,
+                      "shippingPrice": {"amountMinor": best["amountMinor"], "currency": "USD"} if best else None,
+                      "estimateOnly": bool(quote.get("estimateOnly"))}
+        return Response(public)
 
 
 class ShippingSelectionView(APIView):
