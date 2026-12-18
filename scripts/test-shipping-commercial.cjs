@@ -86,7 +86,7 @@ test('commercial policies, balances, purchases and API scopes remain isolated an
  assert.equal((await call('/admin/customers/'+a.id+'/users/'+userId+'/password','PUT',{password:reset,confirmPassword:reset},buyAuth)).status,401);
  const firstLogin=await store.login({company:a.slug,username:'shipping@example.invalid',password:temporary}),pendingInvite=await store.invite(a.id,{username:'shipping@example.invalid',role:'admin'},'operator');
  assert.equal((await call('/admin/customers/'+a.id+'/users/'+userId+'/password','PUT',{password:reset,confirmPassword:reset},staff)).status,200);assert.equal(await store.session(firstLogin.token),null);
- await assert.rejects(store.acceptInvite({token:pendingInvite.token,password:permanent}),/invalid or expired/);
+ await assert.rejects(store.acceptInvite({token:pendingInvite.token,password:permanent}),error=>error.code==='invite_unavailable' && error.statusCode===401);
  await assert.rejects(store.login({company:a.slug,username:'shipping@example.invalid',password:temporary}),/incorrect/);
  const resetLogin=await store.login({company:a.slug,username:'shipping@example.invalid',password:reset});await pool.query("UPDATE shipping_service_users SET password_change_deadline=now()-interval '1 second' WHERE id=$1",[userId]);
  const session=await store.session(resetLogin.token),userHeaders={Origin:base,Cookie:'dataplus_shipping_session='+resetLogin.token,'X-Shipping-CSRF':session.csrfToken};

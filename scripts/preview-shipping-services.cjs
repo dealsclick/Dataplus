@@ -20,6 +20,10 @@ async function main(){
  await store.createCustomer({name:'Other company preview',slug:'other-company',sharedProviders:[]},'fixture-operator');
  await store.saveSettings(customer.id,normalizeSettings({defaultFrom:from}),customer.revision,'fixture-operator');
  const invitation=await store.invite(customer.id,{username:'preview@buysupply.test',role:'admin'},'fixture-operator');await store.acceptInvite({token:invitation.token,password:'Shipping-Preview-Only-123'});
+ // Setup fixtures are created only inside this script's isolated local schema.
+ const setupInvitation=await store.invite(customer.id,{username:'new-user@buysupply.test',role:'viewer'},'fixture-operator');
+ const expiredInvitation=await store.invite(customer.id,{username:'expired-user@buysupply.test',role:'viewer'},'fixture-operator');
+ await pool.query("UPDATE shipping_service_invites SET expires_at=now()-interval '1 hour' WHERE token_hash=$1",[require('../lib/shipping-services-store').hash(expiredInvitation.token)]);
  await store.saveAccount(customer.id,'ups',{source:'shared',enabled:true,credentials:{clientId:'own-preview',clientSecret:'own-preview-secret',accountNumber:'OWN123'},revision:0},'fixture-operator');
  const shared={ups:{clientId:'shared-preview',clientSecret:'fixture',accountNumber:'SHARED'},usps:{clientId:'fixture',clientSecret:'fixture'},veeqo:{apiKey:'fixture'},echosync:{shipperUsername:'fixture',shipperApiKey:'fixture'},fedex:{clientId:'fixture',clientSecret:'fixture',accountNumber:'123456789'}};
  const ups={config:(_env,runtime)=>({configured:Boolean(runtime.clientId && runtime.clientSecret && runtime.accountNumber)}),shopRates:async(input,_env,runtime)=>({rates:[{carrier:'UPS',service:'UPS Ground',serviceCode:'03',amount:runtime.clientId.startsWith('own')?7.2:8.5,currency:'USD'},{carrier:'UPS',service:'UPS 2nd Day Air',serviceCode:'02',amount:15.2,currency:'USD'}]}),validateAddress:async a=>({candidates:[{...a,line1:a.line1.toUpperCase(),city:a.postalCode.startsWith('10303')?'STATEN ISLAND':'NEW YORK',state:'NY',country:'US'}]}),cityStateLookup:async zip=>({candidates:[{line1:'',line2:'',city:zip.startsWith('10303')?'STATEN ISLAND':'NEW YORK',state:'NY',postalCode:zip.slice(0,5),country:'US'}]})};
@@ -58,6 +62,7 @@ async function main(){
   }catch(error){send(res,500,{error:error.message});}
  });
  await new Promise(resolve=>server.listen(5199,'0.0.0.0',resolve));
+ for(const [status,link] of [['ready',setupInvitation],['used',invitation],['expired',expiredInvitation]])console.log('Local fixture '+status+': http://localhost:5199/shipping/setup#token='+link.token+'&company=other-company&username=untrusted-url-hint');
  console.log('Isolated Shipping Services preview: http://localhost:5199/shipping');console.log('Fixture login: buysupply / preview@buysupply.test / Shipping-Preview-Only-123');
  const stop=()=>server.close(async()=>{await pool.end();await admin.query('DROP SCHEMA '+schema+' CASCADE');await admin.end();process.exit(0);});process.on('SIGTERM',stop);process.on('SIGINT',stop);
 }

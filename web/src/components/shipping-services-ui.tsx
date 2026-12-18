@@ -28,7 +28,7 @@ export const errorText = (error: unknown) => error instanceof Error ? error.mess
 export async function req<T>(path: string, method = "GET", body?: unknown, csrf?: string): Promise<T> {
  const response = await fetch("/api/shipping-services" + path, { method, credentials: "same-origin", headers: { "Content-Type": "application/json", ...(csrf ? { "X-Shipping-CSRF": csrf } : {}) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
  const data = await response.json().catch(() => ({}))
- if (!response.ok) throw Object.assign(new Error(data.error || "Shipping Services request failed."), { status: response.status })
+ if (!response.ok) throw Object.assign(new Error(data.error || "Shipping Services request failed."), { status: response.status, code: data.code })
  return data as T
 }
 export function Field({ title, children, id }: { title: string; children: ReactNode; id?: string }) { return <Label htmlFor={id} className="grid min-w-0 gap-1.5 text-sm font-normal"><span className="text-xs text-muted-foreground">{title}</span>{children}</Label> }
